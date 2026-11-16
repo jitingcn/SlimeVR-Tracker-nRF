@@ -38,6 +38,7 @@
 
 #include "../vqf/vqf.h" // conflicting with vqf.h in vqf-c
 
+
 #include "retained.h" // for BUILD_ASSERT on fusion_data size
 
 #ifndef DEG_TO_RAD

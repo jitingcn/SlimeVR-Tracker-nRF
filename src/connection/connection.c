@@ -28,6 +28,9 @@
 #include "sensor/calibration/online_mag.h"
 #endif
 #include "connection.h"
+#if defined(CONFIG_BOARD_NRF52_BSIM)
+#include "slime_sim.h"
+#endif
 #include "util.h"
 #include "esb.h"
 #include "relay.h"
@@ -494,6 +497,9 @@ void connection_update_sensor_ids(int imu, int mag)
 
 void connection_update_sensor_data(float *q, float *a)
 {
+#if defined(CONFIG_BOARD_NRF52_BSIM)
+	slime_sim_log_quat(k_ticks_to_us_floor64(k_uptime_ticks()), q);
+#endif
 	// Reject NaN quaternions to prevent sending invalid data to server
 	if (isnan(q[0]) || isnan(q[1]) || isnan(q[2]) || isnan(q[3])) {
 		LOG_WRN("Rejected NaN quaternion");
