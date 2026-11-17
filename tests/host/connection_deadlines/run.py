@@ -86,6 +86,7 @@ static uint64_t k_uptime_ticks(void) {
 static uint64_t k_ticks_to_ms_floor64(uint64_t ticks) { return ticks / 1000; }
 static uint64_t net_ticks_from_kernel64(uint64_t ticks) { return ticks * 32768 / 1000000; }
 static uint64_t k_ticks_to_us_floor64(uint64_t ticks) { return ticks; }
+static uint64_t k_us_to_ticks_ceil64(uint64_t us) { return us; }
 static void k_sleep(uint64_t us) {
     bool absolute = us >> 63;
     if (absolute) { us &= ~(1ULL << 63); us = us > virtual_us ? us - virtual_us : 0; }
@@ -304,14 +305,14 @@ static void data_ping_boundary(void) {
                         sync_age = 0; invalidate_on_sleep = false; clock_offset = 0;
                         virtual_us = (tick * 1000000 + 32767) / 32768;
                         uint64_t before = virtual_us;
-                        assert(!tdma_wait_for_data_admission(8));
+                        assert(!tdma_wait_for_data_admission(8, true));
                         assert(virtual_us == before); /* Yield, do not sleep through PING. */
                         assert(tdma_wait_for_ping_window() == TDMA_PING_ADMITTED);
                         assert(receiver_tick() <= target + TDMA_PING_LATE_TOLERANCE_TICKS);
                     }
                     /* Outside the protected frame, data remains admissible. */
                     virtual_us = ((target + 2 * frame_ticks) * 1000000 + 32767) / 32768;
-                    assert(tdma_wait_for_data_admission(8));
+                    assert(tdma_wait_for_data_admission(8, true));
                 }
             }
         }
@@ -333,7 +334,7 @@ static void admission_stall(void) {
         sync_age = age; invalidate_on_sleep = false;
         virtual_us = 1100000;
         uint64_t before = virtual_us;
-        bool admitted = tdma_wait_for_data_admission(reserve);
+        bool admitted = tdma_wait_for_data_admission(reserve, true);
         if (tdma_admission_stalled()) {
             assert(!admitted && virtual_us == before);
         }
@@ -373,11 +374,11 @@ static void receiver_clock_rollover(void) {
     set_receiver_tick(1122);
     clock_offset = 0x80000000U;
     assert(receiver_tick() == 2147484770U);
-    bool admitted = tdma_wait_for_data_admission(8);
+    bool admitted = tdma_wait_for_data_admission(8, true);
     assert(!admitted || receiver_tick() != 2147484770U);
     configure(3, 48, 2);
     set_receiver_tick(2147484770U);
-    assert(tdma_wait_for_data_admission(8));
+    assert(tdma_wait_for_data_admission(8, true));
     assert(receiver_tick() == 2147484770U);
 
     unsigned crossing_pings = 0, eligible_data = 0;
@@ -416,7 +417,7 @@ static void receiver_clock_rollover(void) {
                     bool own_ping;
                     if (!tdma_data_frame_guarded(previous, &config, &own_ping)) {
                         set_receiver_tick((uint32_t)start);
-                        assert(tdma_wait_for_data_admission(8));
+                        assert(tdma_wait_for_data_admission(8, true));
                         assert(receiver_tick() == (uint32_t)start);
                         ++eligible_data;
                     }

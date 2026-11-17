@@ -3510,6 +3510,35 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 #endif
 }
 
+#if CONFIG_SENSOR_SLOT_SYNC
+static uint32_t slot_sync_proc_us; /* decaying max of acquire..publish time */
+
+/* Wake just before the own TDMA slot; false = not synced, use the FIFO interrupt. */
+static bool sensor_slot_sync_wait(void)
+{
+	uint32_t period_us = sensor_update_time_ms > CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS
+		? (uint32_t)sensor_update_time_ms * 1000U : CONFIG_SENSOR_SLOT_SYNC_MIN_PERIOD_US;
+	int64_t wake;
+	if (atomic_get(&main_suspended)
+	    || !tdma_next_slot_wake(slot_sync_proc_us + CONFIG_SENSOR_SLOT_SYNC_MARGIN_US, period_us,
+				    2U * MAX(period_us, (uint32_t)sensor_update_time_ms * 1000U), &wake)) {
+		return false;
+	}
+	int64_t wait_begin_ticks = k_uptime_ticks();
+	k_sleep(K_TIMEOUT_ABS_TICKS(wake));
+#if IMU_INT_EXISTS
+	k_sem_reset(&sensor_int_sem); /* not the trigger here */
+#endif
+	sensor_window_wait_us += k_ticks_to_us_near64(k_uptime_ticks() - wait_begin_ticks);
+	return true;
+}
+#else
+static inline bool sensor_slot_sync_wait(void)
+{
+	return false;
+}
+#endif
+
 static void sensor_loop_wait(int64_t time_begin)
 {
 	/* Feed watchdog at end of each loop iteration */
@@ -3628,6 +3657,7 @@ static void sensor_loop_wait(int64_t time_begin)
 #endif
 	}
 
+	if (!sensor_slot_sync_wait()) {
 #if IMU_INT_EXISTS
 	int64_t wait_begin_ticks = k_uptime_ticks();
 	if (k_sem_take(&sensor_int_sem, K_NO_WAIT) == 0) {
@@ -3650,6 +3680,7 @@ static void sensor_loop_wait(int64_t time_begin)
 		k_msleep(sensor_update_time_ms - time_delta);
 	}
 #endif
+	}
 
 	if (atomic_get(&main_suspended)) {
 		if (sensor_fusion->take_rest_observation) {
@@ -3777,6 +3808,9 @@ static void sensor_loop(void)
 				sensor_loop_check_packets(&frame, time_begin);
 				sensor_loop_publish(&frame);
 				uint64_t proc_us = k_ticks_to_us_near64(k_uptime_ticks() - proc_begin_ticks);
+#if CONFIG_SENSOR_SLOT_SYNC
+				slot_sync_proc_us = MAX((uint32_t)proc_us, slot_sync_proc_us - slot_sync_proc_us / 64U);
+#endif
 				sensor_window_proc_us += proc_us;
 				if (proc_us > sensor_window_proc_max_us) {
 					sensor_window_proc_max_us = proc_us;

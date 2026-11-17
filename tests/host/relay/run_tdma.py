@@ -81,6 +81,7 @@ static uint64_t k_ticks_to_ms_floor64(uint64_t ticks) { return ticks / 1000; }
 static uint64_t net_ticks_from_kernel64(uint64_t ticks) { return ticks * 32768 / 1000000; }
 static uint64_t k_ticks_to_us_floor64(uint64_t ticks) { return ticks; }
 static uint64_t k_us_to_ticks_floor64(uint64_t us) { return us; }
+static uint64_t k_us_to_ticks_ceil64(uint64_t us) { return us; }
 static void k_sleep(uint64_t us) { sleeps++; virtual_us += sleep_entry_delay; if (us >> 63) { us &= ~(1ULL << 63); if (virtual_us < us) virtual_us = us; } else virtual_us += us + 31; }
 static void k_busy_wait(uint32_t us) { virtual_us += us; }
 static uint32_t now_ticks(void) { return (uint32_t)(virtual_us * 32768 / 1000000); }
