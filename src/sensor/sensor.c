@@ -180,7 +180,7 @@ static float gyro_actual_time;
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 static float mag_actual_time;
 #endif
-int sensor_update_time_ms = 6;
+int sensor_update_time_ms = CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS;
 
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 static void sensor_mag_timing_reset(void)
@@ -614,14 +614,6 @@ LOG_MODULE_REGISTER(sensor, LOG_LEVEL_INF);
 #define SENSOR_SCAN_COLD_POWER_UP_DELAY_MS 55
 
 static int sensor_scan_last_power_up_delay_ms = SENSOR_SCAN_COLD_POWER_UP_DELAY_MS;
-
-static uint16_t sensor_fifo_setup_threshold(void)
-{
-	if (sensor_fast_first_update_pending && sensor_fifo_threshold > 1) {
-		return 1;
-	}
-	return (uint16_t)sensor_fifo_threshold;
-}
 
 #if CONFIG_SENSOR_FAST_WOM_WAKE && NRF_POWER_HAS_GPREGRET                                                              \
 	&& (defined(POWER_GPREGRET2_GPREGRET_Msk) || defined(POWER_GPREGRET_MaxCount))
@@ -1989,21 +1981,23 @@ static void sensor_apply_calibration_frame(void)
 	}
 }
 
-static void set_update_time_ms(int time_ms)
+static uint8_t set_update_time_ms(int time_ms)
 {
+	sensor_update_time_ms = time_ms;
 #if IMU_INT_EXISTS
 	float fifo_threshold = (float)time_ms / 1000.0f / sensor_actual_time; // target loop rate
 	sensor_fifo_threshold = MAX(1, (int16_t)fifo_threshold);
-	uint16_t setup_threshold = sensor_fifo_setup_threshold();
+	uint16_t setup_threshold = sensor_fast_first_update_pending ? 1 : sensor_fifo_threshold;
 	LOG_INF(
 		"FIFO THS/WM/WTM: %.2f -> %d%s",
 		(double)fifo_threshold,
 		sensor_fifo_threshold,
 		setup_threshold != sensor_fifo_threshold ? " (startup 1)" : ""
 	);
-	sensor_imu->setup_DRDY(setup_threshold); // do not need to reset pin config
+	return sensor_imu->setup_DRDY(setup_threshold);
+#else
+	return 0;
 #endif
-	sensor_update_time_ms = time_ms; // TODO: terrible naming
 }
 
 /* FIFO watermark INT wakeup. A counting semaphore cannot lose a wakeup
@@ -2372,17 +2366,8 @@ static int sensor_init(void)
 
 #if IMU_INT_EXISTS
 	// Setup interrupt
-	float fifo_threshold = sensor_update_time_ms / 1000.0f / sensor_actual_time; // target loop rate
-	sensor_fifo_threshold = MAX(1, (int16_t)fifo_threshold);
 	sensor_fast_first_update_pending = true;
-	uint16_t setup_threshold = sensor_fifo_setup_threshold();
-	LOG_INF(
-		"FIFO THS/WM/WTM: %.2f -> %d%s",
-		(double)fifo_threshold,
-		sensor_fifo_threshold,
-		setup_threshold != sensor_fifo_threshold ? " (startup 1)" : ""
-	);
-	uint8_t pin_config = sensor_imu->setup_DRDY(setup_threshold);
+	uint8_t pin_config = set_update_time_ms(sensor_update_time_ms);
 	if (pin_config == 0) {
 		return -1;
 	}
