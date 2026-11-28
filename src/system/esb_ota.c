@@ -79,7 +79,10 @@ LOG_MODULE_REGISTER(esb_ota, LOG_LEVEL_INF);
 #if defined(CONFIG_BOOTLOADER_MCUBOOT)
 #define OTA_FLASH_BASE      PARTITION_OFFSET(slot0_partition)
 #else
-#define OTA_FLASH_BASE      MAX(PARTITION_NODE_OFFSET(DT_CHOSEN(zephyr_code_partition)), 0x1000)
+#define OTA_APP_PARTITION   DT_CHOSEN(zephyr_code_partition)
+#define OTA_FLASH_BASE      MAX(PARTITION_NODE_OFFSET(OTA_APP_PARTITION), 0x1000)
+#define OTA_APP_END         (PARTITION_NODE_OFFSET(OTA_APP_PARTITION) + \
+			     PARTITION_NODE_SIZE(OTA_APP_PARTITION))
 #endif
 
 /*
@@ -106,21 +109,15 @@ LOG_MODULE_REGISTER(esb_ota, LOG_LEVEL_INF);
 #endif
 #define OTA_USE_MCUBOOT      0
 #define BOOTLOADER_SETTINGS_ADDR 0
-#elif CONFIG_SOC_NRF52840 && CONFIG_ESB_OTA_FORCE_RAM_ENGINE
-#define OTA_FLASH_END        0xEE000 /* Same 52840 app boundary as staging OTA */
-#define OTA_USE_RAM_ENGINE   1
-#define OTA_USE_MCUBOOT      0
-#define BOOTLOADER_SETTINGS_ADDR BOOTLOADER_SETTINGS_ADDR_52840
-#define OTA_SUPPORTED        1
 #elif CONFIG_SOC_NRF52840
-#define OTA_FLASH_END        0xEE000 /* End of app partition (before NVS) */
-#define OTA_USE_RAM_ENGINE   0
+#define OTA_FLASH_END        MIN(OTA_APP_END, 0xEE000)
+#define OTA_USE_RAM_ENGINE   IS_ENABLED(CONFIG_ESB_OTA_FORCE_RAM_ENGINE)
 #define OTA_USE_MCUBOOT      0
 #define BOOTLOADER_SETTINGS_ADDR BOOTLOADER_SETTINGS_ADDR_52840
 #define OTA_SUPPORTED        1
 #elif CONFIG_SOC_NRF52833
 #if DT_NODE_EXISTS(DT_NODELABEL(storage_partition))
-#define OTA_FLASH_END PARTITION_OFFSET(storage_partition)
+#define OTA_FLASH_END MIN(OTA_APP_END, PARTITION_OFFSET(storage_partition))
 #else
 #error "nRF52833 OTA requires a storage_partition DT app boundary"
 #endif
@@ -129,7 +126,7 @@ LOG_MODULE_REGISTER(esb_ota, LOG_LEVEL_INF);
 #define BOOTLOADER_SETTINGS_ADDR BOOTLOADER_SETTINGS_ADDR_52833
 #define OTA_SUPPORTED        1
 #else
-#define OTA_FLASH_END        (OTA_FLASH_BASE + 256 * 1024)
+#define OTA_FLASH_END        MIN(OTA_APP_END, OTA_FLASH_BASE + 256 * 1024)
 #define OTA_USE_RAM_ENGINE   0
 #define OTA_USE_MCUBOOT      0
 #define BOOTLOADER_SETTINGS_ADDR 0
@@ -306,10 +303,9 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 #if !OTA_USE_MCUBOOT
 	uint32_t target_base = flash_base != 0 ? flash_base : OTA_FLASH_BASE;
 
-	/* Validate image size against the actual DT app boundary. Keep the
-	 * subtraction guarded: malformed target addresses must not wrap it. */
-	uint32_t max_image_size = target_base < OTA_FLASH_END ? OTA_FLASH_END - target_base : 0;
-	if (image_size == 0 || max_image_size == 0 || image_size > max_image_size) {
+	uint32_t max_image_size = target_base >= 0x1000 && target_base < OTA_FLASH_END ?
+		OTA_FLASH_END - target_base : 0;
+	if (image_size == 0 || image_size > max_image_size) {
 		LOG_ERR("OTA BEGIN: invalid image size %u (target 0x%X, max %u)", image_size, target_base, max_image_size);
 		ota.state = OTA_STATE_ERROR;
 		ota.error_code = OTA_STATUS_SIZE_ERROR;
@@ -353,26 +349,10 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 		return -EINVAL;
 	}
 #else
-	if (flash_base != 0 && flash_base < 0x1000) {
-		LOG_ERR("OTA BEGIN: flash base 0x%X below MBR (minimum 0x1000)", flash_base);
-		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_SIZE_ERROR;
-		ota_send_status();
-		return -EINVAL;
-	}
 	if (flash_base != 0 && flash_base > OTA_FLASH_BASE) {
 		LOG_ERR("OTA BEGIN: flash base 0x%X > running base 0x%X — "
 			"target firmware requires SoftDevice not present",
 			flash_base, OTA_FLASH_BASE);
-		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_SIZE_ERROR;
-		ota_send_status();
-		return -EINVAL;
-	}
-#endif
-#if !OTA_USE_MCUBOOT
-	if (target_base < 0x1000 || target_base > OTA_FLASH_END || image_size > OTA_FLASH_END - target_base) {
-		LOG_ERR("OTA BEGIN: image at 0x%X + %u exceeds flash end 0x%X", target_base, image_size, OTA_FLASH_END);
 		ota.state = OTA_STATE_ERROR;
 		ota.error_code = OTA_STATUS_SIZE_ERROR;
 		ota_send_status();
@@ -391,14 +371,9 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 
 #if !OTA_USE_RAM_ENGINE && !OTA_USE_MCUBOOT
 	/* Validate staging before taking hardware ownership or stopping sensors. */
-	uint32_t image_pages = (image_size + OTA_FLASH_PAGE_SIZE - 1) / OTA_FLASH_PAGE_SIZE;
-	uint32_t staging_base = OTA_FLASH_END - (image_pages * OTA_FLASH_PAGE_SIZE);
-	staging_base &= ~(OTA_FLASH_PAGE_SIZE - 1);
-	extern char _flash_used[];
-	uint32_t running_end = (uint32_t)_flash_used;
-	if (running_end < OTA_FLASH_BASE) {
-		running_end = OTA_FLASH_BASE;
-	}
+	uint32_t staging_base = (OTA_FLASH_END - image_size) & ~(OTA_FLASH_PAGE_SIZE - 1);
+	extern char __rom_region_start[], _flash_used[];
+	uint32_t running_end = (uintptr_t)__rom_region_start + (uintptr_t)_flash_used;
 	if (staging_base < running_end) {
 		LOG_ERR("OTA BEGIN: staging 0x%05X overlaps running firmware (ends 0x%05X, new size %u)",
 			staging_base, running_end, image_size);
@@ -522,8 +497,7 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 	ota.staging_base = staging_base;
 	ota.page_buf_flash_addr = ota.staging_base;
 
-	LOG_INF("OTA: Staging area at 0x%05X (image %u bytes, %u pages)",
-		ota.staging_base, image_size, image_pages);
+	LOG_INF("OTA: Staging area at 0x%05X (image %u bytes)", ota.staging_base, image_size);
 #endif
 
 

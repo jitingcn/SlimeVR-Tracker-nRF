@@ -34,6 +34,7 @@ ota_header = (SRC / "system/esb_ota.h").read_text()
 tcal = (SRC / "sensor/calibration/tcal_runtime.c").read_text()
 radio = (SRC / "connection/esb.c").read_text()
 constants = "\n".join(re.findall(r"^#define OTA_.*$", ota_header, re.MULTILINE))
+constants += "\n" + "\n".join(re.findall(r"^#define BOOTLOADER_SETTINGS_ADDR_.*$", ota_header, re.MULTILINE))
 radio_header = (SRC / "connection/esb.h").read_text()
 constants += "\n" + "\n".join(re.findall(r"^#define ESB_OTA_.*$", radio_header, re.MULTILINE))
 parts = [constants, block(ota, r"^enum ota_state \{", True),
@@ -135,6 +136,9 @@ static inline bool atomic_cas(atomic_t *value, int expected, int desired) {
 }
 """)
     (temporary / "production.inc").write_text("\n\n".join(parts))
+    config_start = ota.index("/* ── Flash configuration")
+    config_end = ota.index("/* ── Board target string", config_start)
+    (temporary / "flash_config.inc").write_text(ota[config_start:config_end])
     (temporary / "zephyr/kernel.h").write_text("""
 #pragma once
 #include <stdint.h>
@@ -181,7 +185,16 @@ static inline void k_spin_unlock(struct k_spinlock *lock, int key) {
     (void)key; assert(lock->locked); lock->locked = false;
 }
 """)
-    for variant in ((1, 3, 33) if args.ota_paths else range(130)):
+    configurations = [(variant, "uf2") for variant in ((1, 3, 33) if args.ota_paths else range(130))]
+    configurations += [(1, "xiao"), (33, "xiao"), (1, "bare"), (1, "nrf52833")]
+    layouts = {
+        # Code partition offset, size, storage offset and expected OTA limit.
+        "uf2": (0x1000, 0xed000, 0xee000, 0xee000),
+        "xiao": (0x27000, 0xbf000, 0xe6000, 0xe6000),
+        "bare": (0, 0xfa000, 0xfa000, 0xee000),
+        "nrf52833": (0x1000, 0x6d000, 0x6e000, 0x6e000),
+    }
+    for variant, layout in configurations:
         mcuboot, imu_int = (variant // 2) % 2, variant % 2 if variant < 128 else 1
         low_power_2 = (variant // 4) % 2
         active_delay = 5000 if (variant // 8) % 2 else 90000
@@ -190,7 +203,8 @@ static inline void k_spin_unlock(struct k_spinlock *lock, int key) {
         tcal_enabled = (variant // 64) % 2
         if forced_ram and mcuboot:
             continue
-        binary = temporary / f"ota-power-{mcuboot}-{imu_int}-{low_power_2}-{active_delay}-{heated}-{forced_ram}-{tcal_enabled}"
+        binary = temporary / f"ota-power-{layout}-{variant}"
+        offset, size, storage, limit = layouts[layout]
         command = shlex.split(os.environ.get("CC", "cc")) + [
             "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
             "-Wno-pointer-to-int-cast", "-g", "-O1",
@@ -198,7 +212,10 @@ static inline void k_spin_unlock(struct k_spinlock *lock, int key) {
               if os.environ.get("HOST_SANITIZERS", "1") != "0" else []),
             "-fno-pie", "-no-pie",
             "-Wl,--defsym,_flash_used=0x40000",
-            f"-DOTA_USE_MCUBOOT={mcuboot}",
+            f"-Wl,--defsym,__rom_region_start={offset:#x}",
+            f"-DHOST_CODE_OFFSET={offset:#x}", f"-DHOST_CODE_SIZE={size:#x}",
+            f"-DHOST_OFFSET_storage_partition={storage:#x}", f"-DHOST_EXPECTED_APP_END={limit:#x}",
+            f"-DHOST_HAS_slot1_partition={mcuboot}",
             f"-DADAFRUIT_BOOTLOADER={1 - mcuboot}",
             *([ "-DCONFIG_BOOTLOADER_MCUBOOT=1" ] if mcuboot else []),
             f"-DIMU_INT_EXISTS={imu_int}",
@@ -209,9 +226,8 @@ static inline void k_spin_unlock(struct k_spinlock *lock, int key) {
             f"-DCONFIG_USE_IMU_WAKE_UP={int(variant != 128)}",
             f"-DCONFIG_SLEEP_ON_ACTIVE_TIMEOUT={int(variant < 128)}",
             f"-DHOST_MANUAL_ONLY={int(variant >= 128)}",
-            "-DCONFIG_SOC_NRF52840=1",
+            f"-DCONFIG_SOC_NRF{52833 if layout == 'nrf52833' else 52840}=1",
             f"-DCONFIG_ESB_OTA_FORCE_RAM_ENGINE={forced_ram}",
-            f"-DOTA_USE_RAM_ENGINE={forced_ram}",
             "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
             "-I", str(temporary), "-I", str(SRC), str(HERE / "test_ota_power.c"),
             "-o", str(binary),

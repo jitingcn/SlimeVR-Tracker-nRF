@@ -35,10 +35,13 @@ static unsigned irq_lock(void)
 	irq_locked = true;
 	return key;
 }
+static void irq_unlock(unsigned key)
+{
+	assert(irq_locked && irq_depth == key + 1);
+	irq_depth = key;
+	irq_locked = irq_depth != 0;
+}
 #define OTA_FLASH_PAGE_SIZE 4096
-#define OTA_SUPPORTED 1
-#define OTA_FLASH_BASE 0x1000
-#define OTA_FLASH_END 0xEE000
 #define BOARD_TARGET_STRING "host-tracker"
 static uint32_t sys_get_le32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -49,6 +52,18 @@ static uint16_t sys_get_be16(const uint8_t *p)
 #define SYS_REBOOT_COLD 0
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
+#define DT_CHOSEN(prop) prop
+#define DT_NODELABEL(label) HOST_HAS_##label
+#define DT_NODE_EXISTS(node) (node)
+#define HOST_HAS_storage_partition 1
+#define HOST_OFFSET_slot0_partition HOST_CODE_OFFSET
+#define PARTITION_OFFSET(label) HOST_OFFSET_##label
+#define PARTITION_NODE_OFFSET(node) HOST_CODE_OFFSET
+#define PARTITION_NODE_SIZE(node) HOST_CODE_SIZE
+#define IS_ENABLED(option) HOST_ENABLED_##option
+#define HOST_ENABLED_CONFIG_ESB_OTA_FORCE_RAM_ENGINE CONFIG_ESB_OTA_FORCE_RAM_ENGINE
+#define HOST_ENABLED_CONFIG_BOOTLOADER_MCUBOOT HOST_HAS_slot1_partition
+#include "flash_config.inc"
 #define CLAMP(x, low, high) ((x) < (low) ? (low) : ((x) > (high) ? (high) : (x)))
 #define CONFIG_DYNAMIC_ACTIVE_TIMEOUT 0
 #define CONFIG_SENSOR_LP_TIMEOUT 500
@@ -171,14 +186,6 @@ static struct {
 } radio_registers;
 #define NRF_RADIO (&radio_registers)
 #define MPU (&mpu_registers)
-#define BOOTLOADER_SETTINGS_ADDR 0xFF000
-#define IS_ENABLED(option) OTA_USE_MCUBOOT
-static void irq_unlock(unsigned key)
-{
-	assert(irq_locked && irq_depth == key + 1);
-	irq_depth = key;
-	irq_locked = irq_depth != 0;
-}
 static void __DSB(void) {}
 static void __ISB(void) {}
 static uint8_t connection_get_id(void) { return 3; }
@@ -331,6 +338,7 @@ static void ota_ram_engine(const struct ota_ram_engine_params *params)
 {
 	assert(irq_locked && irq_depth && MPU->CTRL == 0);
 	assert(params->image_size == ota.image_size && params->page_buf == ota.page_buf);
+	assert(params->flash_limit == HOST_EXPECTED_APP_END);
 	ram_engine_irq_disabled = irq_locked;
 	ram_launches++;
 	/* The hardware leaf returns only for native assertions; no ARM engine runs. */
@@ -1319,7 +1327,7 @@ static void rejected_begin_does_not_own_hardware(void)
 			case 0: packet[12]++; break;
 			case 1: packet[13] = '!'; expected = OTA_STATUS_BOARD_MISMATCH; break;
 			case 2: put_le32(&packet[2], 0); expected = OTA_STATUS_SIZE_ERROR; break;
-			case 3: packet[62] = 2; expected = OTA_STATUS_SIZE_ERROR; break;
+			case 3: packet[62] = 0xff; expected = OTA_STATUS_SIZE_ERROR; break;
 			case 4: flash_ready = false; expected = OTA_STATUS_FLASH_ERROR; break;
 			case 5:
 #if !OTA_USE_MCUBOOT && !OTA_USE_RAM_ENGINE
@@ -1364,6 +1372,39 @@ static void rejected_begin_does_not_own_hardware(void)
 	assert(esb_ota_handle_begin(packet, sizeof(packet)) == 0);
 	assert(esb_ota_is_active() && suspend_calls == 1 && sensor_shutdown_calls == 1);
 }
+
+#if !OTA_USE_MCUBOOT
+static void legacy_application_bounds(void)
+{
+	const uint32_t app_base = HOST_CODE_OFFSET ? HOST_CODE_OFFSET : 0x1000;
+#if OTA_USE_RAM_ENGINE
+	const uint32_t largest = HOST_EXPECTED_APP_END - app_base;
+#else
+	const uint32_t running_end = HOST_CODE_OFFSET + 0x40000;
+	const uint32_t largest = HOST_EXPECTED_APP_END - running_end;
+#endif
+	uint8_t packet[OTA_BEGIN_PACKET_SIZE];
+	idle_fixture();
+	begin_packet(packet, largest);
+	assert(esb_ota_handle_begin(packet, sizeof(packet)) == 0);
+	assert(ota.target_flash_base == app_base);
+#if OTA_USE_RAM_ENGINE
+	assert(ram_launches == 1);
+#else
+	assert(ota.staging_base == running_end);
+#endif
+
+	const uint32_t oversized[] = { largest + 1, UINT32_MAX };
+	for (unsigned i = 0; i < sizeof(oversized) / sizeof(oversized[0]); i++) {
+		idle_fixture();
+		begin_packet(packet, oversized[i]);
+		assert(esb_ota_handle_begin(packet, sizeof(packet)) ==
+		       (i == 0 && !OTA_USE_RAM_ENGINE ? -ENOMEM : -EINVAL));
+		assert(esb_ota_get_status() == OTA_STATUS_SIZE_ERROR && !esb_ota_is_active());
+		assert(suspend_calls == 0 && flash_mutations == 0 && ram_launches == 0);
+	}
+}
+#endif
 
 static unsigned service_gap_observations;
 static void observe_recovery_wait(int milliseconds)
@@ -1848,6 +1889,9 @@ int main(void)
 	physical_shutdown_wins();
 	failed_shutdown_keeps_power();
 	rejected_begin_does_not_own_hardware();
+#if !OTA_USE_MCUBOOT
+	legacy_application_bounds();
+#endif
 	admitted_errors_recover_without_transport();
 	receiving_and_verified_timeouts();
 	begin_timeout_boots_intact_application();
