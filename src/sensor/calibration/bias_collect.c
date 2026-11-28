@@ -51,11 +51,11 @@ bool isAccRest(const struct sensor_accel_observation *observation, uint32_t now_
 	}
 	bool stable = state->initialized &&
 		(uint32_t)(observation->observed_ms - state->last_observed_ms) <= max_gap_ms &&
-		v_diff_mag(observation->v, state->previous) <= threshold;
+		v_diff_mag(observation->v, state->reference) <= threshold;
 	if (!stable) {
+		memcpy(state->reference, observation->v, sizeof(state->reference));
 		state->stable_since_ms = observation->observed_ms;
 	}
-	memcpy(state->previous, observation->v, sizeof(state->previous));
 	state->last_sequence = observation->sequence;
 	state->last_observed_ms = observation->observed_ms;
 	state->initialized = true;

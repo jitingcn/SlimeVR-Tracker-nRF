@@ -68,7 +68,7 @@ int sensor_offsetBias(float *gyro_bias, float *avg_temp, float *temp_range);
 #if CONFIG_SENSOR_USE_ACCEL_CALIBRATION
 struct sensor_accel_observation;
 struct accel_rest_state {
-	float previous[3];
+	float reference[3];
 	uint32_t last_sequence;
 	uint32_t last_observed_ms;
 	uint32_t stable_since_ms;

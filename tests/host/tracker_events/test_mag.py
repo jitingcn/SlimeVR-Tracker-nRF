@@ -358,6 +358,17 @@ static void test_accel_rest_observations(void) {
         assert(isAccRest(&sample,sample.observed_ms,100,.02f,&state)==(i==100));
         sample.observed_ms+=20;
     }
+    state=(struct accel_rest_state){0};
+    for (unsigned i=0; i<=150; i++) {
+        float angle = .001f * i;
+        sample.v[0]=cosf(angle); sample.v[1]=sinf(angle);
+        sample.sequence++; sample.observed_ms+=20;
+        assert(!isAccRest(&sample,sample.observed_ms,100,.02f,&state));
+    }
+    for (unsigned i=0; i<=100; i++) {
+        sample.sequence++; sample.observed_ms+=(i == 0 ? 101 : 20);
+        assert(isAccRest(&sample,sample.observed_ms,100,.02f,&state)==(i==100));
+    }
 }
 static void seed_confirmed_mag(void) {
     reset_case();

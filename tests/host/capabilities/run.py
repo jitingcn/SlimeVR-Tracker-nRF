@@ -102,14 +102,16 @@ static int sensor_wait_accel(float out[3], int timeout) {
     now += 2; reads++;
     if (pending_phase == CAL_PHASE_CAPTURE_POSE) {
         capture_reads++;
-        if (reject_attempt && capture_reads == 18) {
-            out[0] += .2f;
-            rejected_pose = pose_index + 1;
+        if (reject_attempt) {
+            unsigned other = fabsf(out[1]) > fabsf(out[2]) ? 1 : 2;
+            float tilt = .00015f * capture_reads;
+            float c = cosf(tilt), s = sinf(tilt);
+            float x = out[0], y = out[other];
+            out[0] = c*x + s*y;
+            out[other] = c*y - s*x;
         } else {
-            float noise = (capture_reads % 2 ? .001f : -.001f);
-            out[0] += noise;
-            if (!reject_attempt) magneto_sample(out[0], out[1], out[2],
-                expected_ata, &expected_norm, &expected_count);
+            out[0] += capture_reads % 2 ? .001f : -.001f;
+            magneto_sample(out[0], out[1], out[2], expected_ata, &expected_norm, &expected_count);
         }
     }
     return 0;
@@ -122,6 +124,7 @@ static int sensor_wait_accel(float out[3], int timeout) {
         if (p == CAL_PHASE_CAPTURE_POSE) {
             capture_reads=0; reject_attempt=(rejected_pose != pose_index+1);
         }
+        if (p == CAL_PHASE_RETRY && detail == CAL_REASON_MOTION) rejected_pose = pose_index + 1;
         if (p == CAL_PHASE_POSE_DONE) pose_index = detail;"""))
     prelude = ('#include "sensor/magneto/magneto1_4.h"\nstatic unsigned pose_index;\n'
                + prelude)
