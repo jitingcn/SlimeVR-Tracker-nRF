@@ -45,6 +45,8 @@ static int16_t register_temp;
 static unsigned register_reads;
 static bool fail_second_count;
 static unsigned count_reads;
+static unsigned gyro_discontinuities;
+static void sensor_gyro_report_discontinuity(void) { gyro_discontinuities++; }
 static int sensor_interface_spi_configure(int dev, int hz, int mode) {(void)dev;(void)hz;(void)mode;return 0;}
 static void k_msleep(int ms) {(void)ms;}
 static int ssi_reg_write_byte(int dev, uint8_t reg, uint8_t value) {
@@ -114,17 +116,24 @@ int main(void) {
     close_to(TEMP_READ(),(float)-5300/132.48f+25);
     load(0);assert(FIFO_READ(buffer,sizeof(buffer)) == 0);
     close_to(TEMP_READ(),(float)register_temp/132.48f+25); /* empty acquisition cannot reuse prior batch */
+    load(2);
+    assert(FIFO_READ(buffer,39) == 1 && data_reads == 1 && gyro_discontinuities == 0);
     cache_one(2000);load(1);count_error=1;
-    assert(FIFO_READ(buffer,sizeof(buffer)) == 0);count_error=0;reg_error=1;
+    assert(FIFO_READ(buffer,sizeof(buffer)) == 0 && data_reads == 0 && gyro_discontinuities == 0);
+    count_error=0;reg_error=1;
     assert(isnan(TEMP_READ()));reg_error=0;
     cache_one(2000);load(1);data_error=1;
-    assert(FIFO_READ(buffer,sizeof(buffer)) == 0);data_error=0;reg_error=1;
+    assert(FIFO_READ(buffer,sizeof(buffer)) == 0 && data_reads == 1 && gyro_discontinuities == 1);
+    data_error=0;reg_error=1;
     assert(isnan(TEMP_READ()));reg_error=0;
     cache_one(2000);packet(0,0x78,3000);load(1);fail_second_count=true;
-    assert(FIFO_READ(buffer,sizeof(buffer)) == 1);fail_second_count=false;reg_error=1;
+    assert(FIFO_READ(buffer,sizeof(buffer)) == 1 && data_reads == 1 && gyro_discontinuities == 1);
+    fail_second_count=false;reg_error=1;
     assert(isnan(TEMP_READ()));reg_error=0; /* partial FIFO followed by bus failure invalidates cache */
     packet(0,0x78,2000);packet(1,0x78,3000);load(1);next_chunk_available=1;fail_second_data=true;
-    assert(FIFO_READ(buffer,sizeof(buffer)) == 1);fail_second_data=false;reg_error=1;
+    assert(FIFO_READ(buffer,sizeof(buffer)) == 1 && data_reads == 2 && gyro_discontinuities == 2);
+    assert(buffer[0] == 0x78 && buffer[13] == (2000 >> 8) && buffer[14] == (2000 & 0xff));
+    fail_second_data=false;reg_error=1;
     assert(isnan(TEMP_READ()));reg_error=0;
     cache_one(2000);SHUTDOWN();reg_error=1;assert(isnan(TEMP_READ()));reg_error=0;
     cache_one(2000);init_error=-1;assert(INIT(0,0.0025f,0.0025f,&a,&g)<0);

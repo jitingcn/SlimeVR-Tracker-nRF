@@ -37,6 +37,8 @@ static struct {
 	bool external_read_clear_done;
 	uint8_t fifo[8][20];
 	unsigned fifo_count, fifo_capacity, fifo_reads, fifo_events, count_reads;
+	unsigned fifo_time_us, fifo_period_us;
+	unsigned gyro_discontinuities;
 	unsigned usleep_calls;
 	bool fifo_corrupt, stale_count;
 	uint16_t pointer;
@@ -104,6 +106,7 @@ int64_t host_k_uptime_get(void) { return hw.now / 1000; }
 void host_k_busy_wait(uint32_t us) { advance(us); }
 void host_k_msleep(int32_t ms) { assert(ms >= 0); advance((uint64_t)ms * 1000); }
 void host_k_usleep(int32_t us) { assert(us >= 0); hw.usleep_calls++; advance(us); }
+void sensor_gyro_report_discontinuity(void) { hw.gyro_discontinuities++; }
 
 static int transaction(enum bus_kind kind, uint16_t address, bool ireg)
 {
@@ -308,6 +311,7 @@ static void reset_model(bool prefetch)
 	hw.host[0x72] = 0xe9;
 	hw.host[0x20] = 0x20; /* FIFO_CONFIG2 reset: equality comparator. */
 	hw.fifo_capacity = ARRAY_SIZE(hw.fifo);
+	hw.fifo_period_us = 5000;
 	assert(icm45_ext_setup(SENSOR_EXT_MODE_I2CM_PROXY) == 0);
 	assert(hw.ext);
 	assert(hw.ext->ext_set_prefetch(prefetch) == 0);
@@ -928,6 +932,8 @@ static void append_frame(unsigned id)
 	if ((mode != 1 && mode != 2) || (hw.host[ICM45686_FIFO_CONFIG3] & 0x3f) != 0x0f) {
 		return;
 	}
+	/* ODR events advance absolute time even when there is no FIFO space. */
+	hw.fifo_time_us += hw.fifo_period_us;
 	assert(hw.fifo_capacity > 0 && hw.fifo_capacity <= ARRAY_SIZE(hw.fifo));
 	if (hw.fifo_count == hw.fifo_capacity) {
 		if (mode == 2) {
@@ -942,6 +948,11 @@ static void append_frame(unsigned id)
 	frame[0] = 0x78;
 	put_be16(frame + 1, hw.fifo_corrupt ? 0 : id * 1024);
 	put_be16(frame + 13, id * 128);
+	if ((hw.host[0x22] & 2) && (hw.ireg[TOP(0x58)] & 1)) {
+		assert((hw.host[0x23] & 0x40) == 0);
+		unsigned tick_us = hw.host[0x23] & 0x20 ? 16 : 1;
+		put_be16(frame + 15, (uint16_t)(hw.fifo_time_us / tick_us));
+	}
 	/* DS-000577 section 17.31: reset comparator is equality; bit3
 	 * selects >=, not >. Model write-triggered interrupts, not register echoes. */
 	unsigned threshold = hw.host[ICM45686_FIFO_CONFIG1_0] | (unsigned)hw.host[ICM45686_FIFO_CONFIG1_0 + 1] << 8;
@@ -1114,12 +1125,14 @@ static void test_icm45686_fifo_bounded_reads(void)
 	assert(hw.fifo_count == 0);
 	assert(icm45_fifo_read(data, sizeof(data)) == 0);
 	assert(hw.fifo_reads == 3);
+	assert(hw.gyro_discontinuities == 0);
 }
 
 static void test_icm45686_fifo_full_progress(void)
 {
 	reset_model(false);
 	hw.fifo_capacity = 4; /* Exercise full with representable sample IDs. */
+	hw.fifo_time_us = 1040000; /* The 16-bit, 16 µs counter wraps between frames 1 and 2. */
 	icm45_setup_DRDY(2);
 	uint8_t data[80];
 	for (unsigned id = 1; id <= 5; id++) {
@@ -1129,15 +1142,19 @@ static void test_icm45686_fifo_full_progress(void)
 	/* Full must retain the oldest frame, not overwrite it with frame 5. */
 	assert(icm45_fifo_read(data, 20) == 1);
 	expect_frame(data, 0, 1);
+	assert(hw.gyro_discontinuities == 0);
 	assert(hw.fifo_count == 3);
 	append_frame(6); /* The partial read released one slot. */
 	append_frame(7); /* Full again: this new frame must be dropped. */
 	assert(hw.fifo_count == 4 && hw.fifo_events == 1);
 	assert(icm45_fifo_read(data, sizeof(data)) == 4);
+	assert(hw.gyro_discontinuities == 0);
 	expect_frame(data, 0, 2);
 	expect_frame(data, 1, 3);
 	expect_frame(data, 2, 4);
+	assert(hw.gyro_discontinuities == 0);
 	expect_frame(data, 3, 6);
+	assert(hw.gyro_discontinuities == 1);
 	assert(hw.fifo_count == 0);
 	/* Equality has no fresh edge while above the threshold. After draining
 	 * below it, another complete batch must create an event and readable data. */
@@ -1146,9 +1163,61 @@ static void test_icm45686_fifo_full_progress(void)
 	append_frame(9);
 	assert(hw.fifo_events == 2);
 	assert(icm45_fifo_read(data, sizeof(data)) == 2);
+	assert(hw.gyro_discontinuities == 1);
 	expect_frame(data, 0, 8);
+	assert(hw.gyro_discontinuities == 2);
 	expect_frame(data, 1, 9);
+	assert(hw.gyro_discontinuities == 2);
 	assert(hw.fifo_count == 0);
+
+	/* Full is not loss if the next conversion arrives after a read. */
+	for (unsigned id = 10; id <= 13; id++) {
+		append_frame(id);
+	}
+	assert(hw.fifo_count == 4);
+	assert(icm45_fifo_read(data, 20) == 1);
+	expect_frame(data, 0, 10);
+	append_frame(14);
+	assert(icm45_fifo_read(data, sizeof(data)) == 4);
+	for (unsigned i = 0; i < 4; i++) {
+		expect_frame(data, i, 11 + i);
+	}
+	assert(hw.gyro_discontinuities == 2);
+}
+
+static void test_icm45686_fifo_multirate_gap(void)
+{
+	reset_model(false);
+	hw.fifo_period_us = 2500;
+	float accel, gyro;
+	assert(icm45_update_odr(0.0025f, 0.005f, &accel, &gyro) == 0);
+	assert(accel == 0.0025f && gyro == 0.005f);
+	hw.fifo_capacity = 4;
+	for (unsigned id = 1; id <= 4; id++) {
+		append_frame(id);
+		if (id % 2 == 0) {
+			for (unsigned axis = 0; axis < 3; axis++) {
+				put_be16(hw.fifo[id - 1] + 7 + 2 * axis, INT16_MIN);
+			}
+		}
+	}
+	append_frame(5); /* This gyro conversion is dropped. */
+	uint8_t data[80];
+	assert(icm45_fifo_read(data, sizeof(data)) == 4);
+	for (unsigned i = 0; i < 4; i++) {
+		expect_frame(data, i, i + 1);
+		assert(hw.gyro_discontinuities == 0);
+	}
+	append_frame(6);
+	for (unsigned axis = 0; axis < 3; axis++) {
+		put_be16(hw.fifo[0] + 7 + 2 * axis, INT16_MIN);
+	}
+	append_frame(7);
+	assert(icm45_fifo_read(data, sizeof(data)) == 2);
+	expect_frame(data, 0, 6);
+	assert(hw.gyro_discontinuities == 0);
+	expect_frame(data, 1, 7);
+	assert(hw.gyro_discontinuities == 1);
 }
 
 static void test_icm45686_fifo_failures(void)
@@ -1160,19 +1229,25 @@ static void test_icm45686_fifo_failures(void)
 		uint8_t data[40];
 		append_frame(1);
 		assert(icm45_fifo_read(data, sizeof(data)) == 1);
+		expect_frame(data, 0, 1);
 		assert(icm45_temp_read() == 26.0f);
 		put_be16(hw.host + ICM45686_TEMP_DATA1_UI, 1280);
 		if (failure < 3) {
+			if (failure == 2) {
+				hw.fifo_time_us += 10000; /* Do not double-report after a destructive read failure. */
+			}
 			append_frame(3);
 			fail_on(READ, failure < 2 ? ICM45686_FIFO_COUNT_0 : ICM45686_FIFO_DATA, failure == 1 ? 1 : 0, false);
 		}
 		assert(icm45_fifo_read(data, sizeof(data)) == 0);
+		assert(hw.gyro_discontinuities == (failure == 2 ? 1U : 0U));
 		assert(icm45_temp_read() == 35.0f);
 		assert(hw.fifo_count == (failure < 3 ? 1 : 0));
 		if (failure < 3) {
 			assert(!hw.fault.armed);
 			assert(icm45_fifo_read(data, sizeof(data)) == 1);
 			expect_frame(data, 0, 3);
+			assert(hw.gyro_discontinuities == (failure == 2 ? 1U : 0U));
 		}
 	}
 }
@@ -1230,15 +1305,18 @@ static void test_icm45686_header_flags(void)
 		put_be16(hw.host + ICM45686_TEMP_DATA1_UI, 1280);
 		uint8_t data[20];
 		assert(icm45_fifo_read(data, sizeof(data)) == 1);
+		assert(hw.gyro_discontinuities == 0);
 		float a[3] = {77, 77, 77}, g[3] = {88, 88, 88};
 		if (header >= 0x78 && header <= 0x7b) {
 			assert(icm45_fifo_process(0, data, a, g) == 0);
 			assert(a[0] == 2 && g[0] == 0);
 			assert(icm45_temp_read() == 27);
+			assert(hw.gyro_discontinuities == 0);
 		} else {
 			assert(icm45_fifo_process(0, data, a, g) == 1);
 			assert(a[0] == 77 && g[0] == 88);
 			assert(icm45_temp_read() == 35);
+			assert(hw.gyro_discontinuities == 1);
 		}
 	}
 }
@@ -1276,6 +1354,7 @@ int main(int argc, char **argv)
 	test_icm45686_fifo_lone_frame();
 	test_icm45686_fifo_bounded_reads();
 	test_icm45686_fifo_full_progress();
+	test_icm45686_fifo_multirate_gap();
 	test_icm45686_fifo_failures();
 	test_icm45686_watermark_progress();
 	test_icm45686_temperature_sentinel();

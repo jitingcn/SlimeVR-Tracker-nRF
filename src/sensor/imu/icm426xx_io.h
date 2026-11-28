@@ -33,6 +33,8 @@ static inline uint16_t icm426xx_fifo_read(
 		err = ssi_burst_read_interval(SENSOR_INTERFACE_DEV_IMU, data_reg, data, byte_count,
 			ICM_HIRES_PACKET_SIZE);
 		if (err) {
+			// The failed burst may have consumed records after the valid prefix.
+			sensor_gyro_report_discontinuity();
 			*temperature_valid = false;
 			return total_packets;
 		}

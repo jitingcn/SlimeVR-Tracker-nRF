@@ -30,6 +30,7 @@
 #define ICM45686_FIFO_CONFIG0 0x1D
 #define ICM45686_FIFO_CONFIG1_0 0x1E
 #define ICM45686_FIFO_CONFIG3 0x21
+#define ICM45686_FIFO_CONFIG4 0x22
 
 // FIFO_CONFIG0 fields, already shifted into register position.
 #define ICM45686_FIFO_MODE_STOP_ON_FULL (0x02 << 6)
@@ -39,12 +40,14 @@
 #define ICM45686_FIFO_ACCEL_EN (1 << 1)
 #define ICM45686_FIFO_GYRO_EN (1 << 2)
 #define ICM45686_FIFO_HIRES_EN (1 << 3)
+#define ICM45686_FIFO_TMST_FSYNC_EN (1 << 1)
 
 // Unshifted selector codes shared by the gyro and accel filter fields.
 #define ICM45686_SRC_INTERPOLATOR_OFF_FIR_ON 0x01u
 #define ICM45686_UI_LPF_ODR_DIV_4 0x01u
 
 #define ICM45686_TMST_WOM_CONFIG 0x23
+#define ICM45686_TMST_RESOL_16US (1 << 5)
 
 #define ICM45686_RTC_CONFIG 0x26
 
@@ -131,6 +134,8 @@
 #define ICM45686_BIT_I2CM_STATUS_BUSY (1 << 0)
 
 #define ICM45686_SMC_CONTROL_0 0x58
+#define ICM45686_SMC_TMST_EN (1 << 0)
+#define ICM45686_SMC_TMST_FSYNC_EN (1 << 1)
 
 // INT_I2CM_SOURCE (IPREG_TOP1, 0x74); autonomous triggers are not configured here.
 #define ICM45686_INT_I2CM_SOURCE 0x74
