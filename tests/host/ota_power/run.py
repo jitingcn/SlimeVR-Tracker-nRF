@@ -89,6 +89,7 @@ parts.append(block(ota, r"^static struct esb_ota_page_buf ota_page_buf_view\(voi
 # Firmware-info scheduling has its own host regression in relay/run_review3.py.
 parts.append("static void ota_service_fw_info(void) {}")
 for name in ("esb_ota_is_active", "esb_ota_get_status", "ota_update_led", "esb_ota_handle_data",
+             "ota_abort_reserved",
              "esb_ota_handle_verify", "ota_activate_impl", "esb_ota_handle_activate",
              "esb_ota_request_abort", "ota_abort", "esb_ota_service",
              "ota_begin_impl", "esb_ota_handle_begin", "esb_ota_process_rx_packet"):

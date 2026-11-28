@@ -32,9 +32,13 @@ parts = ["\n".join(re.findall(r"^#define OTA_.*$", header, re.MULTILINE)),
          block(ota, r"^enum ota_state \{", True),
          block(ota, r"^struct ota_context \{", True),
          "static struct ota_context ota;", "static atomic_t ota_reboot_pending;",
+         "static atomic_t ota_abort_requested;",
          function(flash, "esb_ota_flash_compute_crc32")]
 parts.extend(re.findall(r"^static (?:struct led_token ota_feedback|uint32_t ota_feedback_revision|bool ota_feedback_terminal|enum led_semantic ota_feedback_state);", ota, re.MULTILINE))
-for name in ("esb_ota_get_status", "esb_ota_is_active", "ota_update_led", "esb_ota_handle_verify", "ota_activate_impl", "esb_ota_handle_activate"):
+if "static void ota_abort_reserved(void)\n{" in ota:
+    parts.append(function(ota, "ota_abort_reserved"))
+for name in ("esb_ota_get_status", "esb_ota_is_active", "ota_update_led", "esb_ota_handle_verify",
+             "ota_activate_impl", "esb_ota_handle_activate"):
     parts.append(function(ota, name))
 
 with tempfile.TemporaryDirectory(prefix="tracker-ota-crc32-") as directory:

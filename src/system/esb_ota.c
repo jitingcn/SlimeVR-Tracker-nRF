@@ -59,6 +59,7 @@
 #include "sensor/sensor.h"
 
 #include <zephyr/kernel.h>
+#include <zephyr/irq.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/logging/log.h>
@@ -202,6 +203,7 @@ static void ota_send_status(void);
 static int ota_send_fw_info(void);
 static bool fw_info_pending;
 static int64_t fw_info_retry_time;
+static void ota_abort_reserved(void);
 static struct esb_ota_page_buf ota_page_buf_view(void);
 
 #if OTA_USE_RAM_ENGINE
@@ -717,26 +719,44 @@ static int ota_activate_impl(bool *admitted)
 
 	k_msleep(50);
 
-#if OTA_USE_MCUBOOT
-	err = esb_ota_flash_request_mcuboot_upgrade();
-#else
-	err = esb_ota_flash_prepare_bootloader_settings(ota.staging_base, ota.image_size,
-						      ota.page_buf);
+#if !OTA_USE_MCUBOOT
+	/* This only computes the settings in RAM. Cancellation can still win. */
+	if (!atomic_get(&ota_abort_requested)) {
+		err = esb_ota_flash_prepare_bootloader_settings(ota.staging_base, ota.image_size,
+							      ota.page_buf);
+		k_msleep(50);
+	}
 #endif
 
+	/* Commit before writing the MCUboot trailer or reporting a legacy copy
+	 * as complete. The abort producer uses the same IRQ lock. */
+	unsigned int key = irq_lock();
+	bool cancelled = atomic_cas(&ota_abort_requested, 1, 0);
+	if (!cancelled && !err) {
+		atomic_set(&ota_reboot_pending, 1);
+	}
+	irq_unlock(key);
+	if (cancelled) {
+		ota_abort_reserved();
+		return -ECANCELED;
+	}
+
+#if OTA_USE_MCUBOOT
+	err = esb_ota_flash_request_mcuboot_upgrade();
 	k_msleep(50);
+#endif
 
 	if (err) {
 		LOG_ERR("OTA ACTIVATE: failed to update bootloader settings (err %d)", err);
 		ota.state = OTA_STATE_ERROR;
 		ota.error_code = OTA_STATUS_FLASH_ERROR;
+		atomic_set(&ota_reboot_pending, 0);
 		sys_ota_reboot_resolve(false);
 		ota_send_status();
 		return err;
 	}
 
 	LOG_WRN("OTA: Activation complete, rebooting in 500ms...");
-	atomic_set(&ota_reboot_pending, 1);
 	ota.state = OTA_STATE_COMPLETE;
 	ota_send_status();
 
@@ -773,23 +793,15 @@ int esb_ota_handle_activate(void)
 void esb_ota_request_abort(void)
 {
 	/* Never carry an idle/rejected request into a later accepted session. */
+	unsigned int key = irq_lock();
 	if (ota.session_started && !atomic_get(&ota_reboot_pending)) {
 		atomic_set(&ota_abort_requested, 1);
 	}
+	irq_unlock(key);
 }
 
-static void ota_abort(void)
+static void ota_abort_reserved(void)
 {
-	if (atomic_get(&ota_reboot_pending) || !ota.session_started) {
-		return;
-	}
-
-	int reserve_err = sys_ota_reboot_reserve();
-	if (reserve_err) {
-		led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(), LED_REJECTED);
-		return; /* Physical shutdown already owns the hardware. */
-	}
-
 	LOG_WRN("OTA: Aborted (was in state %d, %u/%u bytes written)",
 		ota.state, ota.bytes_written, ota.image_size);
 
@@ -815,6 +827,19 @@ static void ota_abort(void)
 	}
 #endif
 	sys_ota_reboot_resolve(true);
+}
+
+static void ota_abort(void)
+{
+	if (atomic_get(&ota_reboot_pending) || !ota.session_started) {
+		return;
+	}
+
+	if (sys_ota_reboot_reserve()) {
+		led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(), LED_REJECTED);
+		return; /* Physical shutdown already owns the hardware. */
+	}
+	ota_abort_reserved();
 }
 
 static void ota_service_fw_info(void)

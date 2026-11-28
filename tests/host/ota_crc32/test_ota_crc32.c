@@ -20,6 +20,10 @@
 typedef int atomic_t;
 #define atomic_get(value) (*(value))
 #define atomic_set(value, next) (*(value) = (next))
+static inline bool atomic_cas(atomic_t *value, int expected, int desired)
+{ if (*value != expected) return false; *value = desired; return true; }
+static inline unsigned int irq_lock(void) { return 0; }
+static inline void irq_unlock(unsigned int key) { (void)key; }
 
 static uint8_t flash_image[OTA_FLASH_PAGE_SIZE + 4];
 static const uint32_t flash_base = 0x10000;
@@ -87,6 +91,7 @@ static void fixture(uint32_t size, uint32_t expected)
 	memset(&ota, 0, sizeof(ota));
 	memset(flash_image, 0xFF, sizeof(flash_image));
 	ota_reboot_pending = 0;
+	ota_abort_requested = 0;
 	ota.state = OTA_STATE_RECEIVING;
 	ota.session_started = true;
 	ota.image_size = ota.bytes_written = size;

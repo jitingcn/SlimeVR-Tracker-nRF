@@ -124,6 +124,7 @@ static int status_sends;
 static enum sys_power_request in_flight;
 static uint32_t in_flight_generation;
 static bool finish_during_preparation;
+static bool abort_during_preparation;
 static bool observe_abort_clear;
 static int abort_gap_observations;
 static unsigned notices, shutdown_prepares;
@@ -370,6 +371,8 @@ static void *observe_memset(void *destination, int value, size_t size)
 static int prepare_upgrade(void)
 {
 	preparations++;
+	assert(!irq_locked);
+	if (abort_during_preparation) esb_ota_request_abort();
 	/* Flash work must not hold the lock or permit shutdown, even if an owner
 	 * already claimed a reboot or an OFF handler completes concurrently. */
 	assert(!power_requests.lock.locked);
@@ -405,6 +408,7 @@ static void fixture(void)
 	preparation_result = 0;
 	in_flight = SYS_POWER_REQ_NONE;
 	finish_during_preparation = false;
+	abort_during_preparation = false;
 	notices = shutdown_prepares = 0;
 	notice_phase = notice_detail = wom_pin = 0;
 	shutdown_prepare_attempts = warm_flushes = mag_cold_starts = retained_writes = 0;
@@ -725,6 +729,44 @@ static void activation_with_competitor(enum sys_power_request request, int phase
 	assert(physical_reboots == 1 && physical_offs == 0);
 }
 
+static unsigned activation_sleeps_before_abort;
+static void abort_at_activation_sleep(int milliseconds)
+{
+	(void)milliseconds;
+	assert(!irq_locked);
+	if (--activation_sleeps_before_abort == 0) {
+		sleep_observer = NULL;
+		esb_ota_request_abort();
+	}
+}
+
+static void abort_at_activation_cutoff(void)
+{
+	for (unsigned phase = 0; phase <= 4; phase++) {
+		fixture();
+		assert(sys_request_system_off() == 0);
+		power_iteration();
+		if (phase == 0) {
+			abort_during_preparation = true;
+		} else {
+			activation_sleeps_before_abort = phase;
+			sleep_observer = abort_at_activation_sleep;
+		}
+		/* Before preparation, abort always wins. Legacy settings preparation
+		 * still only touches RAM; MCUboot preparation writes the trailer. */
+		bool cancelled = phase == 1 || phase == 2 || (!OTA_USE_MCUBOOT && phase <= 3);
+		assert(esb_ota_handle_activate() == (cancelled ? -ECANCELED : 0));
+		assert(preparations == (phase != 1 && phase != 2));
+		assert(copies == (!cancelled && !OTA_USE_MCUBOOT));
+		assert(esb_ota_get_status() == (cancelled ? OTA_STATUS_IDLE : OTA_STATUS_COMPLETE));
+		assert(led_test_events[LED_CANCELLED] == cancelled);
+		assert(!atomic_get(&ota_abort_requested));
+		assert(esb_ota_is_active() && power_requests.ota_reboot == POWER_OTA_REBOOT_READY);
+		power_iteration();
+		assert(physical_reboots == 1 && physical_offs == 0);
+	}
+}
+
 static void recovery_after_preparation_failure(void)
 {
 	fixture();
@@ -735,6 +777,7 @@ static void recovery_after_preparation_failure(void)
 	assert(esb_ota_get_status() == OTA_STATUS_FLASH_ERROR);
 	assert(led_test_events[LED_FAILED] == 1 && led_test_events[LED_SUCCESS] == 0);
 	assert(physical_reboots == 0 && copies == 0);
+	assert(power_requests.ota_reboot == POWER_OTA_REBOOT_NONE);
 	/* Failed preparation cancels its reservation, preserving ordinary work. */
 	assert(sys_request_system_off() == 0);
 	assert(sys_request_system_reboot() == -EBUSY);
@@ -1884,6 +1927,7 @@ int main(void)
 	activation_with_competitor(SYS_POWER_REQ_WOM, 3);
 	activation_with_competitor(SYS_POWER_REQ_REBOOT, 2);
 	activation_with_competitor(SYS_POWER_REQ_REBOOT, 3);
+	abort_at_activation_cutoff();
 	recovery_after_preparation_failure();
 	abort_preserves_recovery_ownership();
 	physical_shutdown_wins();

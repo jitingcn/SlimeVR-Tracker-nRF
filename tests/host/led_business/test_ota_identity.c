@@ -14,6 +14,8 @@ static int atomic_set(atomic_t *value, int next) { int old = *value; *value = ne
 #define atomic_clear(value) atomic_set(value, 0)
 static bool atomic_cas(atomic_t *value, int expected, int desired)
 { if (*value != expected) return false; *value = desired; return true; }
+static unsigned int irq_lock(void) { return 0; }
+static void irq_unlock(unsigned int key) { (void)key; }
 static void k_msleep(unsigned milliseconds) { host_now_ms += milliseconds; }
 static int sys_ota_reboot_reserve(void) { return 0; }
 static void sys_ota_reboot_resolve(bool commit) { (void)commit; }
