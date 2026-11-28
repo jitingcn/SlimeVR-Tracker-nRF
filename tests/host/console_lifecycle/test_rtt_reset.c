@@ -61,7 +61,7 @@ static void console_unrelated_command(size_t argc, char **argv)
 static void cmd_reset_zro(void) {}
 static void cmd_reset_bat(void) {}
 static void cmd_fusion_reset(void) {}
-static void sys_clear(void) { clears++; }
+static int sys_clear(void) { clears++; return 0; }
 static void console_cmd_reset(size_t argc, char **argv);
 #include "production_rtt.inc"
 

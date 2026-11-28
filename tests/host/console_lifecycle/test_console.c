@@ -70,7 +70,8 @@ static void esb_set_pair(uint64_t address)
     pairing_writes++;
     pairing_address = address;
 }
-static int sys_clear(void) { clear_calls++; return 0; }
+static int clear_error;
+static int sys_clear(void) { clear_calls++; return clear_error; }
 static int sensor_calibration_set_sensitivity(const float values[3])
 {
     sensitivity_writes++;
@@ -95,6 +96,7 @@ static unsigned magnetic_writes, magnetic_clears, magnetic_calibrations, online_
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 #include "sensor/calibration/online_mag.h"
 static bool magnetic_enabled, online_enabled, online_debug;
+static int online_save_error;
 static int sensor_calibration_clear_mag(void *unused, bool persist, bool feedback)
 {
     assert(unused == NULL && persist && feedback);
@@ -113,7 +115,7 @@ static int sensor_calibration_set_online_mag_enabled(bool enabled)
 {
     online_writes++;
     online_enabled = enabled;
-    return 0;
+    return online_save_error;
 }
 static bool sensor_calibration_get_online_mag_enabled(void) { return online_enabled; }
 int sensor_calibration_set_online_mag_debug(bool enabled) { online_debug = enabled; return 0; }
@@ -530,6 +532,10 @@ int main(void)
     }
     receive("mag debug on\n"); run_worker(); assert(online_debug);
     receive("mag debug off\n"); run_worker(); assert(!online_debug);
+    online_save_error = -EIO;
+    printed[0] = '\0';
+    receive("mag auto off\n"); run_worker();
+    assert(!online_enabled && strstr(printed, "disabled in RAM, not saved"));
 #endif
 
     /* Production reset handler/worker, real DTR-close and hard-reset entrypoints. */
@@ -539,8 +545,12 @@ int main(void)
     receive("reset all\n"); run_worker();
     assert(clear_calls == 0); /* exact deadline expired; re-arm */
     now_ms++;
+    clear_error = -EBUSY;
+    printed[0] = '\0';
     receive("RESET ALL\n"); run_worker();
     assert(clear_calls == 1);
+    assert(strstr(printed, "Settings reset failed") && !strstr(printed, "Settings cleared"));
+    clear_error = 0;
     receive("reset all\nhelp\nreset all\n"); run_worker();
     assert(clear_calls == 1); /* unrelated command cancels */
     receive("reset all extra\nreset all\n"); run_worker();

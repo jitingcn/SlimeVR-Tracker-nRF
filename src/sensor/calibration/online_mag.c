@@ -546,7 +546,6 @@ int sensor_calibration_set_online_mag_enabled(bool enabled)
 	int err = sys_write(MAG_ONLINE_CALIBRATION_ID, &retained->mag_online_calibration_mode, &mode, sizeof(mode));
 	online_config_storage_error = err;
 	sys_warm_transaction_end(false);
-	LOG_INF("Online mag calibration %s (persisted)", enabled ? "enabled" : "disabled");
 	return sensor_operation_result(LED_OWNER_MAG, err, true);
 }
 

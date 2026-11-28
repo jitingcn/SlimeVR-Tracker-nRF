@@ -963,8 +963,6 @@ void sys_read(uint16_t id, void *data, size_t len)
 
 int sys_clear(void)
 {
-	printk("Resetting NVS and retained\n");
-
 	sensor_calibration_clear_begin();
 	int gate_err = sys_wom_timeout_change_begin();
 	if (gate_err) {

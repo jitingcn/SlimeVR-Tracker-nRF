@@ -2081,21 +2081,23 @@ static void console_cmd_mag(size_t argc, char **argv)
 		print_mag_calibration_status();
 	} else {
 		char *subcmd = arg;
-		if (strcmp(subcmd, "on") == 0) {
-			printk("Enabling magnetometer\n");
-			sensor_set_mag_enabled(true);
-		} else if (strcmp(subcmd, "off") == 0) {
-			printk("Disabling magnetometer\n");
-			sensor_set_mag_enabled(false);
+		if (strcmp(subcmd, "on") == 0 || strcmp(subcmd, "off") == 0) {
+			int err = sensor_set_mag_enabled(strcmp(subcmd, "on") == 0);
+			if (err) {
+				printk("Magnetometer setting failed (%d)\n", err);
+			} else {
+				printk("Magnetometer setting: %s\n", subcmd);
+			}
 		} else if (strcmp(subcmd, "auto") == 0 || strcmp(subcmd, "online") == 0) {
-			char *state = arg2;
-
-			if (strcmp(state, "on") == 0) {
-				sensor_calibration_set_online_mag_enabled(true);
-				printk("Online magnetometer calibration enabled\n");
-			} else if (strcmp(state, "off") == 0) {
-				sensor_calibration_set_online_mag_enabled(false);
-				printk("Online magnetometer calibration disabled\n");
+			bool enabled = strcmp(arg2, "on") == 0;
+			if (enabled || strcmp(arg2, "off") == 0) {
+				int err = sensor_calibration_set_online_mag_enabled(enabled);
+				const char *state = enabled ? "enabled" : "disabled";
+				if (err) {
+					printk("Online magnetometer calibration %s in RAM, not saved (%d)\n", state, err);
+				} else {
+					printk("Online magnetometer calibration %s (saved)\n", state);
+				}
 			} else {
 				printk("Usage: mag %s <on|off>\n", subcmd);
 				console_reject();
@@ -2446,7 +2448,12 @@ static void console_cmd_reset(size_t argc, char **argv)
 		cmd_fusion_reset();
 	} else if (strcmp(arg, "all") == 0) {
 		if (console_reset_confirm()) {
-			sys_clear();
+			int err = sys_clear();
+			if (err) {
+				printk("Settings reset failed (%d)\n", err);
+			} else {
+				printk("Settings cleared\n");
+			}
 		}
 	} else {
 		printk("Invalid argument\n");
