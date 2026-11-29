@@ -94,7 +94,6 @@ static uint32_t k_uptime_get_32(void);
 #define SVR_MAG_STATUS_NOT_SUPPORTED 0
 #define SVR_MAG_STATUS_DISABLED 1
 #define SVR_MAG_STATUS_ENABLED 2
-#define CONFIG_SENSOR_MAG_DIST_REPORT 1
 #define CONFIG_SENSOR_MAG_DISTURBED_HOLD_MS 5000
 static bool sensor_get_mag_available(void) { return true; }
 static bool sensor_get_mag_enabled(void) { return true; }
