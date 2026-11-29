@@ -3610,7 +3610,7 @@ static void sensor_loop_wait(int64_t time_begin)
 		}
 		if (sensor_window_iters > 0) {
 			uint32_t win_s = STATUS_INTERVAL_MS / 1000;
-			LOG_DBG(
+			LOG_INF(
 				"sensor window: loop %.0f Hz, publish %.0f/s, fused %.1f deg/s, proc %.2f ms (acq %.2f vqf %.2f), wait "
 				"%.2f ms, pkts/loop %.1f, ints/s %.0f, max acq %.2f (rs %.2f fifo %.2f) proc %.2f ms",
 				(double)sensor_window_iters / (double)win_s,
