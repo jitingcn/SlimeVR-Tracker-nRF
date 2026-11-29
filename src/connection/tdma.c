@@ -809,7 +809,8 @@ bool tdma_wait_for_slot_open(uint8_t payload_length)
 	return tdma_wait_for_data_admission(tdma_reserve_ticks(payload_length), false);
 }
 
-bool tdma_next_slot_wake(uint32_t lead_us, uint32_t min_period_us, uint32_t max_delay_us, int64_t *wake_ticks)
+bool tdma_next_slot_wake(uint32_t lead_us, uint32_t min_period_us, uint32_t max_delay_us, int64_t *wake_ticks,
+			 bool *clamped)
 {
 	static uint32_t last_pack, last_target;
 	struct tdma_config config;
@@ -819,7 +820,11 @@ bool tdma_next_slot_wake(uint32_t lead_us, uint32_t min_period_us, uint32_t max_
 	}
 	uint32_t lead = (uint32_t)(((uint64_t)lead_us * 32768U + 999999U) / 1000000U);
 	uint32_t slot_target = (uint32_t)config.slot_index * config.slot_ticks + TDMA_SLOT_TARGET_OFFSET;
-	uint32_t earliest = clock.receiver_ticks + lead;
+	/* The lead positions the wake before the slot; it must not exclude the
+	 * slot from the search. A loop iteration that overruns the frame still
+	 * targets the next slot (waking immediately), so the loop keeps the slot
+	 * cadence instead of skipping whole frames. */
+	uint32_t earliest = clock.receiver_ticks;
 	if (last_pack == config.pack) {
 		uint32_t next = last_target + (uint32_t)(((uint64_t)min_period_us * 32768U) / 1000000U);
 		if ((int32_t)(next - earliest) > 0) {
@@ -842,17 +847,19 @@ bool tdma_next_slot_wake(uint32_t lead_us, uint32_t min_period_us, uint32_t max_
 		frame = tdma_next_frame(frame, &config);
 	}
 	uint32_t target = frame * config.frame_ticks + slot_target;
-	uint32_t delay = target - lead - clock.receiver_ticks;
-	if (delay > 0x80000000U) {
-		delay = 0; /* lead exceeds time left */
+	int32_t slack = (int32_t)(target - lead - clock.receiver_ticks);
+	if (clamped) {
+		*clamped = slack <= 0;
 	}
-	uint64_t delay_us = net_ticks_to_us_ceil64(delay);
+	uint64_t delay_us = slack > 0 ? net_ticks_to_us_ceil64((uint32_t)slack) : 0U;
 	if (delay_us > max_delay_us) {
 		return false;
 	}
 	last_pack = config.pack;
 	last_target = target;
-	*wake_ticks = (int64_t)clock.local_kernel_ticks + (int64_t)k_us_to_ticks_ceil64(delay_us);
+	*wake_ticks = slack > 0
+		? (int64_t)clock.local_kernel_ticks + (int64_t)k_us_to_ticks_ceil64(delay_us)
+		: (int64_t)k_uptime_ticks();
 	return true;
 }
 

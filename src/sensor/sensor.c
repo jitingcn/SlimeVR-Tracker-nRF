@@ -3512,6 +3512,8 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 
 #if CONFIG_SENSOR_SLOT_SYNC
 static uint32_t slot_sync_proc_us; /* decaying max of acquire..publish time */
+static uint8_t slot_sync_overruns; /* consecutive wakes whose lead did not fit */
+static int64_t slot_sync_fallback_until; /* FIFO pacing while uptime is below this */
 
 /* Wake just before the own TDMA slot; false = not synced, use the FIFO interrupt. */
 static bool sensor_slot_sync_wait(void)
@@ -3520,12 +3522,29 @@ static bool sensor_slot_sync_wait(void)
 		? (uint32_t)sensor_update_time_ms * 1000U : CONFIG_SENSOR_SLOT_SYNC_MIN_PERIOD_US;
 	int64_t wake;
 	if (atomic_get(&main_suspended)
-	    || !tdma_next_slot_wake(slot_sync_proc_us + CONFIG_SENSOR_SLOT_SYNC_MARGIN_US, period_us,
-				    2U * MAX(period_us, (uint32_t)sensor_update_time_ms * 1000U), &wake)) {
+	    || k_uptime_ticks() < slot_sync_fallback_until) {
 		return false;
 	}
+	bool clamped;
+	if (!tdma_next_slot_wake(slot_sync_proc_us + CONFIG_SENSOR_SLOT_SYNC_MARGIN_US, period_us,
+				    2U * MAX(period_us, (uint32_t)sensor_update_time_ms * 1000U), &wake, &clamped)) {
+		return false;
+	}
+	if (clamped) {
+		/* The loop iteration overran the frame: wake now and keep the slot. */
+		if (++slot_sync_overruns >= CONFIG_SENSOR_SLOT_SYNC_MAX_OVERRUNS) {
+			slot_sync_overruns = 0;
+			slot_sync_fallback_until = k_uptime_ticks()
+				+ k_ms_to_ticks_ceil64(CONFIG_SENSOR_SLOT_SYNC_FALLBACK_MS);
+			return false;
+		}
+	} else {
+		slot_sync_overruns = 0;
+	}
 	int64_t wait_begin_ticks = k_uptime_ticks();
-	k_sleep(K_TIMEOUT_ABS_TICKS(wake));
+	if (!clamped) {
+		k_sleep(K_TIMEOUT_ABS_TICKS(wake));
+	}
 #if IMU_INT_EXISTS
 	k_sem_reset(&sensor_int_sem); /* not the trigger here */
 #endif

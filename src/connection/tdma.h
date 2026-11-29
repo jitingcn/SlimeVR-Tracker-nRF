@@ -91,8 +91,12 @@ bool tdma_admit_stream_source(uint8_t payload_length);
 bool tdma_wait_for_slot_open(uint8_t payload_length);
 
 /** Absolute kernel tick lead_us before the next usable own slot (>= min_period_us after
- *  the last one). False if TDMA is off/unsynced or the wake is > max_delay_us away. */
-bool tdma_next_slot_wake(uint32_t lead_us, uint32_t min_period_us, uint32_t max_delay_us, int64_t *wake_ticks);
+ *  the last one). False if TDMA is off/unsynced or the wake is > max_delay_us away.
+ *  *clamped (optional) is true when the lead does not fit before the slot: the wake
+ *  is immediate and the slot is kept rather than skipped, so the loop keeps the slot
+ *  cadence even when one iteration overruns the frame. */
+bool tdma_next_slot_wake(uint32_t lead_us, uint32_t min_period_us, uint32_t max_delay_us, int64_t *wake_ticks,
+			 bool *clamped);
 
 /** Result of attempting the current deterministic guarded PING window. */
 enum tdma_ping_admission {

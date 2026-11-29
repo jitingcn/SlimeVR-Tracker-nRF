@@ -495,11 +495,29 @@ config SENSOR_SLOT_SYNC_MARGIN_US
 
 config SENSOR_SLOT_SYNC_MIN_PERIOD_US
     int "Slot sync: minimum sensor loop period (us)"
-    default 4000
+    default 1000
     range 1000 20000
     depends on SENSOR_SLOT_SYNC
     help
-        Own slots closer than this are skipped (short frames, few trackers).
+        Own slots closer than this are skipped. Keep it small: it also skips
+        every slot of a granted frame shorter than it (e.g. 2 trackers at
+        slot=64 give a 3.9 ms frame; a 4 ms floor halves the loop rate).
+
+config SENSOR_SLOT_SYNC_MAX_OVERRUNS
+    int "Slot sync: consecutive overruns before falling back to the FIFO"
+    default 8
+    range 1 255
+    depends on SENSOR_SLOT_SYNC
+    help
+        Number of consecutive slot wakes whose processing lead did not fit
+        before the slot (loop iteration longer than the TDMA frame) before
+        the sensor loop falls back to FIFO-interrupt pacing.
+
+config SENSOR_SLOT_SYNC_FALLBACK_MS
+    int "Slot sync: FIFO-paced fallback period after persistent overruns (ms)"
+    default 1000
+    range 100 60000
+    depends on SENSOR_SLOT_SYNC
 
 config SENSOR_STARTUP_DISCARD_MS
     int "Startup IMU samples to discard (ms)"
