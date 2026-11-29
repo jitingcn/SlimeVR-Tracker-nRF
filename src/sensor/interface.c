@@ -43,7 +43,10 @@ static int ssi_report_error(enum sensor_interface_dev dev, const char *operation
 {
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	if (dev == SENSOR_INTERFACE_DEV_MAG) {
-		if (err == 0 || err == -EAGAIN) {
+		/* -EAGAIN means the EXT read-ahead is still pending, not progress:
+		 * on a dead bus most polls return it, and resetting the streak on
+		 * it would keep the sensor loop retrying at full rate forever. */
+		if (err == 0) {
 			mag_fail_streak = 0;
 		} else {
 			mag_fail_streak++;
