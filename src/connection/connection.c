@@ -242,11 +242,17 @@ enum sub_packet_type {
 /* While fusion reports the field disturbed the magnetometer cannot hold the
  * heading: act like mag is off in the protocol (INFO status and MAG packets)
  * so the server falls back to stay-aligned instead of trusting it. The
- * report clears only after the field stayed undisturbed for the hold. */
+ * report clears only after the field stayed undisturbed for the hold.
+ * SENSOR_MAG_DIST_REPORT=n disables the whole behavior. */
+#if CONFIG_SENSOR_MAG_DIST_REPORT
 static int64_t mag_disturbed_until;
+#endif
 
 static bool connection_mag_disturbed(void)
 {
+#if !CONFIG_SENSOR_MAG_DIST_REPORT
+	return false;
+#else
 	if (!sensor_get_mag_available() || !sensor_get_mag_enabled()
 	    || mag_id != SVR_MAG_STATUS_ENABLED) {
 		return false;
@@ -255,6 +261,7 @@ static bool connection_mag_disturbed(void)
 		mag_disturbed_until = k_uptime_get() + CONFIG_SENSOR_MAG_DISTURBED_HOLD_MS;
 	}
 	return k_uptime_get() < mag_disturbed_until;
+#endif
 }
 #endif
 
@@ -1889,7 +1896,12 @@ static int64_t connection_next_deadline_ms(int64_t now)
 			}
 		}
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-		if (sensor_data_snapshot_m_pending(&sensor_data_snapshot)) {
+		/* While the disturbance report suppresses mag packets, m_pending is
+		 * never committed and last_mag_time never advances: including the
+		 * mag deadline here pins it in the past and the wait degenerates
+		 * into a no-wait spin that starves the whole tracker. */
+		if (sensor_data_snapshot_m_pending(&sensor_data_snapshot)
+		    && !connection_mag_disturbed()) {
 			int64_t m_dl = last_mag_time + 100;
 			if (m_dl < deadline) {
 				deadline = m_dl;
