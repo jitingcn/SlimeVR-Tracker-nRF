@@ -97,6 +97,7 @@ static bool connection_send_tracker_event(void) { return false; }
 bool connection_process_raw_data(void) { return false; }
 static bool sensor_data_snapshot_qa_pending(int *snapshot) { return false; }
 static bool sensor_data_snapshot_m_pending(int *snapshot) { return false; }
+static bool connection_mag_disturbed(void) { return false; }
 static void sensor_data_snapshot_capture(int *snapshot, sensor_data_capture_t *capture)
 {
     memset(capture, 0, sizeof(*capture));
