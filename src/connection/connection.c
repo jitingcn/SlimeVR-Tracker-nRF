@@ -238,26 +238,6 @@ enum sub_packet_type {
 #define SUB_DATA_LEN_MAG 14     /* type 4: q0-q3 + m0-m2 */
 #define SUB_DATA_LEN_RUNTIME 8  /* type 5: remaining runtime estimate */
 
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-/* While fusion reports the field disturbed the magnetometer cannot hold the
- * heading: act like mag is off in the protocol (INFO status and MAG packets)
- * so the server falls back to stay-aligned instead of trusting it. The
- * report clears only after the field stayed undisturbed for the hold. */
-static int64_t mag_disturbed_until;
-
-static bool connection_mag_disturbed(void)
-{
-	if (!sensor_get_mag_available() || !sensor_get_mag_enabled()
-	    || mag_id != SVR_MAG_STATUS_ENABLED) {
-		return false;
-	}
-	if (sensor_fusion_get_mag_dist_detected()) {
-		mag_disturbed_until = k_uptime_get() + CONFIG_SENSOR_MAG_DISTURBED_HOLD_MS;
-	}
-	return k_uptime_get() < mag_disturbed_until;
-}
-#endif
-
 /* Fill sub-packet payload (without type/id prefix) into buf, return bytes written */
 static int fill_sub_info(uint8_t *buf, const sensor_data_capture_t *capture)
 {
@@ -275,11 +255,6 @@ static int fill_sub_info(uint8_t *buf, const sensor_data_capture_t *capture)
 #endif
 	buf[6] = imu_id;
 	buf[7] = mag_id;
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-	if (connection_mag_disturbed()) {
-		buf[7] = SVR_MAG_STATUS_DISABLED;
-	}
-#endif
 	sys_put_le16(((BUILD_YEAR - 2020) & 127) << 9 | (BUILD_MONTH & 15) << 5 | (BUILD_DAY & 31), &buf[8]);
 	buf[10] = FW_VERSION_MAJOR & 255;
 	buf[11] = FW_VERSION_MINOR & 255;
@@ -2310,10 +2285,6 @@ static void connection_thread(void)
 				&& (now - last_mag_time >= 100);
 			bool mag_soon = (capture.pending & SENSOR_STREAM_M)
 				&& (now - last_mag_time > 100 - COMPOSITE_LOOKAHEAD_MS);
-			if (connection_mag_disturbed()) {
-				mag_due = false;
-				mag_soon = false;
-			}
 #endif
 			bool status_wanted = status_due || status_soon;
 			bool runtime_wanted = runtime_due || runtime_soon;

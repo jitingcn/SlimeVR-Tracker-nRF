@@ -91,13 +91,6 @@ static uint32_t k_uptime_get_32(void);
 #define FW_VERSION_MAJOR 1
 #define FW_VERSION_MINOR 2
 #define FW_VERSION_PATCH 3
-#define SVR_MAG_STATUS_NOT_SUPPORTED 0
-#define SVR_MAG_STATUS_DISABLED 1
-#define SVR_MAG_STATUS_ENABLED 2
-#define CONFIG_SENSOR_MAG_DISTURBED_HOLD_MS 5000
-static bool sensor_get_mag_available(void) { return true; }
-static bool sensor_get_mag_enabled(void) { return true; }
-static bool sensor_fusion_get_mag_dist_detected(void) { return false; }
 static inline void sys_put_le16(uint16_t value, uint8_t dst[2]) {
     dst[0]=value; dst[1]=value>>8;
 }

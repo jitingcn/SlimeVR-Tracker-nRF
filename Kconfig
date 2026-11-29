@@ -556,18 +556,6 @@ config SENSOR_MAG_OFFSET_TRACK
         Subtract a residual hard-iron offset (e.g. phone/keys next to the
         tracker) found by a rolling 20 s sphere fit.
 
-config SENSOR_MAG_DISTURBED_HOLD_MS
-    int "Mag: report-disabled hold after field disturbance clears (ms)"
-    default 5000
-    range 0 60000
-    depends on SENSOR_USE_MAGNETOMETER
-    help
-        While fusion reports the magnetic field disturbed, act like mag is
-        off in the protocol (INFO status and MAG packets), so the server
-        falls back to stay-aligned instead of trusting a disturbed field.
-        The mag is reported enabled again only after the field stayed
-        undisturbed for this long.
-
 config SENSOR_MAG_ODR
     int "Magnetometer ODR (Hz)"
     default 100
