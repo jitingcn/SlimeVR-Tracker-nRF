@@ -133,6 +133,7 @@ static void k_thread_abort(int thread)
 }
 static int sys_user_shutdown(void);
 static int sys_button_reboot(uint32_t generation);
+#define DT_NODE_HAS_PROP(...) 0
 #include "manual_production.inc"
 
 enum action_kind { EDGE, OTA_RESERVE, OTA_ACTIVE, PROTECTIVE_OFF, SAFETY_ON, SAFETY_OFF, LOW_ON, STALE_SUCCESS };
@@ -510,7 +511,6 @@ static void stale_hold_and_command_budget(void)
 	assert(host_now_ms == 0 && power_requests.request == SYS_POWER_REQ_REBOOT);
 	assert(engine.owners[LED_OWNER_SYSTEM].semantic != LED_MANUAL_EXIT);
 }
-#define DT_NODE_HAS_PROP(...) 0
 #define IGNORE_RESET 0
 #define POWER_RESETREAS_RESETPIN_Msk 1U
 #define POWER_RESETREAS_OFF_Msk (1U << 16)

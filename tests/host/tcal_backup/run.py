@@ -71,6 +71,8 @@ def main():
     console_production = "\n\n".join(console_parts)
     rtt_worker = function(console, "console_thread").replace("console_thread(void)", "console_rtt_thread(void)", 1)
     zephyr = Path(os.environ.get("ZEPHYR_BASE", (ROOT.parent / "sdk-nrf").resolve().parent / "zephyr"))
+    if not (zephyr / "subsys/crc/crc32_sw.c").is_file():
+        sys.exit(f"Zephyr tree not found at {zephyr}. Set ZEPHYR_BASE to a Zephyr checkout.")
     crc_source = (zephyr / "subsys/crc/crc32_sw.c").read_text()
     calibration = (ROOT / "src/sensor/calibration/calibration.c").read_text()
     header = (ROOT / "src/sensor/calibration/calibration.h").read_text()

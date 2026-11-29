@@ -9,12 +9,13 @@ LDLIBS += -lm -fsanitize=address,undefined
 check: test_mag_fit
 	./test_mag_fit
 
-test_mag_fit: test_mag_fit.c $(SOURCE_ROOT)/src/sensor/calibration/mag_fit.c $(SOURCE_ROOT)/src/sensor/calibration/mag_fit.h
+test_mag_fit: test_mag_fit.c $(SOURCE_ROOT)/src/sensor/calibration/mag_fit.c $(SOURCE_ROOT)/src/sensor/calibration/mag_fit.h $(SOURCE_ROOT)/src/sensor/calibration/mag_offset_track.c $(SOURCE_ROOT)/src/sensor/calibration/mag_offset_track.h
 	$(CC) $(CFLAGS) -c -o test_mag_fit.o test_mag_fit.c
 	$(CC) $(CFLAGS) -c -o mag_fit.o $(SOURCE_ROOT)/src/sensor/calibration/mag_fit.c
+	$(CC) $(CFLAGS) -c -o mag_offset_track.o $(SOURCE_ROOT)/src/sensor/calibration/mag_offset_track.c
 	$(CC) $(CFLAGS) -c -o magneto1_4.o $(SOURCE_ROOT)/src/sensor/magneto/magneto1_4.c
 	$(CC) $(CFLAGS) -c -o mymathlib_matrix.o $(SOURCE_ROOT)/src/sensor/magneto/mymathlib_matrix.c
-	$(CC) $(CFLAGS) -o $@ test_mag_fit.o mag_fit.o magneto1_4.o mymathlib_matrix.o $(LDLIBS)
+	$(CC) $(CFLAGS) -o $@ test_mag_fit.o mag_fit.o mag_offset_track.o magneto1_4.o mymathlib_matrix.o $(LDLIBS)
 
 clean:
-	$(RM) test_mag_fit test_mag_fit.o mag_fit.o magneto1_4.o mymathlib_matrix.o
+	$(RM) test_mag_fit test_mag_fit.o mag_fit.o mag_offset_track.o magneto1_4.o mymathlib_matrix.o

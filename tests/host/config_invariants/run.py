@@ -10,6 +10,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2]))
 ZEPHYR = Path(os.environ.get("ZEPHYR_BASE", "/home/jiting/ncs/v3.4-branch/zephyr"))
+if not (ZEPHYR / "scripts/kconfig/kconfig.py").is_file():
+    sys.exit(f"Zephyr tree not found at {ZEPHYR}. Set ZEPHYR_BASE to a Zephyr checkout.")
 CC = shlex.split(os.environ.get("CC", "cc"))
 
 # The application sources its board/Zephyr definitions. Keep those unrelated

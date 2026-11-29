@@ -169,7 +169,12 @@ channels += "\n" + re.search(r"^#define TDMA_SLOT_UNASSIGNED[^\n]*",
                               (SOURCE / "connection/tdma.h").read_text(), re.MULTILINE)[0] + "\n"
 clock_users = re.search(r"^static atomic_t tx_clock_users;", esb, re.MULTILINE)
 channels += "\n" + (clock_users.group() if clock_users else "static atomic_t tx_clock_users;") + "\n"
-channels += esb[esb.index("static K_MUTEX_DEFINE(esb_radio_lock);"):esb.index("#define TX_ERROR_THRESHOLD")]
+esb_state = esb[esb.index("static K_MUTEX_DEFINE(esb_radio_lock);"):esb.index("#define TX_ERROR_THRESHOLD")]
+# The control-frame and presence state is consumed by esb_relay_control_receive and
+# link stats printing, neither of which this suite extracts.
+esb_state = esb_state.replace(esb[esb.index("static struct {\n\tuint32_t pongs;"):esb.index("} presence_stats;") + len("} presence_stats;")], "")
+esb_state = esb_state.replace(esb[esb.index("static bool control_seen;"):esb.index("static uint32_t search_step;")], "")
+channels += esb_state
 channels += "\n" + block(header, r"^static inline uint8_t esb_rf_channel_encode\([^;{]*\)\s*\{", False)
 channels += "\n" + block(header, r"^static inline uint8_t esb_rf_channel_decode\([^;{]*\)\s*\{", False)
 channels += "\n" + function(esb, "esb_pong_is_legacy")
@@ -294,7 +299,7 @@ int main(void) {
             continue
         binary = temporary / name
         command = shlex.split(os.environ.get("CC", "cc")) + [
-            "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-g", "-O1",
+            "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-variable", "-g", "-O1",
             "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
             "-I", str(temporary), "-I", str(SRC), "-I", str(HERE / "../raw_collection"),
@@ -309,7 +314,7 @@ int main(void) {
         for name in ("ota_suppression", "ota_queue"):
             binary = temporary / name
             command = shlex.split(os.environ.get("CC", "cc")) + [
-                "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-O1", "-pthread",
+                "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable", "-g", "-O1", "-pthread",
                 "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
                 "-I", str(temporary), "-I", str(HERE / "../concurrency"),
                 str(HERE / f"test_{name}.c"), "-o", str(binary),
@@ -345,7 +350,7 @@ int main(void) {
             for mag_enabled in (0, 1):
                 binary = temporary / f"capabilities-{raw_enabled}-{mag_enabled}"
                 command = shlex.split(os.environ.get("CC", "cc")) + [
-                    "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+                    "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-variable",
                     "-Wno-unused-function", "-Wno-unused-variable", "-g", "-O1",
                     "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
                     f"-DCONFIG_CONNECTION_RAW_COLLECTION={raw_enabled}",

@@ -5,7 +5,7 @@ CPPFLAGS += -I. -I$(SOURCE_ROOT)/src
 CPPFLAGS += -DCONFIG_CONNECTION_RAW_COLLECTION=1 -DCONFIG_SENSOR_USE_MAGNETOMETER=1
 SANITIZERS ?= -fsanitize=address,undefined -fno-sanitize-recover=undefined
 LDLIBS += -lm
-REAL_SOURCES := $(SOURCE_ROOT)/src/sensor/calibration/mag_fit.c $(SOURCE_ROOT)/src/sensor/magneto/magneto1_4.c $(SOURCE_ROOT)/src/sensor/magneto/mymathlib_matrix.c
+REAL_SOURCES := $(SOURCE_ROOT)/src/sensor/calibration/mag_fit.c $(SOURCE_ROOT)/src/sensor/calibration/mag_offset_track.c $(SOURCE_ROOT)/src/sensor/magneto/magneto1_4.c $(SOURCE_ROOT)/src/sensor/magneto/mymathlib_matrix.c
 PRODUCTION_INCLUDE := .generated/production.inc
 PRODUCTION_SOURCES := $(SOURCE_ROOT)/src/util.c $(SOURCE_ROOT)/src/sensor/calibration/magneto.c $(SOURCE_ROOT)/src/sensor/calibration/calibration.c
 

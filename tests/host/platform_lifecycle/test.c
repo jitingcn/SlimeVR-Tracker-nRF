@@ -281,6 +281,8 @@ static const struct device bus1 = {1}, bus2 = {2};
 #define DT_NODE_HAS_STATUS_OKAY(x) 1
 #define DEVICE_DT_GET_EXPANDED(x) DEVICE_##x
 #define DEVICE_DT_GET(x) DEVICE_DT_GET_EXPANDED(x)
+#define SENSOR_BUS_HAS_FOREIGN_CHILD(bus) 0
+#define DFU_EXISTS 1
 #define DEVICE_imu_spi (&bus1)
 #define DEVICE_imu (&bus1)
 #define DEVICE_mag_spi (&bus2)

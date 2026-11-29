@@ -6,6 +6,7 @@ import re
 import shlex
 import subprocess
 import sys
+import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
@@ -14,6 +15,8 @@ from c_extract import extract_block
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2]))
 SDK = Path(os.environ.get("NCS_ROOT", "/home/jiting/ncs/v3.4-branch"))
+if not (SDK / "zephyr/include/zephyr/drivers/adc.h").is_file():
+    sys.exit(f"NCS tree not found at {SDK}. Set NCS_ROOT to an nRF Connect SDK checkout.")
 battery = (ROOT / "src/system/battery.c").read_text()
 adc = (SDK / "zephyr/include/zephyr/drivers/adc.h").read_text()
 common = (SDK / "zephyr/drivers/adc/adc_common.c").read_text()

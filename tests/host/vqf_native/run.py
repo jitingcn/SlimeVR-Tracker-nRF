@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import tempfile
 
@@ -620,11 +621,13 @@ int main(void) {
 
 
 def main():
+    # rtk proxy records deterministic executions; plain runs are equally valid.
+    rtk = ['rtk', 'proxy'] if shutil.which('rtk') else []
     with tempfile.TemporaryDirectory(prefix='vqf-native-') as tmp:
         directory = Path(tmp)
         source = directory / 'wrapper.c'
         source.write_text(translation_unit())
-        cc = ['rtk', 'proxy', *shlex.split(os.environ.get('CC') or 'cc')]
+        cc = [*rtk, *shlex.split(os.environ.get('CC') or 'cc')]
         variants = [('90-mag0', 0, 90), ('90-mag1', 1, 90),
                     ('120-mag0', 0, 120), ('off-mag0', 0, None)]
         binaries = {}
@@ -640,7 +643,7 @@ def main():
                            f'-DVQF_OSCILLATION_DWELL_S={dwell}']
             subprocess.run(cc + common + [str(source), str(ROOT/'vqf-c/src/vqf.c'),
                                          '-lm', '-o', str(binary)], check=True)
-            subprocess.run(['rtk', 'proxy', str(binary)], check=True)
+            subprocess.run([*rtk, str(binary)], check=True)
             # Only the application uses fast-math; preserve native NaN startup arithmetic.
             fast_source = directory / 'fast-wrapper.c'
             fast_source.write_text(translation_unit().split('static void scalar_filter_native(void)', 1)[0]
@@ -652,17 +655,17 @@ def main():
             subprocess.run(cc + common + ['-ffast-math', '-c', str(fast_source),
                                           '-o', str(wrapper)], check=True)
             subprocess.run(cc + common + [str(wrapper), str(core), '-lm', '-o', str(fast_binary)], check=True)
-            subprocess.run(['rtk', 'proxy', str(fast_binary)], check=True)
+            subprocess.run([*rtk, str(fast_binary)], check=True)
 
         # Real snapshots move between independently compiled instances. Same
         # dwell continues exactly; changing dwell or toggling the policy must
         # cold-initialize rather than consume a different causal history.
         for source_name, _, source_dwell in variants:
             snapshot = directory / f'{source_name}.bin'
-            subprocess.run(['rtk', 'proxy', str(binaries[source_name]), 'save', str(snapshot)], check=True)
+            subprocess.run([*rtk, str(binaries[source_name]), 'save', str(snapshot)], check=True)
             for target_name, _, target_dwell in variants:
                 action = 'accept' if source_dwell == target_dwell else 'reject'
-                subprocess.run(['rtk', 'proxy', str(binaries[target_name]), action, str(snapshot)], check=True)
+                subprocess.run([*rtk, str(binaries[target_name]), action, str(snapshot)], check=True)
 
 
 if __name__ == '__main__':

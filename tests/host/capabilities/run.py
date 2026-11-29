@@ -129,6 +129,8 @@ static int sensor_wait_accel(float out[3], int timeout) {
     prelude = ('#include "sensor/magneto/magneto1_4.h"\nstatic unsigned pose_index;\n'
                + prelude)
     state = mag[mag.index("uint8_t magneto_progress;"):mag.index("static void magneto_update_dir_range")]
+    state += "\n" + "\n".join(line for line in mag.splitlines()
+                              if re.match(r"^static uint32_t (?:mag_cal_check_seen|mag_cal_rejected);$", line))
     constants = "\n".join(line for line in mag.splitlines() if line.startswith((
         "#define CALIB_", "#define MIN_ORIENTATION_", "#define THRESHOLD_ACC", "#define SAMPLES_PER_")))
     return "\n\n".join((

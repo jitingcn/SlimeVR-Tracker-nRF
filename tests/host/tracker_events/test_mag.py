@@ -25,6 +25,7 @@ PRELUDE = r'''
 #include <math.h>
 #include <float.h>
 #define MAX(a,b) ((a) > (b) ? (a) : (b))
+#define MIN(a,b) ((a) < (b) ? (a) : (b))
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -402,6 +403,8 @@ static void prepare_mag_trial(void) {
         manual_center_estimator.max[i]=.5f;
     }
     manual_center_estimator.initialized=true;
+    /* The real loop feeds one sample per call; the fit must see a uniform reservoir. */
+    for (unsigned i=0;i<2;i++) mag_cal_check_add((float[3]){.5f,0,0});
 }
 static void test_manual_replacement(void) {
     seed_confirmed_mag();
@@ -579,6 +582,9 @@ def main():
     tcal_direction = runtime_header[runtime_header.index("typedef enum {"):
                                    runtime_header.index("void update_tcal_state")]
     state = mag[mag.index("uint8_t magneto_progress;"):mag.index("static void magneto_update_dir_range")]
+    state += "\n" + mag[mag.index("#define MAG_CAL_CHECK_SAMPLES"):mag.index("static void mag_cal_check_add")]
+    state += "\n" + "\n".join(line for line in mag.splitlines()
+                              if re.match(r"^static uint32_t mag_cal_rejected;$", line))
     constants = "\n".join(line for line in mag.splitlines() if line.startswith(("#define CALIB_", "#define MIN_ORIENTATION_", "#define THRESHOLD_ACC", "#define SAMPLES_PER_")))
     constants += "\n" + next(line for line in imu.splitlines() if line.startswith("#define CALIB_MIN_POSES_FOR_PARTIAL"))
     source = "\n\n".join((
@@ -591,6 +597,7 @@ def main():
             "magneto_center_min_range", "magneto_center_has_coverage", "magneto_centered_sample",
             "magneto_coverage_sample", "magneto_norm_sq", "magneto_normalize_direction",
             "magneto_centered_direction", "mag_bainv_structurally_ok", "magneto_quality_check")),
+        function(mag, "mag_cal_check_add"), function(mag, "mag_cal_outlier"), function(mag, "mag_cal_norm_cv"),
         function(mag,"magneto_min_dir_range"),
         function(mag,"magneto_update_dir_range"), function(mag,"sensor_sample_mag_magneto_sample"),
         function(calibration,"sensor_calibration_process_mag"),
