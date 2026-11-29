@@ -3102,6 +3102,18 @@ static void sensor_loop_acquire(sensor_loop_frame_t *frame)
 				} else {
 					next_mag_read_ticks = now_ticks + mag_read_period_ticks;
 				}
+			} else if (!sensor_mag->cached_poll_safe
+				   && (next_mag_read_ticks == 0 || now_ticks >= next_mag_read_ticks)) {
+				/* A failing non-cached mag (EXT) read must not retry at the
+				 * loop rate: the transaction can cost up to the I2CM
+				 * timeout and the loop cadence collapses into the retry.
+				 * Reschedule like a success; after a persistent error
+				 * streak (dead bus) probe once a second until the chip
+				 * answers again. Cached drivers keep their empty-read
+				 * recovery: the next ready frame is picked up early. */
+				next_mag_read_ticks = sensor_interface_mag_fail_streak() >= 4
+					? now_ticks + k_ms_to_ticks_ceil64(1000)
+					: now_ticks + mag_read_period_ticks;
 			}
 		}
 	}

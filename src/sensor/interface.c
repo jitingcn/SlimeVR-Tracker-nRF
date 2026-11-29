@@ -27,8 +27,29 @@ uint8_t ext_addr = 0x00;
 static const sensor_ext_ssi_t *ext_ssi = NULL;
 #endif
 
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+/* Consecutive reported magnetometer errors; reset by any successful or
+ * -EAGAIN operation. A failing transaction can cost up to the I2CM timeout,
+ * so the sensor loop uses the streak to back its retry rate off. */
+static unsigned int mag_fail_streak;
+
+unsigned int sensor_interface_mag_fail_streak(void)
+{
+	return mag_fail_streak;
+}
+#endif
+
 static int ssi_report_error(enum sensor_interface_dev dev, const char *operation, int reg, int err)
 {
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	if (dev == SENSOR_INTERFACE_DEV_MAG) {
+		if (err == 0 || err == -EAGAIN) {
+			mag_fail_streak = 0;
+		} else {
+			mag_fail_streak++;
+		}
+	}
+#endif
 	if (!err || err == -EAGAIN)
 		return err;
 

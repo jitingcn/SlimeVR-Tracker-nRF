@@ -92,6 +92,8 @@ int sensor_interface_ext_set_prefetch(bool enabled);
 bool sensor_interface_mag_free_running(void);
 /* True only for a currently selected EXT backend with a cached frame ready. */
 bool sensor_interface_mag_frame_ready(void);
+/* Consecutive reported magnetometer errors (0 after any success). */
+unsigned int sensor_interface_mag_fail_streak(void);
 #endif
 enum sensor_interface_spec sensor_interface_get_spec(enum sensor_interface_dev dev);
 

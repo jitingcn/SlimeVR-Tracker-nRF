@@ -650,6 +650,8 @@ static bool read_mag(float *out) { assert(hardware_on); mag_reads++; out[0]=7; r
 static struct {bool (*mag_read)(float *); bool cached_poll_safe;} mag_driver={.mag_read=read_mag};
 static typeof(mag_driver) *sensor_mag=&mag_driver;
 static bool sensor_interface_mag_frame_ready(void) { return false; }
+static unsigned int sensor_interface_mag_fail_streak(void) { return 0; }
+static int64_t k_ms_to_ticks_ceil64(uint64_t ms) { return (int64_t)ms * 1000; }
 static int64_t k_uptime_ticks(void) { return 10; }
 typedef struct {float raw_m[3]; bool new_mag_data;} sensor_loop_frame_t;
 ''' + extract_block(sensor, r'^struct fusion_periods\s*\{', semicolon=True) + '\n' + \
@@ -752,7 +754,10 @@ static bool mag_available=true, mag_enabled=true, hardware_on=true;
 static bool cache_ready, hint_enabled=true;
 static int cache_id, last_admitted, mag_reads, ready_probes;
 static int64_t now_ticks, next_mag_read_ticks, mag_read_period_ticks=10;
+static unsigned int fail_streak;
 static bool sensor_interface_mag_frame_ready(void) { ready_probes++; return hint_enabled && cache_ready; }
+static unsigned int sensor_interface_mag_fail_streak(void) { return fail_streak; }
+static int64_t k_ms_to_ticks_ceil64(uint64_t ms) { return (int64_t)ms * 1000; }
 static int64_t k_uptime_ticks(void) { return now_ticks; }
 static bool read_mag(float *out) {
     assert(hardware_on);
