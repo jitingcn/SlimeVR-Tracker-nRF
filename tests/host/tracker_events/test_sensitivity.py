@@ -527,7 +527,7 @@ def main():
         "sensor_calibration_heated_reserve_locked", "sensor_calibration_heated_release_locked",
         "sensor_calibration_maintenance_begin", "sensor_calibration_maintenance_end",
         "sensor_calibration_maintenance_active_locked", "calibration_request_kind",
-        "sensor_calibration_current_operation", "sensor_calibration_request",
+        "sensor_calibration_current_operation", "calibration_request_locked", "sensor_calibration_request",
         "sensor_request_calibration_sens", "sensor_request_calibration_mag",
     )
     # Baseline lacks these helpers; its real setters call ordinary maintenance.

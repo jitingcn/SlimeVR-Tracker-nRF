@@ -682,11 +682,10 @@ void sensor_calibration_invalidate_requests(void)
 #endif
 }
 
-int sensor_calibration_request(int id, enum cal_request_origin origin)
+static int calibration_request_locked(int id, enum cal_request_origin origin)
 {
 	int result;
 	uint8_t kind = calibration_request_kind(id);
-	k_mutex_lock(&calibration_request_lock, K_FOREVER);
 	switch (id) {
 	case CAL_REQUEST_CLEAR:
 		if (requested_calibration == CAL_REQUEST_MAINTENANCE
@@ -738,6 +737,13 @@ int sensor_calibration_request(int id, enum cal_request_origin origin)
 		}
 		break;
 	}
+	return result;
+}
+
+int sensor_calibration_request(int id, enum cal_request_origin origin)
+{
+	k_mutex_lock(&calibration_request_lock, K_FOREVER);
+	int result = calibration_request_locked(id, origin);
 	k_mutex_unlock(&calibration_request_lock);
 	tracker_events_notify();
 	if (result == 0 && id > CAL_REQUEST_QUERY) {
@@ -745,6 +751,27 @@ int sensor_calibration_request(int id, enum cal_request_origin origin)
 	}
 	return result;
 }
+
+#if CONFIG_SENSOR_USE_TCAL
+static void calibration_finish_boot(int result)
+{
+	bool queued = false;
+	k_mutex_lock(&calibration_request_lock, K_FOREVER);
+	if (requested_calibration == CAL_REQUEST_TCAL_BOOT) {
+		bool fallback = result == BOOT_CAL_FALLBACK_IMU
+				&& sensor_calibration_generation_valid(requested_generation);
+		calibration_request_locked(CAL_REQUEST_CLEAR, CAL_REQUEST_USER);
+		if (fallback) {
+			queued = calibration_request_locked(CAL_REQUEST_IMU, CAL_REQUEST_AUTO_SILENT) == 0;
+		}
+	}
+	k_mutex_unlock(&calibration_request_lock);
+	tracker_events_notify();
+	if (queued) {
+		calibration_signal_wake();
+	}
+}
+#endif
 
 static void calibration_thread(void)
 {
@@ -868,8 +895,7 @@ static void calibration_thread(void)
 		case CAL_REQUEST_TCAL_BOOT:
 			sensor_calibration_samples_begin(CAL_SAMPLE_ACCEL | CAL_SAMPLE_GYRO);
 			set_status(SYS_STATUS_CALIBRATION_RUNNING, true);
-			sensor_perform_boot_calibration();
-			sensor_calibration_request(CAL_REQUEST_CLEAR, CAL_REQUEST_USER);
+			calibration_finish_boot(sensor_perform_boot_calibration());
 			set_status(SYS_STATUS_CALIBRATION_RUNNING, false);
 			break;
 		case CAL_REQUEST_TCAL_RUNTIME:

@@ -673,13 +673,13 @@ int main(int argc, char **argv) {
             expect_terminal(CAL_OUTCOME_FAILED, CAL_PHASE_COLLECT, reasons[i]);
             if (user) assert(led_results[LED_FAILED] == failures + 2);
         }
-    } else if (!strcmp(scenario, "fallback_busy")) {
+    } else if (!strcmp(scenario, "fallback_handoff")) {
         retained->tempCalState.count = 0;
         retained->bootCalState.attempt_count = BOOT_CAL_MAX_ATTEMPTS - 1;
         request_slot = CAL_REQUEST_TCAL_BOOT;
         collect_error = -1;
-        assert(sensor_perform_boot_calibration() == collect_error);
-        assert(last_request == CAL_REQUEST_IMU && last_origin == CAL_REQUEST_AUTO_SILENT);
+        assert(sensor_perform_boot_calibration() == BOOT_CAL_FALLBACK_IMU);
+        assert(request_count == 0);
         assert(request_slot == CAL_REQUEST_TCAL_BOOT && retained->bootCalState.completed);
         expect_terminal(CAL_OUTCOME_FAILED, CAL_PHASE_COLLECT, CAL_REASON_MOTION);
     } else if (!strcmp(scenario, "gate_coverage") || !strcmp(scenario, "gate_expired")) {
@@ -849,7 +849,7 @@ parts.extend(function(name) for name in (
 ))
 scenarios = (
     "boot_skip", "runtime_skip", "boot_applied", "runtime_applied", "fit_error", "motion",
-    "temperature", "fallback_busy", "gate_coverage", "gate_expired", "gate_active",
+    "temperature", "fallback_handoff", "user_fallback_handoff", "gate_coverage", "gate_expired", "gate_active",
     "gate_four_points", "gate_warmup",
     "auto_busy", "supplement_busy", "collection_reasons",
     "boot_disabled", "boot_disabled_during_collect",

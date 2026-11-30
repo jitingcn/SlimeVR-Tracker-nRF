@@ -100,6 +100,7 @@ void sensor_tcal_feedback_applied(uint32_t reference_generation, bool offset_app
 void sensor_tcal_feedback_cancel(void);
 
 /* calibration_thread entry points (were file-local) */
+#define BOOT_CAL_FALLBACK_IMU 1
 int sensor_perform_boot_calibration(void);
 int sensor_perform_runtime_calibration(void);
 

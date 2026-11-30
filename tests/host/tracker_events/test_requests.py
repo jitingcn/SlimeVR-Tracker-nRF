@@ -101,7 +101,24 @@ int main(void) {
  sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER);
  assert(sensor_calibration_request(CAL_REQUEST_TCAL_BOOT,CAL_REQUEST_AUTO)==0);
  assert(last_kind==(CAL_KIND_TCAL_BOOT|CAL_EVENT_ORIGIN_AUTO));
+ uint32_t boot_generation=sensor_calibration_current_generation();
+ unsigned boot_events=accepted, boot_leds=led_results[LED_ACCEPTED], boot_ends=sample_ends, boot_wakes=wakes;
+ calibration_finish_boot(BOOT_CAL_FALLBACK_IMU);
+ assert(requested_calibration==CAL_REQUEST_IMU && calibration_kind==CAL_REQUEST_IMU);
+ assert(!sensor_calibration_generation_valid(boot_generation));
+ assert(sensor_calibration_generation_valid(sensor_calibration_current_generation()));
+ assert(!requested_operation && !requested_feedback.session);
+ assert(accepted==boot_events && led_results[LED_ACCEPTED]==boot_leds);
+ assert(sample_ends==boot_ends+1 && wakes==boot_wakes+1);
  sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER);
+ assert(sensor_calibration_request(CAL_REQUEST_TCAL_BOOT,CAL_REQUEST_USER)==0);
+ assert(requested_feedback.session);
+ calibration_finish_boot(-2);
+ assert(!requested_calibration && !requested_feedback.session);
+ assert(sensor_calibration_request(CAL_REQUEST_TCAL_BOOT,CAL_REQUEST_AUTO)==0);
+ calibration_next_generation();
+ calibration_finish_boot(BOOT_CAL_FALLBACK_IMU);
+ assert(!requested_calibration);
  assert(sensor_request_calibration_mag()==0); first=sensor_calibration_current_operation();
  assert(first && requested_calibration==CAL_REQUEST_MAG && mag_cal_led_pending);
  unsigned before=accepted; unsigned refused=rejected;
@@ -169,11 +186,14 @@ def main():
     names = ("calibration_next_generation", "sensor_calibration_generation_valid",
              "calibration_led_owner", "calibration_led_accept", "calibration_request_kind",
              "sensor_calibration_current_generation", "sensor_calibration_current_operation",
-             "sensor_calibration_request", "sensor_request_calibration_sens", "sensor_request_calibration_mag")
+             "calibration_request_locked", "sensor_calibration_request", "calibration_finish_boot",
+             "sensor_request_calibration_sens", "sensor_request_calibration_mag")
     heated_names = ("sensor_tcal_heated_lock", "sensor_tcal_heated_unlock", "sensor_calibration_heated_reserve_locked", "sensor_calibration_heated_release_locked", "sensor_calibration_maintenance_begin", "sensor_calibration_maintenance_end")
+    header = (ROOT / "src/sensor/calibration/tcal_runtime.h").read_text()
+    fallback = re.search(r"^#define BOOT_CAL_FALLBACK_IMU .*$", header, re.M).group() + "\n"
     for heated in (False, True):
         selected = heated_names + names if heated else names
-        source = PRELUDE + function("calibration_mag_pending") + "\n".join(function(name) for name in selected) + TEST
+        source = PRELUDE + fallback + function("calibration_mag_pending") + "\n".join(function(name) for name in selected) + TEST
         with tempfile.TemporaryDirectory(prefix="cal-request-") as directory:
             path = Path(directory)
             (path / "test.c").write_text(source)

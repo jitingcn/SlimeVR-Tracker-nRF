@@ -86,7 +86,9 @@ def main():
         ownership += re.search(rf"^#define {constant} .*$", runtime_header, re.M).group(0) + "\n"
     for name in ("sensor_calibration_request_id", "cal_request_origin"):
         ownership += extract_block(header, rf"^enum {name}\s*\{{", semicolon=True) + "\n"
-    for name in ("calibration_mag_pending", "sensor_calibration_maintenance_begin", "sensor_calibration_maintenance_end", "sensor_calibration_request"):
+    for name in ("calibration_mag_pending", "sensor_calibration_maintenance_begin",
+                 "sensor_calibration_maintenance_end", "calibration_request_locked",
+                 "sensor_calibration_request"):
         ownership += function(calibration, name) + "\n"
     accum_end = runtime.index("} tcal_accum;") + len("} tcal_accum;")
     accum_start = runtime.rindex("static struct {", 0, accum_end)

@@ -1458,7 +1458,7 @@ void sensor_tcal_boot_calibration_check(void)
 
 /**
  * Perform boot calibration (called by calibration thread)
- * Returns 0 on success, non-zero on failure
+ * Returns 0 on completion, BOOT_CAL_FALLBACK_IMU for a handoff, or a negative error.
  *
  * Automatic requests have no local feedback token. User requests retain their
  * accepted token through collection and the first actual correction use.
@@ -1525,19 +1525,12 @@ int sensor_perform_boot_calibration(void)
 
 		if (retained->bootCalState.attempt_count >= BOOT_CAL_MAX_ATTEMPTS) {
 			LOG_WRN("Boot Cal: Maximum attempts (%d) reached", BOOT_CAL_MAX_ATTEMPTS);
-
-			// Check if we should auto-trigger single-side calibration to collect data
+			retained->bootCalState.completed = true;
 			tcal_quality_t quality;
 			if (!sensor_tcal_assess_quality(current_temp, &quality)) {
 				LOG_INF("Boot Cal: T-Cal quality insufficient, requesting single-side calibration");
-				retained->bootCalState.completed = true; // Mark boot cal as complete to avoid re-entry
-
-				/* This can remain busy until the worker releases its request slot. */
-				int request_result = sensor_calibration_request(CAL_REQUEST_IMU, CAL_REQUEST_AUTO_SILENT);
-				return request_result == 0 ? -2 : err;
+				return BOOT_CAL_FALLBACK_IMU;
 			}
-
-			retained->bootCalState.completed = true;
 		}
 		return err;
 	}
