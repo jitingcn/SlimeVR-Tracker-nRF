@@ -13,17 +13,12 @@ static enum sys_sensor_fault status_sensor_fault;
 
 #define STATUS_LED_ERROR_MASK (SYS_STATUS_SENSOR_ERROR | SYS_STATUS_SYSTEM_ERROR)
 
-static K_SEM_DEFINE(status_wake_sem, 0, 1);
-
 LOG_MODULE_REGISTER(status, LOG_LEVEL_INF);
-
-static void status_thread(void);
-K_THREAD_DEFINE(status_thread_id, CONFIG_STATUS_THREAD_STACK_SIZE, status_thread, NULL, NULL, NULL, STATUS_THREAD_PRIORITY, 0, 0);
 
 static void status_update(enum sys_status status, bool set, enum sys_sensor_fault fault, bool replace_fault)
 {
 	k_spinlock_key_t key = k_spin_lock(&status_lock);
-	int before = atomic_get(&status_state) & STATUS_LED_ERROR_MASK;
+	int before = atomic_get(&status_state);
 	enum sys_sensor_fault before_fault = status_sensor_fault;
 	if (status & SYS_STATUS_SENSOR_ERROR) {
 		if (!set) {
@@ -43,7 +38,19 @@ static void status_update(enum sys_status status, bool set, enum sys_sensor_faul
 	 * callbacks. Publish under the state lock so an older writer cannot win.
 	 * Keep logging and LED wakeups outside this IRQ-safe critical section. */
 	connection_update_status(snapshot);
+	bool led_changed = false;
+	if (((before ^ snapshot) & STATUS_LED_ERROR_MASK) || fault_changed) {
+		enum led_fault_kind sensor = LED_FAULT_NONE;
+		if (snapshot & SYS_STATUS_SENSOR_ERROR) {
+			sensor = status_sensor_fault == SYS_SENSOR_FAULT_MISSING
+				? LED_FAULT_SENSOR_MISSING : LED_FAULT_SENSOR;
+		}
+		led_changed = led_status_faults_set(sensor, (snapshot & SYS_STATUS_SYSTEM_ERROR) != 0);
+	}
 	k_spin_unlock(&status_lock, key);
+	if (led_changed) {
+		led_status_changed();
+	}
 
 	if (set) {
 		switch (status)
@@ -78,10 +85,6 @@ static void status_update(enum sys_status status, bool set, enum sys_sensor_faul
 	} else {
 		LOG_INF("Cleared status: %d", status);
 	}
-	int after = snapshot & STATUS_LED_ERROR_MASK;
-	if (before != after || fault_changed) {
-		k_sem_give(&status_wake_sem);
-	}
 	LOG_INF("Status: %d", snapshot);
 }
 
@@ -105,29 +108,6 @@ void set_sensor_fault_if_unset(enum sys_sensor_fault fault)
 int get_status(enum sys_status status)
 {
 	return atomic_get(&status_state) & status;
-}
-
-static void status_publish_faults(void)
-{
-	k_spinlock_key_t key = k_spin_lock(&status_lock);
-	int status = atomic_get(&status_state) & STATUS_LED_ERROR_MASK;
-	enum sys_sensor_fault sensor_fault = status_sensor_fault;
-	k_spin_unlock(&status_lock, key);
-
-	enum led_fault_kind fault = LED_FAULT_NONE;
-	if ((status & SYS_STATUS_SENSOR_ERROR) != 0) {
-		fault = sensor_fault == SYS_SENSOR_FAULT_MISSING ? LED_FAULT_SENSOR_MISSING : LED_FAULT_SENSOR;
-	}
-	led_fault_publish(LED_OWNER_SENSOR, fault, 0);
-	led_fault_publish(LED_OWNER_SYSTEM, (status & SYS_STATUS_SYSTEM_ERROR) != 0 ? LED_FAULT_SYSTEM : LED_FAULT_NONE, 0);
-}
-
-static void status_thread(void)
-{
-	while (1) {
-		status_publish_faults();
-		(void)k_sem_take(&status_wake_sem, K_FOREVER);
-	}
 }
 
 bool status_ready(void)  // true if no important statuses are active

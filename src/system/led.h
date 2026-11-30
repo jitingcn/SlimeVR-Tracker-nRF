@@ -143,6 +143,9 @@ enum led_fault_kind {
  * records six seconds from actual protection; repeats never extend it. Clear
  * current safety independently; the record keeps its own deadline. */
 void led_fault_publish(enum led_owner owner, enum led_fault_kind fault, uint32_t protection_id);
+/* Store both faults under the status lock; notify only after releasing it. */
+bool led_status_faults_set(enum led_fault_kind sensor, bool system);
+void led_status_changed(void);
 /* Persistent maintenance facts coexist with a same-owner finite command/session.
  * Call on actual test/raw/batch/capture application, not transport admission. */
 void led_maintenance_publish(enum led_owner owner, bool active);

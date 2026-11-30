@@ -220,6 +220,32 @@ void led_power_publish(enum led_power_state state, bool low)
 		k_sem_give(&led_changed);
 	}
 }
+static bool fault_set_locked(enum led_owner owner, enum led_fault_kind fault, uint32_t protection_id, uint32_t now_ms)
+{
+	const struct led_owner_state *state = &engine.owners[owner];
+	if (engine.quiesced || (state->fault == fault && (!protection_id || protection_id == state->protection_id))) {
+		return false;
+	}
+	led_engine_fault(&engine, owner, fault, protection_id, now_ms);
+	return true;
+}
+
+bool led_status_faults_set(enum led_fault_kind sensor, bool system)
+{
+	uint32_t now_ms = local_ms();
+	k_spinlock_key_t key = k_spin_lock(&led_lock);
+	init_locked(now_ms);
+	bool changed = fault_set_locked(LED_OWNER_SENSOR, sensor, 0, now_ms);
+	changed |= fault_set_locked(LED_OWNER_SYSTEM, system ? LED_FAULT_SYSTEM : LED_FAULT_NONE, 0, now_ms);
+	k_spin_unlock(&led_lock, key);
+	return changed;
+}
+
+void led_status_changed(void)
+{
+	k_sem_give(&led_changed);
+}
+
 void led_fault_publish(enum led_owner owner, enum led_fault_kind fault, uint32_t protection_id)
 {
 	/* Reject before computing changes: an invalid fault must not wake the
@@ -230,12 +256,7 @@ void led_fault_publish(enum led_owner owner, enum led_fault_kind fault, uint32_t
 	uint32_t now_ms = local_ms();
 	k_spinlock_key_t key = k_spin_lock(&led_lock);
 	init_locked(now_ms);
-	const struct led_owner_state *state = &engine.owners[owner];
-	bool changed = !engine.quiesced
-				&& (state->fault != fault || (protection_id && protection_id != state->protection_id));
-	if (changed) {
-		led_engine_fault(&engine, owner, fault, protection_id, now_ms);
-	}
+	bool changed = fault_set_locked(owner, fault, protection_id, now_ms);
 	k_spin_unlock(&led_lock, key);
 	if (changed) {
 		k_sem_give(&led_changed);
@@ -492,6 +513,7 @@ static uint32_t led_worker_step(void)
 				wait_ms = wrap;
 			}
 #if CONFIG_LED_NETWORK_SYNC
+			/* Receiver clock refinements do not notify the LED worker. */
 			if (wait_ms > 250) {
 				wait_ms = 250;
 			}

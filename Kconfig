@@ -119,13 +119,6 @@ config LED_THREAD_STACK_SIZE
         omitted kernel/context costs; reserve headroom rather than fitting
         that lower bound into 512 bytes. GPIO/PWM retain the smaller budget.
 
-config STATUS_THREAD_STACK_SIZE
-    int "Status thread stack size"
-    default 512
-    help
-        Stack size of the status thread. It publishes semantic fault facts;
-        only the LED worker runs hardware drivers.
-
 config USB_INIT_THREAD_STACK_SIZE
     int "USB init thread stack size"
     default 512

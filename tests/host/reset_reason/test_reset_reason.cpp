@@ -92,12 +92,13 @@ static void tracker_events_schedule_boot(bool wake, bool watchdog)
 struct gpio_spec { int pin; int port; };
 static gpio_spec button0 = {0, 0};
 static int button_cb_data;
-static bool button_held_from_init;
+static bool button_held_from_init, button_wait_release;
 static void button_interrupt_handler() {}
-static void gpio_pin_configure_dt(const gpio_spec *, int) {}
-static void gpio_pin_interrupt_configure_dt(const gpio_spec *, int) {}
+static int gpio_pin_configure_dt(const gpio_spec *, int) { return 0; }
+static int gpio_pin_interrupt_configure_dt(const gpio_spec *, int) { return 0; }
 static void gpio_init_callback(int *, void (*)(), unsigned) {}
-static void gpio_add_callback(int, int *) {}
+static int gpio_add_callback(int, int *) { return 0; }
+static void gpio_remove_callback(int, int *) {}
 static int gpio_pin_get_dt(const gpio_spec *) { return 1; }
 static unsigned nrf_power_gpregret_get(peripheral *p, int) { return p->GPREGRET; }
 static void nrf_power_gpregret_set(peripheral *p, int, unsigned value) { p->GPREGRET = value; }
@@ -210,6 +211,7 @@ int main(int argc, char **argv)
 
 	/* The decision immediately before retained validation must still see pin. */
 	assert(ram_retention_valid == !(reason & 1u));
+	assert(button_wait_release);
 #if MODEL_SOC == 52
 	/* A high button at USB wake must remain visible, not treated as wake hold. */
 	assert(button_read_filtered() == !!(reason & (1u << 20)));

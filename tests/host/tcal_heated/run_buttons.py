@@ -9,7 +9,7 @@ from run import ROOT, HERE, build_harness
 
 def main():
     source = (ROOT / "src/system/system.c").read_text()
-    begin = source.index("#if CONFIG_SENSOR_TCAL_HEATED && DT_NODE_HAS_PROP(DT_ALIAS(heater_button), gpios)")
+    begin = source.index("#if HEATED_BUTTON_EXISTS\nstatic const")
     end = source.index("#if BUTTON_EXISTS", begin)
     fixture = (HERE / "test_heated_button.c").read_text()
     with tempfile.TemporaryDirectory(prefix="heated-button-") as directory:

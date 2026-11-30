@@ -22,6 +22,5 @@
  * gpio-i2c (busy-wait), which would otherwise stall the sensor loop. */
 #define POWER_THREAD_PRIORITY 9
 #define CLOCK_INIT_THREAD_PRIORITY 11
-#define STATUS_THREAD_PRIORITY 6
 #define BUTTON_THREAD_PRIORITY 6
 #define VQF_BENCH_THREAD_PRIORITY 8

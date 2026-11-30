@@ -10,12 +10,16 @@ static void sys_reboot(int mode) { (void)mode; assert(!"unexpected watchdog rebo
 #define WDT_CHANNEL_BUTTON 0
 #define SYS_STATUS_BUTTON_PRESSED (1 << 0)
 #define SYS_STATUS_CONNECTION_ERROR (1 << 1)
+#define BUTTON_EXISTS 1
 #define HEATED_BUTTON_EXISTS 0
 struct device { int unused; };
 struct gpio_callback { int unused; };
 static int64_t press_time, last_press_duration, last_press_started_at;
 static uint32_t press_generation, last_press_generation;
-static bool button_held_from_init, physical_pressed, ota_busy, test_busy;
+static bool button_held_from_init, button_wait_release, physical_pressed, ota_busy, test_busy;
+static struct k_sem button_wake_sem;
+static bool watchdog_idle;
+static unsigned idle_waits, timed_waits;
 static int status_state;
 static int atomic_get(const int *state) { return *state; }
 static unsigned reboot_requests, shutdown_requests, pair_requests, reset_requests, notices;
@@ -37,7 +41,8 @@ static void set_status(int status, bool value)
 static bool get_status(int status) { return (status_state & status) != 0; }
 static int watchdog_register_thread(int channel, int timeout) { (void)channel; (void)timeout; return 0; }
 static void watchdog_feed(int channel) { (void)channel; }
-static void watchdog_pause(int channel) { (void)channel; assert(false); }
+static void watchdog_pause(int channel) { (void)channel; assert(!watchdog_idle); watchdog_idle = true; }
+static void watchdog_resume(int channel) { (void)channel; assert(watchdog_idle); watchdog_idle = false; }
 static inline unsigned int irq_lock(void) { return 0; }
 static inline void irq_unlock(unsigned int key) { (void)key; }
 static bool esb_ota_is_active(void) { return ota_busy; }
@@ -77,9 +82,11 @@ static void tracker_event_notice(uint8_t kind, uint8_t phase, uint8_t detail)
 	notice_at_ms = host_now_ms;
 }
 static void tracker_events_notify(void) {}
-static void k_msleep(int milliseconds);
+static int button_sem_take(struct k_sem *sem, k_timeout_t timeout);
 static void k_thread_abort(int thread) { (void)thread; assert(false); }
+#define k_sem_take button_sem_take
 #include "button_production.inc"
+#undef k_sem_take
 
 enum action_kind {
 	BUTTON_EDGE, CLEAR_FAULT, SET_BLOCKING, SET_SAFETY, SET_LOW, CLEAR_LOW,
@@ -146,23 +153,32 @@ static void apply_actions(void)
 		}
 	}
 }
-static void k_msleep(int milliseconds)
+static int button_sem_take(struct k_sem *sem, k_timeout_t timeout)
 {
-	uint32_t until_ms = host_now_ms + (uint32_t)milliseconds;
-	while (host_now_ms < until_ms) {
+	assert(sem == &button_wake_sem && watchdog_idle == (timeout == K_FOREVER));
+	idle_waits += timeout == K_FOREVER;
+	timed_waits += timeout != K_FOREVER;
+	uint32_t until_ms = timeout == K_FOREVER ? end_ms : host_now_ms + (uint32_t)timeout;
+	while (!sem->count && host_now_ms < until_ms) {
 		++host_now_ms;
 		apply_actions();
 		host_step(host_now_ms); /* Actual LED worker, policy and timeline. */
 		observe_output();
 		if (host_now_ms >= end_ms) longjmp(script_finished, 1);
 	}
+	if (!sem->count) return -EAGAIN;
+	sem->count = 0;
+	return 0;
 }
 static void reset_case(void)
 {
 	host_reset(LED_CAP_RGB_PWM);
 	press_time = last_press_duration = last_press_started_at = 0;
 	press_generation = last_press_generation = 0;
-	button_held_from_init = physical_pressed = ota_busy = test_busy = false;
+	button_held_from_init = button_wait_release = physical_pressed = ota_busy = test_busy = false;
+	button_wake_sem.count = 0;
+	watchdog_idle = false;
+	idle_waits = timed_waits = 0;
 	status_state = 0;
 	reboot_requests = shutdown_requests = pair_requests = reset_requests = notices = 0;
 	reboot_at_ms = notice_at_ms = group_count = reset_mode = 0;
@@ -190,6 +206,13 @@ static void run_until(uint32_t finish_ms)
 	end_ms = finish_ms;
 	host_step(host_now_ms);
 	if (setjmp(script_finished) == 0) button_thread();
+}
+static void no_idle_timeout(void)
+{
+	reset_case();
+	run_until(15000);
+	assert(idle_waits == 1 && timed_waits == 0 && watchdog_idle);
+	assert(notices == 0 && reboot_requests == 0 && shutdown_requests == 0);
 }
 static void complete_train(unsigned first, unsigned count)
 {
@@ -386,6 +409,7 @@ static void stale_generations_and_arithmetic_bound(void)
 }
 int main(void)
 {
+	no_idle_timeout();
 	one_and_several_presses();
 	held_press_spans_previous_group_expiry();
 	debounce_fast_inputs_and_large_group();

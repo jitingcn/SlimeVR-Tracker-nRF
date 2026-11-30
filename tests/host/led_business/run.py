@@ -74,7 +74,7 @@ status_fault_production = status[
 ]
 status_fault_production += "\n" + "\n".join(function(status, name) for name in (
     "status_update", "set_status", "set_sensor_fault", "set_sensor_fault_if_unset",
-    "get_status", "status_publish_faults", "status_ready",
+    "get_status", "status_ready",
 ))
 scan = function(sensor, "sensor_scan")
 decision_end = scan.index("\n#if CONFIG_SENSOR_USE_MAGNETOMETER\n\tint mag_id = -1;")

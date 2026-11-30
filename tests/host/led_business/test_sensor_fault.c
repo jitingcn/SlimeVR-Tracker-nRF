@@ -69,7 +69,6 @@ static void reset(void)
     host_reset(LED_CAP_RGB_PWM);
     atomic_store(&status_state, 0);
     status_sensor_fault = SYS_SENSOR_FAULT_NONE;
-    status_wake_sem.count = 0;
     status_locked = false;
     after_status_unlock = NULL;
     transmitted_status = 0;
@@ -85,7 +84,6 @@ static void reset(void)
 }
 static void publish(void)
 {
-    status_publish_faults();
     host_step(host_now_ms);
 }
 static void fault_glyph(enum led_semantic semantic)
@@ -108,9 +106,9 @@ static void scan_classification_and_init_fallback(void)
     assert(host_sensor_scan_result(-1) == -1);
     assert(scan_clears == 1);
     assert(get_status(SYS_STATUS_SENSOR_ERROR) == SYS_STATUS_SENSOR_ERROR);
-    status_wake_sem.count = 0;
+    led_changed.count = 0;
     host_sensor_outer_init_failure(-EIO);
-    assert(status_wake_sem.count == 0); /* No overwrite or redundant bridge wake. */
+    assert(led_changed.count == 0);
     fault_glyph(LED_SENSOR_MISSING);
 
     const int unsupported_ids[] = {0, 2, 7};
@@ -127,9 +125,9 @@ static void scan_classification_and_init_fallback(void)
     reset();
     assert(host_sensor_scan_result(-1) == -1);
     publish();
-    status_wake_sem.count = 0;
+    led_changed.count = 0;
     assert(host_sensor_scan_result(0) == -1);
-    assert(status_wake_sem.count == 1);
+    assert(led_changed.count == 1);
     publish();
     assert(engine.winner.semantic == LED_SENSOR_FAULT);
 
@@ -249,7 +247,6 @@ static void system_and_safety_remain_distinct(void)
     assert(transmitted_status == (SYS_STATUS_CONNECTION_ERROR | SYS_STATUS_SYSTEM_ERROR));
     fault_glyph(LED_BLOCKING_FAULT);
     led_fault_publish(LED_OWNER_TCAL, LED_FAULT_SAFETY, 42);
-    status_publish_faults();
     fault_glyph(LED_SAFETY_FAULT);
     set_status(SYS_STATUS_SYSTEM_ERROR, false);
     publish();
@@ -266,18 +263,15 @@ static void coherent_bridge_snapshot(void)
 {
     reset();
     set_sensor_fault(SYS_SENSOR_FAULT_MISSING);
-    set_status(SYS_STATUS_SYSTEM_ERROR, true);
+    led_changed.count = 0;
     after_status_unlock = interleave_cause_and_system_clear;
-    status_publish_faults();
-    /* State changes after unlock cannot mix new cause with the old status.
-     * Both owners receive the same valid pre-interleave snapshot. */
+    set_status(SYS_STATUS_SYSTEM_ERROR, true);
+    /* A newer writer can preempt before A signals, but its facts must win. */
     assert(get_status(SYS_STATUS_ALL) == SYS_STATUS_SENSOR_ERROR);
-    assert(engine.owners[LED_OWNER_SENSOR].fault == LED_FAULT_SENSOR_MISSING);
-    assert(engine.owners[LED_OWNER_SYSTEM].fault == LED_FAULT_SYSTEM);
-    assert(status_wake_sem.count == 1);
-    status_publish_faults();
     assert(engine.owners[LED_OWNER_SENSOR].fault == LED_FAULT_SENSOR);
     assert(engine.owners[LED_OWNER_SYSTEM].fault == LED_FAULT_NONE);
+    assert(transmitted_status == SYS_STATUS_SENSOR_ERROR);
+    assert(led_changed.count == 1);
 }
 int main(void)
 {

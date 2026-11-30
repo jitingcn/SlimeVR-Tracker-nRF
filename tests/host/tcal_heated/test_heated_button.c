@@ -8,7 +8,10 @@
 #define CONFIG_SENSOR_TCAL_HEATED TEST_HEAT
 #define CONFIG_SENSOR_TCAL_HEATED_DEFAULT_TARGET_C 44
 
+#define HEATED_BUTTON_EXISTS (TEST_HEAT && TEST_HEATER_ALIAS)
 #if TEST_HEAT && TEST_HEATER_ALIAS
+static unsigned button_wake_sem;
+static void k_sem_give(unsigned *sem) { *sem = 1; }
 struct device { int unused; };
 struct gpio_callback { int unused; };
 struct gpio_dt_spec { const struct device *port; unsigned pin; };
@@ -50,14 +53,18 @@ static int gpio_pin_get_dt(const struct gpio_dt_spec *spec)
 /* PRODUCTION_BUTTON */
 
 #if TEST_HEAT && TEST_HEATER_ALIAS
-static void poll_button(int level, int64_t dt, bool edge)
+static int64_t poll_button(int level, int64_t dt, bool edge)
 {
     now_ms += dt;
     sample.sampled_at_ms = now_ms;
     sample.sequence++;
     gpio_level = level;
-    if (edge) heated_button_interrupt(NULL, NULL, 0);
-    heated_button_poll(ota_active || ota_suppressed);
+    button_wake_sem = 0;
+    if (edge) {
+        heated_button_interrupt(NULL, NULL, 0);
+        assert(button_wake_sem == 1);
+    }
+    return heated_button_poll(ota_active || ota_suppressed);
 }
 static void release_button(void)
 {
@@ -92,17 +99,19 @@ int main(void)
     sensor_calibration_set_consumer_ready(true);
     /* Boot-held, regardless of uptime: require a stable release. */
     long_press();
-    poll_button(1, 10000, false);
+    assert(poll_button(1, 10000, false) == 0);
     assert(!sensor_tcal_heated_busy());
-    poll_button(0, 0, true);
-    poll_button(0, 49, false);
+    int64_t deadline = poll_button(0, 0, true);
+    assert(deadline == now_ms + 50);
+    assert(poll_button(0, 49, false) == deadline);
     long_press();
     assert(!sensor_tcal_heated_busy());
     release_button();
-    poll_button(1, 0, true);
-    poll_button(1, 2999, false);
+    deadline = poll_button(1, 0, true);
+    assert(deadline == now_ms + 3000);
+    assert(poll_button(1, 2999, false) == deadline);
     assert(!sensor_tcal_heated_busy());
-    poll_button(1, 1, false);
+    assert(poll_button(1, 1, false) == 0);
     assert(sensor_tcal_heated_busy() && imu_reserved && heat.target == 44.0f);
     uint32_t epoch = heat.epoch;
     poll_button(1, 5000, false);
