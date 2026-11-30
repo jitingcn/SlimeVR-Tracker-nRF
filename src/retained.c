@@ -73,8 +73,7 @@ static int retained_init(void)
 	return 0;
 }
 
-// TODO: priority?
-SYS_INIT(retained_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+SYS_INIT(retained_init, APPLICATION, 89);
 
 bool retained_validate(void)
 {

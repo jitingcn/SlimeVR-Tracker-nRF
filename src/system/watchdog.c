@@ -273,13 +273,6 @@ int watchdog_init(void)
 	return 0;
 }
 
-/**
- * @brief System init function to initialize watchdog
- *
- * This runs at APPLICATION level, AFTER retained_validate() has run.
- * This ensures retained memory is properly validated before we access it.
- * Priority 99 to run after retained_init (priority CONFIG_APPLICATION_INIT_PRIORITY).
- */
 static int watchdog_sys_init(void)
 {
 	return watchdog_init();
@@ -290,7 +283,7 @@ uint8_t watchdog_get_ota_gpregret(void)
 	return saved_gpregret;
 }
 
-/* Initialize watchdog at APPLICATION level, after retained memory is validated */
+/* sys_retained_init (APPLICATION 90) validates the watchdog state first. */
 SYS_INIT(watchdog_sys_init, APPLICATION, 99);
 
 int watchdog_register_thread(wdt_channel_id_t channel, uint32_t timeout_ms)

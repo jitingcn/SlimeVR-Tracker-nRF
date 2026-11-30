@@ -3,7 +3,7 @@
 #include <zephyr/init.h>
 #include <zephyr/kernel.h>
 
-/* k_uptime_ticks() at the earliest application init point. */
+/* Capture boot time before retained restoration can read flash. */
 static uint64_t boot_uptime_ticks;
 
 static int system_uptime_init(void)
@@ -12,7 +12,7 @@ static int system_uptime_init(void)
 	return 0;
 }
 
-SYS_INIT(system_uptime_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+SYS_INIT(system_uptime_init, APPLICATION, 89);
 
 uint64_t system_uptime_since_boot_ticks(void)
 {

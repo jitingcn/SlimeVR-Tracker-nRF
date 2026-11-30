@@ -597,7 +597,8 @@ static int sys_retained_init(void)
 	return 0;
 }
 
-SYS_INIT(sys_retained_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
+/* retained_init (APPLICATION 89) captures the accounting start tick. */
+SYS_INIT(sys_retained_init, APPLICATION, 90);
 
 /* Once flash fails, keep this boot's counter in RAM; never reread stale NVS
  * over a newer RAM write. This flag deliberately is not retained. */
