@@ -1023,24 +1023,18 @@ void sensor_tcal_status(void)
 	// Use quality assessment to get calibrated temperature range and error
 	float current_temp = sensor_get_current_imu_temperature();
 	tcal_quality_t quality;
-	bool quality_ok = sensor_tcal_assess_quality(current_temp, &quality);
+	bool boot_quality_ok = sensor_tcal_boot_quality(current_temp, &quality);
 
 	if (quality.point_count > 0 && quality.temp_min < quality.temp_max) {
 		printk("  - Calibrated temp range: %.2fC to %.2fC\n", (double)quality.temp_min, (double)quality.temp_max);
 	}
 
-	// Display quality assessment
-	if (quality.point_count > 0) {
-		// Display quality status
-		const char *quality_str;
-		if (quality_ok) {
-			quality_str = "GOOD - Suitable for boot calibration (MLS)";
-		} else if (quality.point_count < BOOT_CAL_MIN_CURVE_POINTS) {
-			quality_str = "INSUFFICIENT - Need more calibration points";
-		} else {
-			quality_str = "UNKNOWN";
-		}
-		printk("  - Calibration quality: %s\n", quality_str);
+	if (boot_quality_ok) {
+		printk("  - Boot Cal coverage: Ready\n");
+	} else if (quality.point_count < BOOT_CAL_MIN_CURVE_POINTS) {
+		printk("  - Boot Cal coverage: Need at least %d T-Cal points\n", BOOT_CAL_MIN_CURVE_POINTS);
+	} else {
+		printk("  - Boot Cal coverage: Insufficient at current temperature\n");
 	}
 
 	// Display Boot Calibration D_offset

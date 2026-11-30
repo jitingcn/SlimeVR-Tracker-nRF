@@ -574,7 +574,7 @@ def main():
     magneto = (cal / "magneto.c").read_text()
     runtime_header = (cal / "tcal_runtime.h").read_text()
     tcal_constants = "\n".join(line for line in runtime_header.splitlines()
-                              if line.startswith(("#define TEMP_TO_IDX", "#define BOOT_CAL_MIN_CURVE_POINTS",
+                              if line.startswith(("#define TEMP_TO_IDX",
                                                   "#define TCAL_HYSTERESIS_")))
     tcal_direction = runtime_header[runtime_header.index("typedef enum {"):
                                    runtime_header.index("void update_tcal_state")]

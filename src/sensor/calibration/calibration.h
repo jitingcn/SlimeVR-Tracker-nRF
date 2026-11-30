@@ -232,6 +232,7 @@ void sensor_tcal_continuous_motion_detected(void);
 bool sensor_tcal_assess_quality(float current_temp, tcal_quality_t *quality);
 
 // Boot calibration functions
+bool sensor_tcal_boot_quality(float current_temp, tcal_quality_t *quality);
 void sensor_tcal_boot_calibration_check(void);
 int sensor_boot_cal_set_enabled(bool enabled);
 void sensor_boot_cal_get_doffset(float offset[3]);

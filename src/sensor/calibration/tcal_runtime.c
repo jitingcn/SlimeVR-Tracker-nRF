@@ -1103,10 +1103,7 @@ void sensor_tcal_check_auto_calibration(float current_temp)
 // Boot Calibration Implementation
 // =============================================================================
 
-/**
- * Assess temperature calibration quality for boot calibration
- * Checks if MLS has enough points with significant weight at the current temperature
- */
+/* Check that MLS has enough points with significant weight at this temperature. */
 bool sensor_tcal_assess_quality(float current_temp, tcal_quality_t *quality)
 {
 	if (!quality) {
@@ -1122,8 +1119,8 @@ bool sensor_tcal_assess_quality(float current_temp, tcal_quality_t *quality)
 	quality->temp_in_range = false;
 
 	// Check minimum global point count
-	if (quality->point_count < BOOT_CAL_MIN_CURVE_POINTS) {
-		LOG_DBG("T-Cal: Insufficient points (%u < %d)", quality->point_count, BOOT_CAL_MIN_CURVE_POINTS);
+	if (quality->point_count < MLS_MIN_POINTS_FOR_FIT) {
+		LOG_DBG("T-Cal: Insufficient points (%u < %d)", quality->point_count, MLS_MIN_POINTS_FOR_FIT);
 		return false;
 	}
 
@@ -1156,19 +1153,17 @@ bool sensor_tcal_assess_quality(float current_temp, tcal_quality_t *quality)
 		}
 	}
 
-	// Check if current temperature is within or near the calibrated range
+	// Check if current temperature is within the calibrated range
 	if (current_temp >= quality->temp_min && current_temp <= quality->temp_max) {
 		quality->temp_in_range = true;
 	}
 
-	// MLS needs at least 2 points with significant weight for linear fit
 	if (points_with_weight < MLS_MIN_POINTS_FOR_FIT) {
 		LOG_DBG(
-			"T-Cal: Only %d point(s) with significant weight at %.2fC (need %d within %.1fC bandwidth)",
+			"T-Cal: Only %d point(s) with significant weight at %.2fC (need %d)",
 			points_with_weight,
 			(double)current_temp,
-			MLS_MIN_POINTS_FOR_FIT,
-			(double)MLS_BANDWIDTH
+			MLS_MIN_POINTS_FOR_FIT
 		);
 		return false;
 	}
@@ -1187,6 +1182,12 @@ bool sensor_tcal_assess_quality(float current_temp, tcal_quality_t *quality)
 	}
 
 	return true;
+}
+
+bool sensor_tcal_boot_quality(float current_temp, tcal_quality_t *quality)
+{
+	return sensor_tcal_assess_quality(current_temp, quality)
+	       && quality->point_count >= BOOT_CAL_MIN_CURVE_POINTS && quality->temp_in_range;
 }
 
 /**
@@ -1291,23 +1292,15 @@ static int sensor_tcal_calculate_doffset_locked(const float measured_bias[3], fl
 		tracker_events_notify();
 		return 0;
 	}
-	// Check temperature calibration quality first
 	tcal_quality_t quality;
-	bool has_valid_tcal = sensor_tcal_assess_quality(temp, &quality);
-
-	// Skip D_offset calculation if:
-	// 1. No T-Cal data at all (count == 0)
-	// 2. Not enough points (need > 4 points, i.e., at least 5 points)
-	// 3. Current temperature is not covered by calibration points
-	if (!has_valid_tcal || quality.point_count <= 4 || !quality.temp_in_range) {
+	if (!sensor_tcal_boot_quality(temp, &quality)) {
 		LOG_INF("Boot Cal: Skipping D_offset calculation - insufficient T-Cal quality");
-		if (quality.point_count <= 4) {
+		if (quality.point_count < BOOT_CAL_MIN_CURVE_POINTS) {
 			LOG_INF(
-				"Boot Cal: Only %u calibration point(s), need more than 4 for reliable offset",
-				quality.point_count
+				"Boot Cal: Only %u calibration point(s), need %d for reliable offset",
+				quality.point_count, BOOT_CAL_MIN_CURVE_POINTS
 			);
-		}
-		if (!quality.temp_in_range && quality.point_count > 0) {
+		} else if (!quality.temp_in_range) {
 			LOG_INF(
 				"Boot Cal: Current temp %.2fC outside calibrated range [%.2fC, %.2fC]",
 				(double)temp,
@@ -1406,17 +1399,7 @@ static void sensor_boot_cal_abandon(uint8_t reason)
 	tracker_events_notify();
 }
 
-/**
- * Main boot calibration check function
- * Called from sensor loop, manages state and timing
- * This function only checks conditions and requests calibration,
- * the actual calibration is performed by the calibration thread
- *
- * Boot calibration now works in three modes:
- * 1. With T-Cal data: Calculate D_offset as difference from T-Cal curve
- * 2. With static gyroBias: Calculate D_offset as difference from static bias
- * 3. No calibration data: Measure and store runtime bias directly
- */
+/* The worker collects bias; the sensor loop only admits attempts. */
 void sensor_tcal_boot_calibration_check(void)
 {
 	// Check if feature is enabled
@@ -1457,54 +1440,19 @@ void sensor_tcal_boot_calibration_check(void)
 		return; // Invalid temperature
 	}
 
-	// Check T-Cal quality before proceeding
-	// Boot calibration is only useful with sufficient T-Cal data
-	// Skip if we have insufficient calibration points (<=4)
 	tcal_quality_t quality;
-	bool has_tcal = sensor_tcal_assess_quality(current_temp, &quality);
-
-	// Log entry info (only once)
-	static bool logged_entry = false;
-	if (!logged_entry) {
-		if (has_tcal && quality.point_count > BOOT_CAL_MIN_CURVE_POINTS) {
-			LOG_INF("Boot Cal: Will use T-Cal data (%u points) for D_offset calculation", quality.point_count);
-		} else if (quality.point_count > 0 && quality.point_count <= BOOT_CAL_MIN_CURVE_POINTS) {
-			LOG_INF(
-				"Boot Cal: Insufficient T-Cal points (%u <= %d), skipping boot calibration",
-				quality.point_count,
-				BOOT_CAL_MIN_CURVE_POINTS
-			);
+	if (!sensor_tcal_boot_quality(current_temp, &quality)) {
+		if (quality.point_count < BOOT_CAL_MIN_CURVE_POINTS) {
+			LOG_INF("Boot Cal: Insufficient T-Cal points (%u < %d), skipping",
+				quality.point_count, BOOT_CAL_MIN_CURVE_POINTS);
 			sensor_boot_cal_abandon(CAL_REASON_NO_TCAL_COVERAGE);
-			return;                                  // Skip boot calibration
-		} else {
-			LOG_INF("Boot Cal: No T-Cal data, skipping boot calibration");
-			sensor_boot_cal_abandon(CAL_REASON_NO_TCAL_COVERAGE);
-			return;                                  // Skip boot calibration
 		}
-		logged_entry = true;
-	} else {
-		// Check already logged, but still need to verify quality for this iteration
-		if (!has_tcal || quality.point_count <= BOOT_CAL_MIN_CURVE_POINTS) {
-			// Skip silently - already logged on first check
-			if (!retained->bootCalState.completed) {
-				sensor_boot_cal_abandon(CAL_REASON_NO_TCAL_COVERAGE);
-			}
-			return;
-		}
+		/* The sensor may warm into the calibrated range before the window closes. */
+		return;
 	}
 
-	// Log entry into time window (only once)
-	static bool logged_window_entry = false;
-	if (!logged_window_entry) {
-		LOG_INF("Boot Cal: In time window (5-30s), uptime: %lld ms, waiting for stationary condition...", uptime);
-		logged_window_entry = true;
-	}
-
-	// Request boot calibration through calibration request system
-	// This will be executed by the calibration thread, avoiding deadlock
-	int request_result = sensor_calibration_request(CAL_REQUEST_TCAL_BOOT, CAL_REQUEST_AUTO);
-	if (request_result == 0) {
-		LOG_INF("Boot Cal: Requested calibration through calibration thread");
+	if (sensor_calibration_request(CAL_REQUEST_TCAL_BOOT, CAL_REQUEST_AUTO) == 0) {
+		LOG_INF("Boot Cal: Requested calibration with %u T-Cal points", quality.point_count);
 	}
 }
 

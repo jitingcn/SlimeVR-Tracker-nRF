@@ -690,6 +690,35 @@ int main(int argc, char **argv) {
         assert(retained->bootCalState.completed && begin_count == 1);
         assert(last_kind == (CAL_KIND_TCAL_BOOT | CAL_EVENT_ORIGIN_AUTO));
         expect_terminal(CAL_OUTCOME_SKIPPED, CAL_PHASE_WAIT_STILL, expired ? CAL_REASON_EXPIRED : CAL_REASON_NO_TCAL_COVERAGE);
+    } else if (!strcmp(scenario, "gate_four_points")) {
+        retained->tempCalState.count = 4;
+        retained->tempCalPoints[4].temp = 0;
+        sensor_tcal_model_changed(temperature);
+        sensor_tcal_refresh_apply_cache();
+        tcal_quality_t quality;
+        assert(sensor_tcal_curve_apply_ready());
+        assert(sensor_tcal_assess_quality(temperature, &quality) && quality.temp_in_range);
+        assert(!sensor_tcal_boot_quality(temperature, &quality));
+        sensor_tcal_boot_calibration_check();
+        assert(retained->bootCalState.completed && request_count == 0);
+        expect_terminal(CAL_OUTCOME_SKIPPED, CAL_PHASE_WAIT_STILL, CAL_REASON_NO_TCAL_COVERAGE);
+    } else if (!strcmp(scenario, "gate_warmup")) {
+        clock_ms = BOOT_CAL_TIME_WINDOW_START_MS - 1;
+        sensor_tcal_boot_calibration_check();
+        assert(!retained->bootCalState.completed && request_count == 0);
+        clock_ms++;
+        temperature = 10.0f;
+        sensor_tcal_boot_calibration_check();
+        assert(!retained->bootCalState.completed && request_count == 0 && event_count == 0);
+        clock_ms = 20000;
+        temperature = 22.5f;
+        sensor_tcal_boot_calibration_check();
+        assert(!retained->bootCalState.completed && request_count == 0 && event_count == 0);
+        clock_ms = BOOT_CAL_TIME_WINDOW_END_MS - 1;
+        temperature = 25.0f;
+        sensor_tcal_boot_calibration_check();
+        assert(last_request == CAL_REQUEST_TCAL_BOOT && last_origin == CAL_REQUEST_AUTO);
+        assert(request_count == 1 && !retained->bootCalState.completed);
     } else if (!strcmp(scenario, "gate_active")) {
         request_slot = CAL_REQUEST_TCAL_BOOT;
         clock_ms = BOOT_CAL_TIME_WINDOW_END_MS;
@@ -812,7 +841,7 @@ parts.extend(function(name, calibration_functions) for name in (
     "sensor_calibration_gyro_reference_pending",
 ))
 parts.extend(function(name) for name in (
-    "sensor_tcal_assess_quality", "sensor_tcal_calculate_doffset_locked",
+    "sensor_tcal_assess_quality", "sensor_tcal_boot_quality", "sensor_tcal_calculate_doffset_locked",
     "sensor_tcal_calculate_doffset", "sensor_boot_cal_abandon",
     "sensor_tcal_boot_calibration_check", "sensor_perform_boot_calibration",
     "sensor_perform_runtime_calibration",
@@ -821,6 +850,7 @@ parts.extend(function(name) for name in (
 scenarios = (
     "boot_skip", "runtime_skip", "boot_applied", "runtime_applied", "fit_error", "motion",
     "temperature", "fallback_busy", "gate_coverage", "gate_expired", "gate_active",
+    "gate_four_points", "gate_warmup",
     "auto_busy", "supplement_busy", "collection_reasons",
     "boot_disabled", "boot_disabled_during_collect",
     "boot_stale_generation", "runtime_stale_generation",

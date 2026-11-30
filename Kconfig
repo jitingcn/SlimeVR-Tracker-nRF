@@ -634,9 +634,10 @@ config SENSOR_USE_BOOT_CALIBRATION
         When enabled, the device will measure gyroscope bias at boot time
         and calculate D_offset correction based on the temperature calibration
         curve. This helps compensate for run-to-run bias drift.
-        Boot calibration occurs within 15-50 seconds after boot when the
-        device is stationary and requires at least 4 temperature calibration
-        points to be effective.
+        Automatic attempts can start from 5 seconds until 30 seconds after
+        boot. They require at least 5 temperature calibration points and
+        enough curve support within the calibrated temperature range.
+        Bias collection requires the device to remain stationary.
 
 endmenu
 
