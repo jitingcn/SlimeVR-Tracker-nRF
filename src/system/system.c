@@ -1050,7 +1050,8 @@ int set_sensor_clock(bool enable, float rate, float *actual_rate)
 		}
 		return -1;
 	}
-	int err = pwm_set_dt(&clk_out, PWM_HZ(rate), enable ? PWM_HZ(rate * 2) : 0);
+	int err = enable ? pwm_set_dt(&clk_out, PWM_HZ(rate), PWM_HZ(rate * 2))
+	                 : pwm_set_pulse_dt(&clk_out, 0);
 	if (err) {
 		LOG_ERR("PWM clock output set failed (err=%d)", err);
 		return err;
