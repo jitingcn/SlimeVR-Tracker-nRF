@@ -408,6 +408,12 @@ static const sensor_fusion_t *sensor_fusion = &sensor_fusion_eqf;
 int fusion_id = FUSION_EQF;
 #endif
 
+static const char *const fusion_names[] = {
+	[FUSION_NONE] = "None",
+	[FUSION_VQF] = "VQF",
+	[FUSION_EQF] = "EqF",
+};
+
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 bool sensor_fusion_get_mag_dist_detected(void)
 {

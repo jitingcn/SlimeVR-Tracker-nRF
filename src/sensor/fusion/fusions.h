@@ -34,10 +34,4 @@ enum fusion {
 	FUSION_EQF
 };
 
-const char *fusion_names[] = {
-	"None",
-	"VQF",
-	"EqF"
-};
-
 #endif

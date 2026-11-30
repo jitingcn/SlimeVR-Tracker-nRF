@@ -1,13 +1,16 @@
-#include <SEGGER_RTT.h>
-#include <stdio.h>
-#include <stdbool.h>
+#ifndef SLIMENRF_RTT_CONSOLE_H
+#define SLIMENRF_RTT_CONSOLE_H
 
-static char line[64];
+#include <SEGGER_RTT.h>
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdint.h>
 
 /* Never return a truncated command prefix. Consume the entire physical line
  * and let the worker invalidate any staged transaction before dispatch. */
 static char *rtt_console_getline(bool *overflow)
 {
+	static char line[64];
 	static bool last_was_cr;
 	size_t len = 0;
 	*overflow = false;
@@ -55,3 +58,5 @@ static char *rtt_console_getline(bool *overflow)
 		}
 	}
 }
+
+#endif
