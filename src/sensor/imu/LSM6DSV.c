@@ -524,7 +524,7 @@ uint16_t lsm_fifo_read(uint8_t *data, uint16_t capacity_bytes)
 
 	// Read the bounded packet batch through the configured SSI transport.
 	uint16_t bytes_to_read = packet_count * PACKET_SIZE;
-	err = ssi_burst_read(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_FIFO_DATA_OUT_TAG, data, bytes_to_read);
+	err = ssi_burst_read_interval(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_FIFO_DATA_OUT_TAG, data, bytes_to_read, PACKET_SIZE);
 	if (err) {
 		lsm_fifo_resync("FIFO data read failed");
 		return 0;

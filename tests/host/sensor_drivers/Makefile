@@ -71,8 +71,9 @@ test_icm45686: test_icm45686.c ../../../src/sensor/imu/ICM45686.c ../../../src/s
 
 test_lsm6dsv: test_lsm6dsv.c ../../../src/sensor/imu/LSM6DSV.c ../../../src/sensor/imu/LSM6DSV.h \
 		$(ST_IO) \
-		$(COMMON_HEADERS) $(HOST_HEADERS) $(HOST_LOG) model_ssi_io.c Makefile
-	$(CC) $(CFLAGS) -o $@ test_lsm6dsv.c ../../../src/sensor/imu/LSM6DSV.c model_ssi_io.c $(HOST_LOG) $(LDLIBS)
+		../../../src/sensor/interface.c $(COMMON_HEADERS) $(HOST_HEADERS) $(HOST_LOG) Makefile
+	$(CC) $(CFLAGS) -o $@ test_lsm6dsv.c ../../../src/sensor/imu/LSM6DSV.c \
+		../../../src/sensor/interface.c $(HOST_LOG) $(LDLIBS)
 
 test_qmc5883p: test_qmc5883p.c ../../../src/sensor/mag/QMC5883P.c ../../../src/sensor/mag/QMC5883P.h \
 		$(QMC_FILTER) $(QMC_FILTER:.c=.h) $(COMMON_HEADERS) $(HOST_HEADERS) $(HOST_LOG) Makefile

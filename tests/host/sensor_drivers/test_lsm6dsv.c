@@ -33,6 +33,8 @@ static struct {
 	struct {
 		uint8_t records[FIFO_QUEUE_CAPACITY][FIFO_PACKET_BYTES];
 		unsigned head, count, pops, partial_pops, overrun_after;
+		unsigned reads;
+		size_t read_lengths[2];
 		unsigned fail_status_after_pops;
 		bool fail_status;
 		uint8_t flags;
@@ -48,6 +50,8 @@ static struct {
 	} fault;
 } hw;
 static unsigned gyro_discontinuities;
+static const struct device imu_controller = {.name = "imu-i2c"};
+static struct i2c_dt_spec imu_i2c = {.addr = 0x6a, .bus = &imu_controller};
 void sensor_gyro_report_discontinuity(void) { gyro_discontinuities++; }
 
 static void fifo_push(uint8_t tag, uint8_t count, const uint8_t payload[6])
@@ -187,9 +191,9 @@ static int transfer(enum operation op, uint8_t reg, int value)
 	return 0;
 }
 
-int ssi_burst_write(enum sensor_interface_dev dev, uint8_t reg, const uint8_t *buf, uint32_t len)
+int i2c_burst_write_dt(const struct i2c_dt_spec *spec, uint8_t reg, const uint8_t *buf, size_t len)
 {
-	assert(dev == SENSOR_INTERFACE_DEV_IMU && len && (unsigned)reg + len <= 256);
+	assert(spec == &imu_i2c && len && reg + len <= 256);
 	int err = transfer(WRITE, reg, buf[0]);
 	if (err && !hw.fault.applied_write)
 		return err;
@@ -239,14 +243,24 @@ int ssi_burst_write(enum sensor_interface_dev dev, uint8_t reg, const uint8_t *b
 		advance(5000); /* A committed transfer can report failure after preemption. */
 	return err;
 }
-int ssi_reg_write_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t value)
+int i2c_write_dt(const struct i2c_dt_spec *spec, const uint8_t *buf, size_t len)
 {
-	return ssi_burst_write(dev, reg, &value, 1);
+	assert(len >= 2);
+	return i2c_burst_write_dt(spec, buf[0], buf + 1, len - 1);
 }
-int ssi_burst_read(enum sensor_interface_dev dev, uint8_t reg, uint8_t *buf, uint32_t len)
+int i2c_write_read_dt(const struct i2c_dt_spec *spec, const void *write_buf, size_t write_len,
+	void *read_buf, size_t len)
 {
-	assert(dev == SENSOR_INTERFACE_DEV_IMU && len &&
-		((!hw.bank && reg == LSM6DSV_FIFO_DATA_OUT_TAG) || (unsigned)reg + len <= 256));
+	assert(spec == &imu_i2c && write_len == 1 && len && len <= 1023);
+	uint8_t reg = *(const uint8_t *)write_buf;
+	uint8_t *buf = read_buf;
+	if (!hw.bank && reg == LSM6DSV_FIFO_DATA_OUT_TAG) {
+		if (hw.fifo.reads < ARRAY_SIZE(hw.fifo.read_lengths))
+			hw.fifo.read_lengths[hw.fifo.reads] = len;
+		hw.fifo.reads++;
+	} else {
+		assert(reg + len <= 256);
+	}
 	int err = transfer(READ, reg, -1);
 	if (err) {
 		if (hw.partial_read_error && hw.bank && reg == LSM6DSV_SENSOR_HUB_1)
@@ -296,25 +310,22 @@ int ssi_burst_read(enum sensor_interface_dev dev, uint8_t reg, uint8_t *buf, uin
 	}
 	return 0;
 }
-int ssi_reg_read_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t *out)
+int i2c_read_dt(const struct i2c_dt_spec *spec, uint8_t *out, size_t len)
 {
-	return ssi_burst_read(dev, reg, out, 1);
+	(void)spec;
+	(void)out;
+	(void)len;
+	assert(false);
+	return -ENOTSUP;
 }
-int ssi_reg_update_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t mask, uint8_t value)
+int spi_transceive_dt(const struct spi_dt_spec *spec, const struct spi_buf_set *tx, const struct spi_buf_set *rx)
 {
-	uint8_t old;
-	int err = ssi_reg_read_byte(dev, reg, &old);
-	return err ? err : ssi_reg_write_byte(dev, reg, (old & ~mask) | (value & mask));
+	(void)spec;
+	(void)tx;
+	(void)rx;
+	assert(false);
+	return -ENOTSUP;
 }
-int sensor_interface_spi_configure(enum sensor_interface_dev dev, uint32_t frequency, uint32_t dummy)
-{
-	assert(dev == SENSOR_INTERFACE_DEV_IMU);
-	(void)frequency;
-	(void)dummy;
-	return 0;
-}
-void sensor_interface_ext_configure(const sensor_ext_ssi_t *ext) { hw.ext = ext; }
-const sensor_ext_ssi_t *sensor_interface_ext_get(void) { return hw.ext; }
 
 static void initialize(void)
 {
@@ -327,7 +338,9 @@ static void reset_model(bool prefetch, bool clear_status)
 	hw.latency = 100;
 	hw.clear_status = clear_status;
 	hw.registers[LSM6DSV_WHO_AM_I] = 0x70;
+	sensor_interface_register_sensor_imu_i2c(&imu_i2c);
 	assert(lsm_ext_setup(SENSOR_EXT_MODE_I2CM_PROXY) == 0);
+	hw.ext = sensor_interface_ext_get();
 	assert(hw.ext->ext_set_prefetch(prefetch) == 0);
 	initialize();
 	gyro_discontinuities = 0;
@@ -925,6 +938,42 @@ static void test_fifo_transport_and_postdrain_loss(void)
 	}
 }
 
+static void test_fifo_chunk_boundary(void)
+{
+	enum { FIRST_CHUNK_PACKETS = 146, TOTAL_PACKETS = 148 };
+	uint8_t frame[7], batch[TOTAL_PACKETS * FIFO_PACKET_BYTES];
+	for (unsigned fail_second = 0; fail_second < 2; fail_second++) {
+		reset_model(true, false);
+		arm_frame(0x08, 0, 1, frame, sizeof(frame));
+		for (unsigned i = 0; i < FIRST_CHUNK_PACKETS - 1; i++)
+			fifo_emit_inertial(LSM6DSV_TAG_GYRO_NC, i, i);
+		fifo_emit_frame(0); /* The two hub records straddle the I2C transfer boundary. */
+		fifo_emit_inertial(LSM6DSV_TAG_ACCEL_NC, 0, 0x91);
+
+		if (fail_second)
+			fail_on(READ, false, LSM6DSV_FIFO_DATA_OUT_TAG, -1, 1);
+		unsigned packets = lsm_fifo_read(batch, sizeof(batch));
+		assert(hw.fifo.reads == 2 && hw.fifo.read_lengths[0] == 1022 && hw.fifo.read_lengths[1] == 14);
+		assert(hw.fifo.count == 0);
+		if (fail_second) {
+			assert(packets == 0 && gyro_discontinuities == 1);
+			assert(hw.fifo.pops == FIRST_CHUNK_PACKETS && !hw.fault.armed);
+			assert(read_frame(0x08, 0, 1, frame, sizeof(frame)) == -EAGAIN);
+		} else {
+			assert(packets == TOTAL_PACKETS - 2 && gyro_discontinuities == 0);
+			assert(hw.fifo.pops == TOTAL_PACKETS);
+			for (unsigned i = 0; i < packets - 1; i++) {
+				assert(batch[i * FIFO_PACKET_BYTES] >> 3 == LSM6DSV_TAG_GYRO_NC);
+				assert(batch[i * FIFO_PACKET_BYTES + 1] == i);
+			}
+			assert(batch[(packets - 1) * FIFO_PACKET_BYTES] >> 3 == LSM6DSV_TAG_ACCEL_NC);
+			assert(batch[(packets - 1) * FIFO_PACKET_BYTES + 1] == 0x91);
+			assert(read_frame(0x08, 0, 1, frame, sizeof(frame)) == 0);
+			assert(memcmp(frame, hw.external + 0x08, sizeof(frame)) == 0);
+		}
+	}
+}
+
 static void test_fifo_resync_failure_rearms(void)
 {
 	uint8_t out[9], batch[2 * FIFO_PACKET_BYTES];
@@ -1268,6 +1317,7 @@ int main(void)
 	test_fifo_incomplete_misordered_and_nack();
 	test_frame_reconfiguration_and_incidental_operations();
 	test_fifo_transport_and_postdrain_loss();
+	test_fifo_chunk_boundary();
 	test_fifo_resync_failure_rearms();
 	test_frame_scanning_and_prefetch_disabled();
 	test_frame_arm_status_failure();
