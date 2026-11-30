@@ -28,7 +28,6 @@ static uint8_t samples = 0;
 static bool battery_low = false;
 
 static bool device_plugged = false;
-static bool device_charged = false;
 static int64_t last_plug_signal_change_ms = -BATTERY_PLUG_SETTLE_MS;
 
 LOG_MODULE_REGISTER(power_battery, LOG_LEVEL_INF);
@@ -169,16 +168,6 @@ static bool update_battery(int16_t battery_pptt)
 bool power_battery_device_plugged(void)
 {
 	return device_plugged;
-}
-
-bool power_battery_device_charged(void)
-{
-	return device_charged;
-}
-
-void power_battery_set_charged(bool charged)
-{
-	device_charged = charged;
 }
 
 int32_t power_battery_average_pptt(void)

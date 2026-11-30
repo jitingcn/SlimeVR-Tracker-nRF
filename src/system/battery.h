@@ -25,10 +25,9 @@ int battery_measure_enable(bool enable);
  */
 int battery_sample(void);
 
-int battery_charger_state(bool *plugged, bool *charging, bool *charged);
-/* Qualified power facts: successful complete owner sample within 1500 ms and
- * both charger fields read successfully; no new fetch or partial output writes. */
-int battery_charger_snapshot(bool *plugged, bool *charging, bool *charged);
+/* PMIC only: live plug presence is independent of the preceding voltage
+ * sample; charging/full are written only when both reads succeeded. */
+int battery_charger_snapshot(bool sample_valid, bool *plugged, bool *charging, bool *charged);
 
 /** A point in a battery discharge curve sequence.
  *

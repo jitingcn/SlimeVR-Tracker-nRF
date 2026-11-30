@@ -18,12 +18,10 @@ enum {
 };
 static const struct device charger_device;
 static const struct device *const charger = &charger_device;
-static int64_t clock_ms;
 static unsigned fetches;
 static bool external_present = true;
 static unsigned hardware_status, fetched_status;
 static int fetch_error, voltage_error, vbus_error, status_error;
-static int64_t k_uptime_get(void) { return clock_ms; }
 static int sensor_sample_fetch(const struct device *device)
 {
     assert(device == charger);
@@ -65,17 +63,18 @@ static void expect_snapshot(bool external, bool active, bool full)
 {
     bool plugged = !external, charging = !active, charged = !full;
     unsigned before = fetches;
-    assert(battery_charger_snapshot(&plugged, &charging, &charged) == 0);
+    assert(battery_charger_snapshot(true, &plugged, &charging, &charged) == 0);
     assert(plugged == external && charging == active && charged == full);
     assert(fetches == before); /* Reading facts must not move the owner cadence. */
 }
-static void expect_error(int error)
+static void expect_error(bool sample_valid, int error, bool read_presence)
 {
-    /* Exercise both sentinel patterns: no partial tuple may escape on error. */
+    /* A failed snapshot cannot publish charge/full, but can still show supply. */
     for (int sentinel = 0; sentinel <= 1; ++sentinel) {
         bool plugged = sentinel, charging = !sentinel, charged = sentinel;
-        assert(battery_charger_snapshot(&plugged, &charging, &charged) == error);
-        assert(plugged == !!sentinel && charging == !sentinel && charged == !!sentinel);
+        assert(battery_charger_snapshot(sample_valid, &plugged, &charging, &charged) == error);
+        assert(plugged == (read_presence ? external_present : !!sentinel));
+        assert(charging == !sentinel && charged == !!sentinel);
     }
 }
 static void sample(unsigned status)
@@ -114,39 +113,27 @@ int main(int argc, char **argv)
         hardware_status = BIT(3);
         voltage_error = -EIO;
         assert(battery_sample() == -EIO);
-        expect_error(-EAGAIN); /* A partial new fetch must not certify freshness. */
+        expect_error(false, -EAGAIN, true);
         voltage_error = 0;
         sample(BIT(3));
         expect_snapshot(true, true, false);
         fetch_error = -EIO;
         assert(battery_sample() == -EIO);
-        expect_error(-EAGAIN);
+        expect_error(false, -EAGAIN, true);
         fetch_error = 0;
         sample(BIT(1));
         vbus_error = -EIO;
-        expect_error(-EIO);
+        expect_error(true, -EIO, false);
         vbus_error = 0; status_error = -EIO;
-        expect_error(-EIO); /* VBUS was readable but the rest of the tuple was not. */
+        expect_error(true, -EIO, true);
         status_error = 0;
         expect_snapshot(true, false, true);
         battery_ok = false;
         assert(battery_sample() == -ENODEV);
-        expect_error(-EAGAIN);
+        expect_error(false, -ENODEV, false);
         battery_ok = true;
         sample(BIT(3));
         expect_snapshot(true, true, false);
-    } else if (!strcmp(scenario, "freshness")) {
-        expect_error(-EAGAIN);
-        clock_ms = 100;
-        sample(BIT(3));
-        clock_ms = 1600;
-        expect_snapshot(true, true, false);
-        clock_ms = 1601;
-        expect_error(-EAGAIN);
-        clock_ms = 10000;
-        expect_error(-EAGAIN);
-        sample(BIT(1));
-        expect_snapshot(true, false, true);
     } else {
         assert(!"unknown scenario");
     }

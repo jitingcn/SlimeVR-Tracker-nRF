@@ -80,8 +80,6 @@ static int64_t wom_ready_timeout;
 static int64_t wom_last_eligible;
 #define WOM_ELIGIBILITY_LEASE_MS 1000
 
-K_THREAD_DEFINE(disable_DFU_thread_id, 128, sys_skip_dfu, NULL, NULL, NULL, DISABLE_DFU_THREAD_PRIORITY, 0, 500); // skip DFU if the system is running correctly
-
 static void power_thread(void);
 K_THREAD_DEFINE(power_thread_id, 1024, power_thread, NULL, NULL, NULL, POWER_THREAD_PRIORITY, 0, 0);
 
@@ -109,18 +107,6 @@ static const struct gpio_dt_spec ldo_en = GPIO_DT_SPEC_GET(ZEPHYR_USER_NODE, ldo
 static const struct gpio_dt_spec pwr = GPIO_DT_SPEC_GET(ZEPHYR_USER_NODE, pwr_gpios);
 #else
 #pragma message "Power GPIO does not exist"
-#endif
-#if DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, int0_gpios)
-#define INT0_EXISTS true
-static const struct gpio_dt_spec int0 __attribute__((unused)) = GPIO_DT_SPEC_GET(ZEPHYR_USER_NODE, int0_gpios);
-#else
-#pragma message "INT0 GPIO does not exist"
-#endif
-#if DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, clk_gpios)
-#define CLK_EXISTS true
-static const struct gpio_dt_spec clk __attribute__((unused)) = GPIO_DT_SPEC_GET(ZEPHYR_USER_NODE, clk_gpios);
-#else
-#pragma message "CLK GPIO does not exist"
 #endif
 #if DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, vcc_gpios)
 #define VCC_EXISTS true
@@ -172,6 +158,19 @@ static void sys_disconnect_interface_pins(void)
 	nrf_gpio_configure_dt_log("Disconnected VCC GPIO", &vcc, GPIO_DISCONNECTED);
 #endif
 }
+
+#if ADAFRUIT_BOOTLOADER
+static void disable_dfu_thread(void *p1, void *p2, void *p3)
+{
+	ARG_UNUSED(p1);
+	ARG_UNUSED(p2);
+	ARG_UNUSED(p3);
+	sys_skip_dfu();
+}
+
+/* Keep the 500 ms boot deadline independent of power requests and I2C. */
+K_THREAD_DEFINE(disable_DFU_thread_id, 128, disable_dfu_thread, NULL, NULL, NULL, DISABLE_DFU_THREAD_PRIORITY, 0, 500);
+#endif
 
 #define IS_TRACKER_SENSOR_NODE(node)                                                                   \
 	((DT_NODE_EXISTS(DT_NODELABEL(imu)) && DT_SAME_NODE(node, DT_NODELABEL(imu))) ||                \
@@ -997,12 +996,8 @@ static void power_check_boot_success(int64_t boot_uptime_ms)
 	boot_success_checked = true;
 }
 
-// TODO: this thread is handling reading charging state, battery state, dock state, and setting status/led
-// TODO: should be separated to be more clear in its function?
-// TODO: call into other thread for handling the system state
 static void power_thread(void)
 {
-	static bool watchdog_registered = false;
 	static bool ota_gpregret_logged = false;
 	int battery_mV = 0;
 	int16_t battery_pptt = -1;
@@ -1022,13 +1017,10 @@ static void power_thread(void)
 #endif
 
 	/* Register power thread with watchdog (watchdog is initialized via SYS_INIT) */
-	if (!watchdog_registered) {
-		if (watchdog_register_thread(WDT_CHANNEL_POWER, 0) < 0) {
-			LOG_ERR("Power watchdog registration failed");
-			sys_reboot(SYS_REBOOT_COLD);
-			return;
-		}
-		watchdog_registered = true;
+	if (watchdog_register_thread(WDT_CHANNEL_POWER, 0) < 0) {
+		LOG_ERR("Power watchdog registration failed");
+		sys_reboot(SYS_REBOOT_COLD);
+		return;
 	}
 
 #define UART0_IS_CHOSEN(prop) COND_CODE_1(DT_HAS_CHOSEN(prop), \
@@ -1058,27 +1050,7 @@ static void power_thread(void)
 
 		bool docked = dock_read();
 		bool charging = false, charged = false;
-		bool pmic_plugged = false, gpio_plugged = false;
-		int charger_state_err = battery_charger_state(&pmic_plugged, &charging, &charged);
-		int gpio_charge_err = -ENOTSUP;
-		if (charger_state_err == -ENOTSUP) {
-			/* One complete GPIO tuple supplies charge/full classification.
-			 * A failed tuple may still leave independently readable presence. */
-			gpio_charge_err = sys_charger_snapshot(&charging, &charged);
-			charger_state_err = gpio_charge_err;
-			if (gpio_charge_err) {
-				charging = chg_read();
-				charged = stby_read();
-			}
-			gpio_plugged = charging || charged;
-		} else if (charger_state_err) {
-			charging = false;
-			charged = false;
-		}
-		if (charger_state_err != 0 && charger_state_err != -ENOTSUP) {
-			LOG_WRN("Failed to read charger state: %d", charger_state_err);
-		}
-
+		bool charger_plugged = false;
 #ifdef POWER_USBREGSTATUS_VBUSDETECT_Msk
 		bool usb_plugged = NRF_POWER->USBREGSTATUS & POWER_USBREGSTATUS_VBUSDETECT_Msk;
 #else
@@ -1087,8 +1059,12 @@ static void power_thread(void)
 		int64_t now_ms = k_uptime_get();
 		bool fresh_battery_sample = true;
 #if !DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
-		uint8_t battery_inputs = charging | (charged << 1) | (usb_plugged << 2)
-			| (pmic_plugged << 3);
+		int charger_state_err = sys_charger_snapshot(&charging, &charged);
+		/* A partial GPIO read can still provide presence and ADC edge evidence. */
+		bool raw_charging = charger_state_err ? chg_read() : charging;
+		bool raw_charged = charger_state_err ? stby_read() : charged;
+		charger_plugged = raw_charging || raw_charged;
+		uint8_t battery_inputs = raw_charging | (raw_charged << 1) | (usb_plugged << 2);
 		fresh_battery_sample = now_ms >= next_battery_sample_ms
 			|| battery_inputs != last_battery_inputs;
 		if (fresh_battery_sample)
@@ -1106,18 +1082,17 @@ static void power_thread(void)
 				LOG_ERR("Failed to read battery voltage: %d", battery_pptt);
 		}
 
-		/* Qualify charge/full after the owner sample, then share this tuple with
-		 * telemetry and LED feedback. Failed GPIO tuples remain unqualified. */
-		bool sampled_plugged = false, confirmed_charging = false, confirmed_charged = false;
-		int charge_snapshot_err = battery_charger_snapshot(
-			&sampled_plugged, &confirmed_charging, &confirmed_charged);
-		if (charge_snapshot_err == -ENOTSUP) {
-			charge_snapshot_err = gpio_charge_err;
-			confirmed_charging = charging;
-			confirmed_charged = charged;
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
+		int charger_state_err = battery_charger_snapshot(
+			battery_pptt >= 0, &charger_plugged, &charging, &charged);
+#endif
+		if (charger_state_err) {
+			charging = false;
+			charged = false;
+			if (charger_state_err != -ENOTSUP && charger_state_err != -EAGAIN) {
+				LOG_WRN("Failed to read charger state: %d", charger_state_err);
+			}
 		}
-		confirmed_charging = charge_snapshot_err == 0 && confirmed_charging;
-		confirmed_charged = charge_snapshot_err == 0 && confirmed_charged && !confirmed_charging;
 		bool battery_pptt_valid = power_battery_pptt_is_valid(battery_pptt);
 
 		bool abnormal_reading = battery_mV < 100 || battery_mV > 6000;
@@ -1127,8 +1102,7 @@ static void power_thread(void)
 			plugged = true;
 		else if ((plugged && battery_mV <= 4250) || abnormal_reading)
 			plugged = false;
-		bool raw_device_plugged = confirmed_charging || confirmed_charged || plugged
-			|| usb_plugged || pmic_plugged || sampled_plugged || gpio_plugged;
+		bool raw_device_plugged = charging || charged || plugged || usb_plugged || charger_plugged;
 #if CONFIG_SENSOR_TCAL_HEATED
 		raw_device_plugged = raw_device_plugged || heater_external_power_present();
 #endif
@@ -1139,8 +1113,7 @@ static void power_thread(void)
 			&& (average_pptt >= 0 ? average_pptt : battery_pptt) == 0;
 
 		bool device_plugged = power_battery_device_plugged();
-		power_battery_set_charged(device_plugged && confirmed_charged);
-		bool device_charged = power_battery_device_charged();
+		bool device_charged = device_plugged && charged;
 
 		if (!power_init)
 		{
@@ -1185,7 +1158,7 @@ static void power_thread(void)
 
 		enum led_power_state led_power = LED_POWER_BATTERY;
 		if (device_plugged) {
-			if (confirmed_charging) {
+			if (charging) {
 				led_power = LED_POWER_CHARGING;
 			} else if (device_charged) {
 				led_power = LED_POWER_CHARGED;

@@ -29,8 +29,7 @@ feedback = "\n".join([
     function(power, "vbus_read"),
     function(power, "vin_read"),
     "#if USE_PMIC_CHARGER\n" + function(battery, "battery_sample") + "\n"
-    + function(battery, "battery_charger_state") + "\n#endif",
-    function(battery, "battery_charger_snapshot"),
+    + function(battery, "battery_charger_snapshot") + "\n#endif",
     function(system, "chg_read"),
     function(system, "stby_read"),
     "#if CHARGER_STAT_EXISTS\n" + "\n".join(function(system, name) for name in (
@@ -78,7 +77,7 @@ def board_gpio(name):
 pmic_state_start = battery.index("static bool battery_ok;")
 pmic_state_end = battery.index("static int battery_setup()", pmic_state_start)
 pmic_source = battery[pmic_state_start:pmic_state_end] + "\n" + "\n".join(
-    function(battery, name) for name in ("battery_sample", "battery_charger_state", "battery_charger_snapshot")
+    function(battery, name) for name in ("battery_sample", "battery_charger_snapshot")
 )
 # Keep the filter's real state, functions, and configuration branches.
 filter_source = re.sub(r'^#include[^\n]*\n', '', filter_source, flags=re.MULTILINE)
@@ -168,5 +167,5 @@ with tempfile.TemporaryDirectory(prefix='tracker-battery-sampling-') as director
         '-g', '-O1', '-fsanitize=address,undefined', '-fno-omit-frame-pointer',
         '-fno-pie', '-no-pie', f'-I{temporary}',
         str(HERE / 'test_pmic_snapshot.c'), '-o', str(binary)], check=True)
-    for scenario in ('charging', 'full', 'unknown', 'readfail', 'freshness'):
+    for scenario in ('charging', 'full', 'unknown', 'readfail'):
         subprocess.run([str(binary), scenario], check=True)

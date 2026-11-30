@@ -16,8 +16,6 @@ void power_battery_feed_and_track(bool battery_pptt_valid, bool plug_signal_sett
 				  int16_t battery_pptt, bool battery_available, int battery_mV);
 
 bool power_battery_device_plugged(void);
-bool power_battery_device_charged(void);
-void power_battery_set_charged(bool charged);
 
 int32_t power_battery_average_pptt(void);
 int16_t power_battery_current_pptt(void);

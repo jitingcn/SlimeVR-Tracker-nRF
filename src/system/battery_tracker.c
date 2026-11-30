@@ -549,12 +549,6 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 			reset_tracker(pptt);
 			update_curve(); // it is also possible for a device to have no usable charge indicators
 		}
-		else if (pptt > retained->max_battery_pptt + 100) // charge (should not happen!) event
-		{
-			LOG_ERR("Abnormal change to battery SOC: %.2f%% (max) -> %.2f%%", (double)retained->max_battery_pptt / 100.0, (double)pptt / 100.0);
-			update_statistics();
-			reset_tracker(pptt);
-		}
 		else if (last_saved_pptt != -1 && pptt < last_saved_pptt - 100 && k_uptime_ticks() - last_saved_time <= CONFIG_SYS_CLOCK_TICKS_PER_SEC * 60) // rapid "discharge" (ex. after unplugging)
 		{
 			uint64_t now = k_uptime_ticks();
