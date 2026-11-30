@@ -154,6 +154,7 @@ static inline bool atomic_cas(atomic_t *value, int expected, int desired) {
 #include <stdint.h>
 #include <assert.h>
 #include <stddef.h>
+typedef struct k_thread *k_tid_t;
 /* Zephyr k_mutex is recursive; the sensor policy holds the plan lock while the
  * ordinary plan/cancel helpers re-enter it, so model a lock depth. */
 struct k_mutex { int locked; };
