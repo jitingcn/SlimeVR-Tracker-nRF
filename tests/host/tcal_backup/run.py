@@ -67,7 +67,7 @@ def main():
     backup = runtime[start:end] + "\n" + function((ROOT / "src/parse_args.c").read_text(), "parse_args")
     console = (ROOT / "src/console.c").read_text()
     console_parts = [console[console.index("static const struct device *const console_uart_dev"):
-                             console.index("\n#endif\n\n#if !USB_EXISTS")]]
+                             console.index("\n#endif\n\n#if !USB_CONSOLE_IS_CDC")]]
     console_parts += [line for line in console.splitlines() if line.startswith(
         ("enum console_reset_target ", "static enum console_reset_target console_reset_armed"))]
     console_parts += [function(console, name) for name in ("console_reject", "console_require_args")]

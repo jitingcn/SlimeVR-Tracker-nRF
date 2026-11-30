@@ -80,7 +80,7 @@ static void tracker_events_schedule_boot(bool wake, bool watchdog)
 #define DT_NODE_HAS_PROP(...) 0
 #define BUTTON_EXISTS 1
 #define USER_SHUTDOWN_ENABLED 0
-#define ADAFRUIT_BOOTLOADER 0
+static void sys_skip_dfu(void) {}
 #ifndef CONFIG_USER_EXTRA_ACTIONS
 #define CONFIG_USER_EXTRA_ACTIONS 0
 #endif

@@ -21,17 +21,10 @@
 	THE SOFTWARE.
 */
 #include "globals.h"
-#include <zephyr/devicetree.h>
-
-#define USB_EXISTS 0
-#if CONFIG_USB_DEVICE_STACK_NEXT
-#undef USB_EXISTS
-#define USB DT_NODELABEL(zephyr_udc0)
-#define USB_EXISTS (DT_NODE_HAS_STATUS(USB, okay) && CONFIG_UART_CONSOLE)
-#endif
+#include "usb_config.h"
 
 #if CONFIG_CONNECTION_OVER_HID
-#if !USB_EXISTS
+#if !USB_DEVICE_ENABLED
 #error "CONFIG_CONNECTION_OVER_HID requires USB_DEVICE_STACK_NEXT, UART_CONSOLE, and zephyr_udc0"
 #endif
 

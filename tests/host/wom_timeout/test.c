@@ -12,7 +12,7 @@
 #include "system/wom_timeout.h"
 
 #define CONFIG_USE_ACTIVE_TIMEOUT 1
-#define USB_EXISTS 0
+#define USB_CONSOLE_IS_CDC 0
 #define UART_CONSOLE_EXISTS 0
 #define CONFIG_SENSOR_USE_TCAL 0
 #define CONFIG_LED_DEBUG 0

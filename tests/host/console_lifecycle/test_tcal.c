@@ -10,7 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define USB_EXISTS 0
+#define USB_CONSOLE_IS_CDC 0
 #define UART_CONSOLE_EXISTS 0
 #define CONFIG_LED_DEBUG 0
 #define CONFIG_SENSOR_USE_MAGNETOMETER 0

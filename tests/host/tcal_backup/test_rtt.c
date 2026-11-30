@@ -12,11 +12,11 @@ static void k_usleep(int us) {
     longjmp(worker_idle, 1);
 }
 #include "rtt_production.h"
-#undef USB_EXISTS
-#define USB_EXISTS 0
+#undef USB_CONSOLE_IS_CDC
+#define USB_CONSOLE_IS_CDC 0
 #include "rtt_worker.inc"
-#undef USB_EXISTS
-#define USB_EXISTS 1
+#undef USB_CONSOLE_IS_CDC
+#define USB_CONSOLE_IS_CDC 1
 static void rtt_receive(const char *text) {
     during_sleep = k_usleep;
     rtt_input = text;

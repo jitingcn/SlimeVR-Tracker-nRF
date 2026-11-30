@@ -18,6 +18,8 @@ baseline = os.environ.get("BASELINE_REV")
 source = (subprocess.check_output(["rtk", "proxy", "git", "show", f"{baseline}:src/console.c"],
                                   cwd=HERE.parents[2], text=True) if baseline else
           (SRC / "console.c").read_text())
+if baseline:
+    source = source.replace("USB_EXISTS", "USB_CONSOLE_IS_CDC")
 
 
 def function(name, text=source):
@@ -25,8 +27,8 @@ def function(name, text=source):
 
 
 parts = ["static void console_thread(void);", "static bool console_feedback_enabled;",
-         source[source.index("#define CONSOLE_RESET_CONFIRM_MS"):source.index("\n#if USB_EXISTS || UART_CONSOLE_EXISTS", source.index("#define CONSOLE_RESET_CONFIRM_MS"))],
-         source[source.index("static const struct device *const console_uart_dev"):source.index("\n#endif\n\n#if !USB_EXISTS")]]
+         source[source.index("#define CONSOLE_RESET_CONFIRM_MS"):source.index("\n#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS", source.index("#define CONSOLE_RESET_CONFIRM_MS"))],
+         source[source.index("static const struct device *const console_uart_dev"):source.index("\n#endif\n\n#if !USB_CONSOLE_IS_CDC")]]
 parts += [function(name, (SRC / "parse_args.c").read_text()) for name in
           ("parse_args", "parse_u64", "parse_long_bounded", "parse_float_triplet")]
 parts += [function(name) for name in ("console_reject", "console_require_args",
@@ -85,7 +87,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-console-lifecycle-") as directo
     subprocess.run([str(binary)], check=True)
     rtt_parts = [
         source[source.index("#define CONSOLE_RESET_CONFIRM_MS"):
-               source.index("\n#if USB_EXISTS || UART_CONSOLE_EXISTS", source.index("#define CONSOLE_RESET_CONFIRM_MS"))],
+               source.index("\n#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS", source.index("#define CONSOLE_RESET_CONFIRM_MS"))],
         function("parse_args", (SRC / "parse_args.c").read_text()),
         *[function(name) for name in ("console_reject", "console_require_args",
                                       "console_reset_cancel", "console_reset_confirm", "cmd_reset_bat",

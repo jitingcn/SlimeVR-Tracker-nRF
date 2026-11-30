@@ -51,6 +51,7 @@ main = (SRC / "main.c").read_text()
 globals_source = (SRC / "globals.h").read_text()
 parts = [re.search(r"^#define ADAFRUIT_FAULT_RECOVERY \\\n[^\n]*",
                    globals_source, re.MULTILINE).group()]
+parts += re.findall(r"^#define ADAFRUIT_BOOTLOADER .*$", globals_source + "\n" + main, re.MULTILINE)
 parts += re.findall(r"^#define ADAFRUIT_(?:WDT_RETRY_[12]|FATAL_RECOVERY|RECOVERY_CAPABILITY|DFU_MAGIC_UF2_RESET) .*$",
                     globals_source, re.MULTILINE)
 snapshot = re.search(r"^static uint32_t boot_reset_reason;", system, re.MULTILINE)

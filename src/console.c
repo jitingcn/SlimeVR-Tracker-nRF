@@ -1,5 +1,6 @@
 #include "connection/relay_protocol.h"
 #include "globals.h"
+#include "usb_config.h"
 #include "system/system.h"
 #include "system/battery_tracker.h"
 #include "system/test_mode.h"
@@ -43,29 +44,21 @@
 #include <errno.h>
 #endif
 
-#define USB_EXISTS 0
-#if CONFIG_USB_DEVICE_STACK_NEXT
-#undef USB_EXISTS
-#define USB DT_NODELABEL(zephyr_udc0)
-#define USB_EXISTS (DT_NODE_HAS_STATUS(USB, okay) && CONFIG_UART_CONSOLE && \
-	DT_NODE_HAS_COMPAT(DT_CHOSEN(zephyr_console), zephyr_cdc_acm_uart))
-#endif
-
 /*
  * Interactive console over the chosen console device. UART input is parsed
  * by the private IRQ line editor below; the worker stays blocked on its queue
  * while USB is disconnected.
  */
 #define UART_CONSOLE_EXISTS \
-	(!USB_EXISTS && CONFIG_UART_CONSOLE && \
+	(!USB_CONSOLE_IS_CDC && CONFIG_UART_CONSOLE && \
 	 DT_NODE_HAS_STATUS(DT_CHOSEN(zephyr_console), okay))
 
-#if (USB_EXISTS || UART_CONSOLE_EXISTS || CONFIG_RTT_CONSOLE) && CONFIG_USE_SLIMENRF_CONSOLE
+#if (USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS || CONFIG_RTT_CONSOLE) && CONFIG_USE_SLIMENRF_CONSOLE
 #if CONFIG_SENSOR_USE_TCAL
 static uint32_t console_command_input_generation;
 #endif
 
-#if USB_EXISTS || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 #include <zephyr/drivers/uart.h>
 #else
 #include "system/rtt_console.h"
@@ -93,14 +86,14 @@ enum console_reset_target { CONSOLE_RESET_NONE, CONSOLE_RESET_ALL, CONSOLE_RESET
 static enum console_reset_target console_reset_armed;
 static int64_t console_reset_deadline;
 
-#if USB_EXISTS || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 #include <zephyr/device.h>
 #include <errno.h>
 
 static const struct device *const console_uart_dev = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
 static uint32_t console_command_session;
 static uint32_t console_command_loss_generation;
-#if USB_EXISTS
+#if USB_CONSOLE_IS_CDC
 static struct k_thread console_thread_id;
 static K_THREAD_STACK_DEFINE(console_thread_stack, 1536);
 static bool console_thread_started;
@@ -644,11 +637,9 @@ static bool console_line_is_current(uint32_t epoch)
 
 #endif
 
-#if !USB_EXISTS && (UART_CONSOLE_EXISTS || CONFIG_RTT_CONSOLE)
+#if !USB_CONSOLE_IS_CDC && (UART_CONSOLE_EXISTS || CONFIG_RTT_CONSOLE)
 K_THREAD_DEFINE(console_thread_id, 2048, console_thread, NULL, NULL, NULL, CONSOLE_THREAD_PRIORITY, 0, 0);
 #endif
-
-#define ADAFRUIT_BOOTLOADER (CONFIG_BUILD_OUTPUT_UF2 && !CONFIG_BOOTLOADER_MCUBOOT)
 
 #if DT_NODE_HAS_STATUS(DT_NODELABEL(mag), okay)
 #define SENSOR_MAG_EXISTS true
@@ -673,8 +664,8 @@ static const char *meow_suffixes[]
 
 int console_serial_start(void)
 {
-#if USB_EXISTS || UART_CONSOLE_EXISTS
-#if USB_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC
 	bool create_thread = false;
 #endif
 
@@ -699,7 +690,7 @@ int console_serial_start(void)
 	console_reset_line_locked();
 	console_input.echo_head = 0;
 	console_input.echo_tail = 0;
-#if USB_EXISTS
+#if USB_CONSOLE_IS_CDC
 	if (!console_thread_started) {
 		console_thread_started = true;
 		create_thread = true;
@@ -708,7 +699,7 @@ int console_serial_start(void)
 	uart_irq_rx_enable(console_uart_dev);
 	k_spin_unlock(&console_input.lock, key);
 
-#if USB_EXISTS
+#if USB_CONSOLE_IS_CDC
 	if (create_thread) {
 		k_thread_create(
 			&console_thread_id,
@@ -737,7 +728,7 @@ int console_serial_start(void)
 /* USB callers serialize transitions; IRQ/editor state uses its own lock. */
 static void console_serial_end(bool invalidate)
 {
-#if USB_EXISTS || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 	k_spinlock_key_t key = k_spin_lock(&console_input.lock);
 	console_input.active = false;
 	console_input.session++;
@@ -786,18 +777,18 @@ void console_serial_stop(void)
  * Physical UART/RTT have no observable terminal reconnect; their bound is time. */
 static void console_reset_cancel(void)
 {
-#if USB_EXISTS || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 	k_spinlock_key_t key = k_spin_lock(&console_input.lock);
 #endif
 	console_reset_armed = CONSOLE_RESET_NONE;
-#if USB_EXISTS || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 	k_spin_unlock(&console_input.lock, key);
 #endif
 }
 
 static bool console_reset_confirm(enum console_reset_target target)
 {
-#if USB_EXISTS || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 	k_spinlock_key_t key = k_spin_lock(&console_input.lock);
 	if (!console_input.active || console_command_session != console_input.session) {
 		k_spin_unlock(&console_input.lock, key);
@@ -805,7 +796,7 @@ static bool console_reset_confirm(enum console_reset_target target)
 	}
 #endif
 	int64_t now = k_uptime_get();
-#if USB_EXISTS || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 	bool confirmed = console_reset_armed == target && now < console_reset_deadline &&
 		console_input.reset_loss_generation == console_command_loss_generation;
 	console_input.reset_loss_generation = console_command_loss_generation;
@@ -814,7 +805,7 @@ static bool console_reset_confirm(enum console_reset_target target)
 #endif
 	console_reset_armed = confirmed ? CONSOLE_RESET_NONE : target;
 	console_reset_deadline = now + CONSOLE_RESET_CONFIRM_MS;
-#if USB_EXISTS || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 	k_spin_unlock(&console_input.lock, key);
 #endif
 	if (!confirmed && target == CONSOLE_RESET_BAT) {
@@ -830,7 +821,7 @@ static bool console_reset_confirm(enum console_reset_target target)
 
 static void print_board(void)
 {
-#if USB_EXISTS
+#if USB_CONSOLE_IS_CDC
 	printk(CONFIG_SLIMEVR_USB_DEVICE_MANUFACTURER " " CONFIG_SLIMEVR_USB_DEVICE_PRODUCT "\n");
 #endif
 	printk(FW_STRING);
@@ -1377,7 +1368,7 @@ static void print_button_help(void)
 	printk("  Hold (~1s):                Reboot; keep holding ~5s to reset pairing\n");
 #endif
 #endif
-#if USB_EXISTS && DFU_EXISTS
+#if USB_CONSOLE_IS_CDC && DFU_EXISTS
 	printk("  Hold while USB connects:   Enter DFU bootloader\n");
 #endif
 	printk("  During OTA:                Button actions are blocked\n");
@@ -2697,12 +2688,12 @@ static void console_thread(void)
 	if (console_serial_start() != 0) {
 		return;
 	}
-#elif !USB_EXISTS
+#elif !USB_CONSOLE_IS_CDC
 	printk(FW_STRING);
 	printk("Repo: %s | Branch: %s\n", FW_GIT_REPO_URL, FW_GIT_BRANCH);
 	printk("Type 'help' to show available commands.\n");
 #endif
-#if CONFIG_LED_DEBUG && !USB_EXISTS && !UART_CONSOLE_EXISTS
+#if CONFIG_LED_DEBUG && !USB_CONSOLE_IS_CDC && !UART_CONSOLE_EXISTS
 	led_debug_session_start(console_led_session);
 #endif
 
@@ -2710,7 +2701,7 @@ static void console_thread(void)
 #if CONFIG_SENSOR_USE_TCAL
 		sensor_tcal_backup_process();
 #endif
-#if USB_EXISTS || UART_CONSOLE_EXISTS
+#if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 		struct console_line_message message;
 #if CONFIG_SENSOR_USE_TCAL
 		if (k_msgq_get(&console_line_msgq, &message, K_NO_WAIT) != 0) {

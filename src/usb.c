@@ -4,22 +4,14 @@
 #include "system/power.h"
 #include "system/status.h"
 #include "system/system.h"
+#include "usb_config.h"
 
-#define USB_EXISTS 0
-#if CONFIG_USB_DEVICE_STACK_NEXT
-#undef USB_EXISTS
-#define USB DT_NODELABEL(zephyr_udc0)
-#define USB_EXISTS (DT_NODE_HAS_STATUS(USB, okay) && CONFIG_UART_CONSOLE)
-#endif
-
-#if USB_EXISTS
+#if USB_DEVICE_ENABLED
 #include <zephyr/logging/log_ctrl.h>
 #include <zephyr/pm/device.h>
 #include <zephyr/usb/usb_ch9.h>
 #include <zephyr/usb/usbd.h>
 #include <zephyr/drivers/uart.h>
-
-#define USB_CONSOLE_IS_CDC DT_NODE_HAS_COMPAT(DT_CHOSEN(zephyr_console), zephyr_cdc_acm_uart)
 
 static int64_t usb_start_time_ms;
 static bool configured;
@@ -114,7 +106,7 @@ K_THREAD_DEFINE(
 		))							\
 	}
 
-SLIMEVR_USBD_DEVICE_DEFINE(slimevr_usbd, DEVICE_DT_GET(USB),
+SLIMEVR_USBD_DEVICE_DEFINE(slimevr_usbd, DEVICE_DT_GET(USB_UDC_NODE),
 			   CONFIG_SLIMEVR_USB_DEVICE_VID, CONFIG_SLIMEVR_USB_DEVICE_PID);
 
 USBD_DESC_LANG_DEFINE(slimevr_lang);
@@ -460,8 +452,6 @@ static void status_cb(struct usbd_context *const ctx, const struct usbd_msg *con
 		break;
 	}
 }
-
-#define ADAFRUIT_BOOTLOADER (CONFIG_BUILD_OUTPUT_UF2 && !CONFIG_BOOTLOADER_MCUBOOT)
 
 static void usb_init_thread(void)
 {

@@ -1,6 +1,6 @@
 /* UART/kernel leaves only; editor, lifecycle and worker come from console.c. */
 #include <setjmp.h>
-#define USB_EXISTS 1
+#define USB_CONSOLE_IS_CDC 1
 #define UART_CONSOLE_EXISTS 0
 #define CONFIG_CONSOLE_INPUT_MAX_LINE_LEN 128
 #define CONFIG_SLIMEVR_USB_DEVICE_MANUFACTURER "test"

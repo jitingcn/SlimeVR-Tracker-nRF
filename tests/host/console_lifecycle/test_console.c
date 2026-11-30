@@ -130,10 +130,10 @@ static int sensor_request_calibration_mag(void) { magnetic_calibrations++; retur
 #endif
 #define CONFIG_USE_SLIMENRF_CONSOLE 1
 #ifdef CONSOLE_TEST_UART
-#define USB_EXISTS 0
+#define USB_CONSOLE_IS_CDC 0
 #define UART_CONSOLE_EXISTS 1
 #else
-#define USB_EXISTS 1
+#define USB_CONSOLE_IS_CDC 1
 #define UART_CONSOLE_EXISTS 0
 #endif
 #include "console.h"
