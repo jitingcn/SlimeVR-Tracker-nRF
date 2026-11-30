@@ -581,11 +581,6 @@ static inline bool relay_trailer_decode_len(const uint8_t *in, uint8_t length, s
 	return true;
 }
 
-static inline bool relay_trailer_decode(const uint8_t in[RELAY_TRAILER_LEN], struct relay_pong_trailer *trailer)
-{
-	return relay_trailer_decode_len(in, RELAY_TRAILER_LEN, trailer);
-}
-
 /* Plan in the trailing vacant direct slots when they provide enough lead.
  * This avoids blocking RX IRQs during real direct traffic. Freeze, launch and
  * the short-lead rejection remain unchanged. A full layout keeps 120 ticks. */
