@@ -110,13 +110,9 @@ uint32_t sensor_tcal_model_generation(void)
 // Convert LUT index to temperature
 #define MLS_LUT_IDX_TO_TEMP(idx) (MLS_LUT_TEMP_MIN + (float)(idx) * MLS_LUT_STEP_SIZE)
 
-typedef struct {
-	float bias[3];  // Pre-computed MLS bias at this temperature
-	bool computed;  // Whether this entry has been computed
-} MlsLutEntry;
-
 static struct {
-	MlsLutEntry entries[MLS_LUT_SIZE]; // Pre-computed bias values
+	float bias[MLS_LUT_SIZE][3];
+	uint32_t computed[(MLS_LUT_SIZE + 31) / 32];
 	uint32_t version;                   // Model generation represented by the LUT
 	bool valid;                         // LUT has at least priority zone computed
 	MlsLutBuildState build_state;       // Current build state
@@ -124,18 +120,14 @@ static struct {
 	int priority_idx_min;               // Priority zone minimum index
 	int priority_idx_max;               // Priority zone maximum index
 	int computed_count;                 // Number of entries computed so far
-} mls_lut = {
-	.entries = {{{0}}},
-	.version = 0,
-	.valid = false,
-	.build_state = MLS_LUT_BUILD_IDLE,
-	.build_next_idx = 0,
-	.priority_idx_min = 0,
-	.priority_idx_max = 0,
-	.computed_count = 0
-};
+} mls_lut;
 
 static bool sensor_tcal_lut_compute_entry(int idx);
+
+static bool lut_entry_computed(unsigned int idx)
+{
+	return (mls_lut.computed[idx / 32] & (UINT32_C(1) << (idx % 32))) != 0;
+}
 
 // =============================================================================
 // Exact-temperature MLS cache (shared by direct queries and grid construction)
@@ -201,10 +193,7 @@ void sensor_tcal_cache_invalidate(void)
 	mls_lut.valid = false;
 	mls_lut.build_state = MLS_LUT_BUILD_IDLE;
 	mls_lut.computed_count = 0;
-	// Mark all entries as not computed
-	for (int i = 0; i < MLS_LUT_SIZE; i++) {
-		mls_lut.entries[i].computed = false;
-	}
+	memset(mls_lut.computed, 0, sizeof(mls_lut.computed));
 	LOG_DBG("T-Cal cache/LUT invalidated, incremental build stopped");
 	sensor_tcal_unlock();
 }
@@ -515,17 +504,14 @@ static bool sensor_tcal_lut_compute_entry(int idx)
 		return false;
 	}
 
-	// Skip if already computed
-	if (mls_lut.entries[idx].computed) {
+	if (lut_entry_computed(idx)) {
 		return true;
 	}
 
 	float temp = MLS_LUT_IDX_TO_TEMP(idx);
-	float bias[3];
 
-	if (sensor_tcal_mls_lookup_locked(temp, bias) == 0) {
-		memcpy(mls_lut.entries[idx].bias, bias, sizeof(float) * 3);
-		mls_lut.entries[idx].computed = true;
+	if (sensor_tcal_mls_lookup_locked(temp, mls_lut.bias[idx]) == 0) {
+		mls_lut.computed[(unsigned)idx / 32] |= UINT32_C(1) << ((unsigned)idx % 32);
 		mls_lut.computed_count++;
 		if (mls_lut.computed_count == MLS_LUT_SIZE) {
 			mls_lut.valid = true;
@@ -597,7 +583,7 @@ bool sensor_tcal_build_lut_continue(void)
 
 		if (mls_lut.build_state == MLS_LUT_BUILD_BACKGROUND) {
 			while (mls_lut.build_next_idx < MLS_LUT_SIZE &&
-			       mls_lut.entries[mls_lut.build_next_idx].computed) {
+			       lut_entry_computed(mls_lut.build_next_idx)) {
 				mls_lut.build_next_idx++;
 			}
 		}
@@ -645,7 +631,7 @@ static int sensor_tcal_grid_lookup_locked(float temp, float bias_out[3])
 		if (!sensor_tcal_lut_compute_entry(0)) {
 			return -1;
 		}
-		memcpy(bias_out, mls_lut.entries[0].bias, sizeof(float) * 3);
+		memcpy(bias_out, mls_lut.bias[0], sizeof(mls_lut.bias[0]));
 		return 0;
 	}
 	if (temp > MLS_LUT_TEMP_MAX) {
@@ -653,7 +639,7 @@ static int sensor_tcal_grid_lookup_locked(float temp, float bias_out[3])
 		if (!sensor_tcal_lut_compute_entry(hi)) {
 			return -1;
 		}
-		memcpy(bias_out, mls_lut.entries[hi].bias, sizeof(float) * 3);
+		memcpy(bias_out, mls_lut.bias[hi], sizeof(mls_lut.bias[hi]));
 		return 0;
 	}
 
@@ -689,8 +675,8 @@ static int sensor_tcal_grid_lookup_locked(float temp, float bias_out[3])
 		frac = 1.0f;
 	}
 
-	const float *bias_lo = mls_lut.entries[idx_lo].bias;
-	const float *bias_hi = mls_lut.entries[idx_hi].bias;
+	const float *bias_lo = mls_lut.bias[idx_lo];
+	const float *bias_hi = mls_lut.bias[idx_hi];
 
 #if CONFIG_CMSIS_DSP
 	// bias_out = bias_lo + frac * (bias_hi - bias_lo)

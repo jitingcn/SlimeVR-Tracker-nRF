@@ -220,7 +220,7 @@ static void query_between_entries(void) {
     if (mls_lut.build_state != MLS_LUT_BUILD_PRIORITY &&
         mls_lut.build_state != MLS_LUT_BUILD_BACKGROUND) return;
     int idx = mls_lut.build_next_idx;
-    while (idx < MLS_LUT_SIZE && mls_lut.entries[idx].computed) idx++;
+    while (idx < MLS_LUT_SIZE && lut_entry_computed(idx)) idx++;
     if (idx < MLS_LUT_SIZE) {
         float bias[3];
         interleavings++;
