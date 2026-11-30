@@ -26,6 +26,7 @@
 #define ICM42686_FIFO_GYRO_EN 0x02
 #define ICM42686_FIFO_ACCEL_EN 0x01
 #define ICM42686_INT_ASYNC_RESET 0x10
+#define ICM42686_ACCEL_LP_CLK_SEL BIT(3)
 
 // DS-000639: UI registers use the configured +/-32 g and +/-4000 dps ranges.
 static const float accel_sensitivity = 32.0f / 32768.0f;
@@ -330,8 +331,8 @@ uint8_t icm42686_setup_WOM(void)
 
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42686_PWR_MGMT0, ICM42686_aMode_LP);
 
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42686_INTF_CONFIG1,
-							  0x00); // set low power clock
+	err |= ssi_reg_update_byte(SENSOR_INTERFACE_DEV_IMU, ICM42686_INTF_CONFIG1,
+		ICM42686_ACCEL_LP_CLK_SEL, 0); // use the wake-up oscillator in accel LP mode
 
 	if (err) {
 		goto fail;

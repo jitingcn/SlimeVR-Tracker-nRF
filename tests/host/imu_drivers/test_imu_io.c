@@ -172,6 +172,17 @@ static void test_lsm_wom(const struct lsm_wom_case *d)
 	}
 }
 
+static void test_icm_wom_clock(uint8_t (*setup)(void), uint8_t reset_value)
+{
+	for (unsigned clock_bits = 0; clock_bits <= 0x0c; clock_bits += 0x0c) {
+		host_bus_reset();
+		host_bus_icm_banked(false);
+		host_bus_set_register(ICM42688_INTF_CONFIG1, reset_value | clock_bits);
+		assert(setup() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
+		assert(host_bus_register(ICM42688_INTF_CONFIG1) == (reset_value | (clock_bits & 0x04)));
+	}
+}
+
 static void test_wom_bus_failures(void)
 {
 	const struct {
@@ -286,6 +297,8 @@ int main(int argc, char **argv)
 		assert(a > 0 && g > 0);
 	}
 	if (argc == 1 || !strcmp(argv[1], "wom")) {
+		test_icm_wom_clock(icm42686_setup_WOM, 0x51);
+		test_icm_wom_clock(icm_setup_WOM, 0x91);
 		test_wom_bus_failures();
 		const struct lsm_wom_case wom_drivers[] = {
 			{"LSM6DSM", lsm6dsm_init, lsm6dsm_update_fs, lsm6dsm_setup_WOM,

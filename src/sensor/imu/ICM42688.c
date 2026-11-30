@@ -20,6 +20,7 @@
 
 #define PACKET_SIZE ICM_HIRES_PACKET_SIZE
 #define ICM42688_FIFO_COUNT_RECORDS 0x40
+#define ICM42688_ACCEL_LP_CLK_SEL BIT(3)
 #define ICM42688_FIFO_HIRES_EN 0x10
 #define ICM42688_FIFO_TEMP_EN 0x04
 #define ICM42688_INT_ASYNC_RESET BIT(4)
@@ -300,7 +301,8 @@ uint8_t icm_setup_WOM(void)
 		AFS_8G << 5 | AODR_200Hz
 	);                                                                                 // set accel ODR and FS
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_PWR_MGMT0, aMode_LP); // set accel and gyro modes
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INTF_CONFIG1, 0x00);  // set low power clock
+	err |= ssi_reg_update_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INTF_CONFIG1,
+		ICM42688_ACCEL_LP_CLK_SEL, 0); // use the wake-up oscillator in accel LP mode
 	if (err) {
 		goto fail;
 	}
