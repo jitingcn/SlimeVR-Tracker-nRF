@@ -61,10 +61,20 @@ struct fake_bus {
 	/* Free-running hub model: frame reads may report no new acquisition. */
 	bool free_running;
 	int frame_error;
+	bool lis3mdl;
 };
 
 static struct fake_bus bus;
 static enum sensor_interface_spec fake_spec = SENSOR_INTERFACE_SPEC_I2C;
+
+static const struct {
+	enum sensor_interface_spec spec;
+	uint8_t status, temp, ctrl3;
+} lis3_routes[] = {
+	{SENSOR_INTERFACE_SPEC_SPI, 0xe7, 0xee, 0xa2},
+	{SENSOR_INTERFACE_SPEC_I2C, 0xa7, 0xae, 0x22},
+	{SENSOR_INTERFACE_SPEC_EXT, 0xa7, 0xae, 0x22},
+};
 
 #define CHECK(condition) do { \
 	if (!(condition)) { \
@@ -173,10 +183,29 @@ int ssi_reg_write_byte(enum sensor_interface_dev dev, uint8_t reg_addr, uint8_t 
 	return 0;
 }
 
+static uint8_t fake_read_cmd(uint8_t reg)
+{
+	return fake_spec == SENSOR_INTERFACE_SPEC_SPI ? reg | 0x80 : reg;
+}
+
+static void fake_burst_data(uint8_t command, uint8_t *buf, uint32_t len)
+{
+	bool spi = fake_spec == SENSOR_INTERFACE_SPEC_SPI;
+	uint8_t reg = spi ? command & 0x7f : command;
+	bool increment = true;
+	if (bus.lis3mdl) {
+		uint8_t bit = spi ? 0x40 : 0x80;
+		increment = (reg & bit) != 0;
+		reg &= ~bit;
+	}
+	for (uint32_t i = 0; i < len; i++)
+		buf[i] = bus.registers[(uint8_t)(reg + (increment ? i : 0))];
+}
+
 int ssi_reg_read_byte(enum sensor_interface_dev dev, uint8_t reg_addr, uint8_t *value)
 {
 	(void)dev;
-	if (fake_bus_record(FAKE_REG_READ, reg_addr, 0, 0, 1))
+	if (fake_bus_record(FAKE_REG_READ, fake_read_cmd(reg_addr), 0, 0, 1))
 		return -EIO;
 	*value = bus.registers[reg_addr];
 	return 0;
@@ -190,10 +219,10 @@ int ssi_burst_read(
 )
 {
 	(void)dev;
-	if (fake_bus_record(FAKE_BURST_READ, start_addr, 0, 0, num_bytes))
+	uint8_t command = fake_read_cmd(start_addr);
+	if (fake_bus_record(FAKE_BURST_READ, command, 0, 0, num_bytes))
 		return -EIO;
-	for (uint32_t i = 0; i < num_bytes; i++)
-		buf[i] = bus.registers[(uint8_t)(start_addr + i)];
+	fake_burst_data(command, buf, num_bytes);
 	return 0;
 }
 
@@ -223,12 +252,12 @@ int ssi_burst_read_frame(
 )
 {
 	(void)dev;
-	if (fake_bus_record(FAKE_BURST_READ_FRAME, start_addr, word_bytes, dummy_bytes, num_bytes))
+	uint8_t command = fake_read_cmd(start_addr);
+	if (fake_bus_record(FAKE_BURST_READ_FRAME, command, word_bytes, dummy_bytes, num_bytes))
 		return -EIO;
 	if (bus.frame_error)
 		return bus.frame_error;
-	for (uint32_t i = 0; i < num_bytes; i++)
-		buf[i] = bus.registers[(uint8_t)(start_addr + i)];
+	fake_burst_data(command, buf, num_bytes);
 	return 0;
 }
 
@@ -484,16 +513,20 @@ static size_t count_ops(enum fake_op_type type)
 
 static int test_lis3_oneshot_timeout_stops_before_data(void)
 {
-	reset_driver(&odr_cases[6]);
-	float actual_time;
-	CHECK(lis3_update_odr(INFINITY, &actual_time) == 0);
-	lis3_mag_oneshot();
-	bus.registers[LIS3MDL_CTRL_REG3] = MD_SINGLE_CONV;
-	fake_bus_clear_transactions();
-	float m[3] = {1.0f, 2.0f, 3.0f};
-	CHECK(!lis3_mag_read(m));
-	CHECK(count_ops(FAKE_BURST_READ) == 0);
-	CHECK(m[0] == 1.0f && m[1] == 2.0f && m[2] == 3.0f);
+	for (size_t i = 0; i < ARRAY_SIZE(lis3_routes); i++) {
+		reset_driver(&odr_cases[6]);
+		fake_spec = lis3_routes[i].spec;
+		float actual_time;
+		CHECK(lis3_update_odr(INFINITY, &actual_time) == 0);
+		lis3_mag_oneshot();
+		bus.registers[LIS3MDL_CTRL_REG3] = MD_SINGLE_CONV;
+		fake_bus_clear_transactions();
+		float m[3] = {1.0f, 2.0f, 3.0f};
+		CHECK(!lis3_mag_read(m));
+		CHECK(bus.op_count > 0 && bus.op_count == count_ops(FAKE_REG_READ));
+		CHECK(bus.ops[0].reg == lis3_routes[i].ctrl3 && bus.ops[0].length == 1);
+		CHECK(m[0] == 1.0f && m[1] == 2.0f && m[2] == 3.0f);
+	}
 	return 0;
 }
 
@@ -512,35 +545,41 @@ static int test_lis_temperatures_fail_loudly_and_apply_offset(void)
 	bus.registers[LIS2MDL_TEMP_OUT_L_REG] = 0x08;
 	CHECK(lis2_temp_read(bias) == 26.0f);
 
-	fake_bus_reset();
-	bus.registers[LIS3MDL_TEMP_OUT_L] = 0xf8;
-	bus.registers[LIS3MDL_TEMP_OUT_L + 1] = 0xff;
-	CHECK(lis3_temp_read(bias) == 24.0f);
+	for (size_t i = 0; i < ARRAY_SIZE(lis3_routes); i++) {
+		fake_bus_reset();
+		fake_spec = lis3_routes[i].spec;
+		bus.lis3mdl = true;
+		bus.registers[LIS3MDL_TEMP_OUT_L] = 0xf8;
+		bus.registers[LIS3MDL_TEMP_OUT_L + 1] = 0xff;
+		CHECK(lis3_temp_read(bias) == 24.0f);
+		CHECK(bus.op_count == 1 && bus.ops[0].type == FAKE_BURST_READ);
+		CHECK(bus.ops[0].reg == lis3_routes[i].temp && bus.ops[0].length == 2);
+	}
 	return 0;
 }
 
 static int test_lis3_combines_status_and_data(void)
 {
-	float actual;
-	float m[3] = {1.0f, 2.0f, 3.0f};
-	reset_driver(&odr_cases[6]);
-	CHECK(lis3_update_odr(0.012f, &actual) == 0);
-	fake_bus_clear_transactions();
-	CHECK(!lis3_mag_read(m));
-	CHECK(bus.op_count == 1 && bus.ops[0].type == FAKE_BURST_READ);
-	CHECK(bus.ops[0].reg == LIS3MDL_STATUS_REG && bus.ops[0].length == 7);
-	CHECK(m[0] == 1.0f && m[1] == 2.0f && m[2] == 3.0f);
-	bus.registers[LIS3MDL_STATUS_REG] = LIS3MDL_STATUS_ZYXDA;
-	bus.registers[LIS3MDL_OUT_X_L] = 1;
-	fake_bus_clear_transactions();
-	CHECK(lis3_mag_read(m));
-	CHECK(bus.op_count == 1 && bus.ops[0].type == FAKE_BURST_READ);
-	CHECK(fabsf(m[0] - 1.0f / 3421.0f) < 0.000001f);
-	fake_spec = SENSOR_INTERFACE_SPEC_EXT;
-	bus.registers[LIS3MDL_OUT_X_L] = 2;
-	fake_bus_clear_transactions();
-	CHECK(lis3_mag_read(m));
-	CHECK(bus.op_count == 1 && bus.ops[0].reg == LIS3MDL_STATUS_REG && bus.ops[0].length == 7);
+	for (size_t i = 0; i < ARRAY_SIZE(lis3_routes); i++) {
+		float actual;
+		float m[3] = {1.0f, 2.0f, 3.0f};
+		reset_driver(&odr_cases[6]);
+		fake_spec = lis3_routes[i].spec;
+		bus.lis3mdl = true;
+		CHECK(lis3_update_odr(0.012f, &actual) == 0);
+		fake_bus_clear_transactions();
+		CHECK(!lis3_mag_read(m));
+		CHECK(bus.op_count == 1 && bus.ops[0].type == FAKE_BURST_READ);
+		CHECK(bus.ops[0].reg == lis3_routes[i].status && bus.ops[0].length == 7);
+		CHECK(m[0] == 1.0f && m[1] == 2.0f && m[2] == 3.0f);
+		bus.registers[LIS3MDL_STATUS_REG] = LIS3MDL_STATUS_ZYXDA;
+		bus.registers[LIS3MDL_OUT_X_L] = 1;
+		fake_bus_clear_transactions();
+		CHECK(lis3_mag_read(m));
+		CHECK(bus.op_count == 1 && bus.ops[0].type == FAKE_BURST_READ);
+		CHECK(bus.ops[0].reg == lis3_routes[i].status && bus.ops[0].length == 7);
+		CHECK(float_equal(m[0], 1.0f / 3421.0f) && m[1] == 0 && m[2] == 0);
+	}
 	return 0;
 }
 
@@ -604,6 +643,7 @@ static int test_free_running_status_frames_ignore_consumed_ready(void)
 		reset_driver(cases[i].odr);
 		bus.free_running = true;
 		fake_spec = SENSOR_INTERFACE_SPEC_EXT;
+		bus.lis3mdl = cases[i].read_mag == lis3_mag_read;
 		float m[3] = {1.0f, 2.0f, 3.0f};
 		CHECK(!cases[i].read_mag(m));
 		CHECK(bus.op_count == 0);
@@ -615,7 +655,8 @@ static int test_free_running_status_frames_ignore_consumed_ready(void)
 		fake_bus_clear_transactions();
 		CHECK(cases[i].read_mag(m));
 		CHECK(bus.op_count == 1 && bus.ops[0].type == FAKE_BURST_READ_FRAME);
-		CHECK(bus.ops[0].reg == cases[i].status_reg && bus.ops[0].length == cases[i].length);
+		uint8_t command = bus.lis3mdl ? lis3_routes[2].status : cases[i].status_reg;
+		CHECK(bus.ops[0].reg == command && bus.ops[0].length == cases[i].length);
 		CHECK(bus.ops[0].mask == 0 && bus.ops[0].value == 1);
 		CHECK(!vector_is(m, 1.0f, 2.0f, 3.0f));
 

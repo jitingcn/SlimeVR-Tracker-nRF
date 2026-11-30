@@ -15,6 +15,12 @@ static int64_t oneshot_deadline_ms;
 
 LOG_MODULE_REGISTER(LIS3MDL, LOG_LEVEL_DBG);
 
+static uint8_t lis3_burst_addr(uint8_t reg)
+{
+	// SPI's read bit is supplied by SSI; the LIS3MDL increment bit depends on the bus.
+	return reg | (sensor_interface_get_spec(SENSOR_INTERFACE_DEV_MAG) == SENSOR_INTERFACE_SPEC_SPI ? 0x40 : 0x80);
+}
+
 int lis3_init(float period_s, float *actual_period_s)
 {
 	last_state = 0xffff;
@@ -194,16 +200,17 @@ bool lis3_mag_read(float m[3])
 	}
 
 	uint8_t frame[7];
+	uint8_t addr = lis3_burst_addr(LIS3MDL_STATUS_REG);
 	if (!was_oneshot && sensor_interface_mag_free_running()) {
 		// Unobserved hub reads consume the read-clear ZYXDA; detect new data by payload.
-		if (ssi_burst_read_frame(SENSOR_INTERFACE_DEV_MAG, LIS3MDL_STATUS_REG, 0, 1, frame, sizeof(frame))
+		if (ssi_burst_read_frame(SENSOR_INTERFACE_DEV_MAG, addr, 0, 1, frame, sizeof(frame))
 			|| !mag_frame_is_new(&frame_filter, &frame[1], sizeof(frame) - 1)) {
 			return false;
 		}
 		lis3_mag_process(&frame[1], m);
 		return true;
 	}
-	int err = ssi_burst_read(SENSOR_INTERFACE_DEV_MAG, LIS3MDL_STATUS_REG, frame, sizeof(frame));
+	int err = ssi_burst_read(SENSOR_INTERFACE_DEV_MAG, addr, frame, sizeof(frame));
 	if (err) {
 		return false;
 	}
@@ -218,7 +225,7 @@ float lis3_temp_read(float bias[3])
 {
 	(void)bias;
 	uint8_t rawTemp[2];
-	int err = ssi_burst_read(SENSOR_INTERFACE_DEV_MAG, LIS3MDL_TEMP_OUT_L, &rawTemp[0], 2);
+	int err = ssi_burst_read(SENSOR_INTERFACE_DEV_MAG, lis3_burst_addr(LIS3MDL_TEMP_OUT_L), rawTemp, sizeof(rawTemp));
 	if (err) {
 		return NAN;
 	}
