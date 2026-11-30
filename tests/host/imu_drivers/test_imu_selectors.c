@@ -14,6 +14,7 @@ float accel_sensitivity, gyro_sensitivity;
 void host_bus_reset(void);
 void host_bus_set_register(uint8_t, uint8_t);
 uint8_t host_bus_register(uint8_t);
+size_t host_bus_write_count(void);
 
 static void close_period(float actual, float expected)
 {
@@ -53,11 +54,13 @@ static void test_lsm(const struct lsm_case *d)
 	const float gyro_requests[] = {250, 251, 500, 501, 1000, 1001};
 	const float gyro_ranges[] = {250, 500, 500, 1000, 1000, 2000};
 	const uint8_t gyro_codes[] = {0, 4, 4, 8, 8, 12};
+	host_bus_reset();
 	for (unsigned i = 0; i < 6; i++) {
 		float ar, gr, a, g;
+		size_t writes = host_bus_write_count();
 		d->fs(accel_requests[i], gyro_requests[i], &ar, &gr);
 		assert(ar == accel_ranges[i] && gr == gyro_ranges[i]);
-		host_bus_reset();
+		assert(host_bus_write_count() == writes);
 		assert(d->init(0, .005f, .005f, &a, &g) == 0);
 		assert((host_bus_register(d->ctrl1) & 0x0c) == accel_codes[i]);
 		assert((host_bus_register(d->ctrl2) & 0x0c) == gyro_codes[i]);

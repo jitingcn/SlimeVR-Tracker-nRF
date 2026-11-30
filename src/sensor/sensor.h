@@ -171,7 +171,8 @@ typedef struct sensor_imu {
 	/* Return 0 for a successful shutdown command, or a negative errno. */
 	int (*shutdown)(void);
 
-	/* Requested and actual full-scale ranges: g for accel, deg/s for gyro. */
+	/* Stage full-scale ranges before init(), not while sampling.
+	 * Requested and actual ranges are in g for accel and deg/s for gyro. */
 	void (*update_fs)(
 		float accel_range_g,
 		float gyro_range_dps,
