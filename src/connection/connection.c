@@ -45,7 +45,7 @@
 #include "build_defines.h"
 #include "hid.h"
 #include "retained.h"
-#include "system/battery_tracker.h"
+#include "system/power_battery.h"
 #include "system/watchdog.h"
 #include "system/test_mode.h"
 #include "system/esb_ota.h"
@@ -317,7 +317,7 @@ static int fill_sub_mag(uint8_t *buf, const sensor_data_capture_t *capture)
 static int fill_sub_runtime(uint8_t *buf, const sensor_data_capture_t *capture)
 {
 	(void)capture;
-	uint64_t runtime_us = k_ticks_to_us_floor64(sys_get_battery_remaining_time_estimate());
+	uint64_t runtime_us = power_battery_runtime_us();
 	memcpy(buf, &runtime_us, sizeof(runtime_us));
 	return SUB_DATA_LEN_RUNTIME;
 }

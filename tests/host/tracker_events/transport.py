@@ -129,8 +129,7 @@ static uint32_t k_uptime_get_32(void) { return now_ms; }
 static int64_t k_uptime_get(void) { return now_ms; }
 static uint64_t k_uptime_ticks(void) { return clock_us; }
 static uint64_t k_ticks_to_us_near64(uint64_t x) { return x; }
-static uint64_t k_ticks_to_us_floor64(uint64_t x) { return x; }
-static uint64_t sys_get_battery_remaining_time_estimate(void) { return 123456789; }
+static uint64_t power_battery_runtime_us(void) { return UINT64_C(0x123456789abcdef0); }
 static int last_sleep_ms;
 static void k_msleep(int x) { last_sleep_ms=x; sleeps++; }
 static void k_usleep(int x) { (void)x; sleeps++; }
@@ -318,6 +317,17 @@ static void assert_zero_bytes(void) {
 }
 static uint8_t send_builder(struct composite_builder *b) {
     sensor_data_capture_t value=capture(); return send_composite_or_single(b,&value,0,NULL);
+}
+static void test_runtime_packet(void) {
+    struct composite_builder b;
+    reset(); composite_builder_reset(&b);
+    assert(composite_try_add(&b, SUB_PACKET_RUNTIME));
+    assert(send_builder(&b));
+    uint64_t runtime;
+    const uint8_t *body = body_for(SUB_PACKET_RUNTIME);
+    assert(body);
+    memcpy(&runtime, body, sizeof(runtime));
+    assert(runtime == power_battery_runtime_us());
 }
 static void test_protocol_events(void) {
     struct composite_builder b;
@@ -631,6 +641,7 @@ static void test_backoff_and_control_priority(void) {
 }
 int main(void) {
     test_sensor_update_generation();
+    test_runtime_packet();
     test_protocol_events(); test_numerical_encoders(); test_refusal_retry_and_newer_publication();
     test_capture_after_readiness_hint();
     test_independent_streams(); test_immutable_bytes_and_radio_authority(); test_normal_service_and_bounds();

@@ -128,6 +128,11 @@ static void retained_reset(void) {
 }
 static void sensor_calibration_clear_begin(void) { assert(!power_plan_lock.depth); }
 static void sensor_calibration_clear_end(void) { assert(!power_plan_lock.depth); }
+static void sys_battery_full_reset_begin(void) { assert(power_plan_lock.depth && !sys_storage_lock.depth); }
+static void sys_battery_full_reset_end(bool cleared) {
+    (void)cleared;
+    assert(power_plan_lock.depth && !sys_storage_lock.depth);
+}
 static void sensor_calibration_online_mag_cancel_pending(void) {}
 static unsigned rejected;
 static unsigned led_request_id(void) { return 1; }
@@ -154,7 +159,7 @@ static int SEGGER_RTT_HasKey(void) { return *console_input_text != '\0'; }
 static int SEGGER_RTT_GetKey(void) {
     return *console_input_text ? (unsigned char)*console_input_text++ : -1;
 }
-static void k_usleep(int delay) { (void)delay; longjmp(worker_idle, 1); }
+static void k_msleep(int delay) { (void)delay; longjmp(worker_idle, 1); }
 static unsigned enter_calls;
 static int enter_result;
 static int sys_request_WOM_now(void) { enter_calls++; return enter_result; }

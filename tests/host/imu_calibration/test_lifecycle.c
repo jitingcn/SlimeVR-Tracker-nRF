@@ -186,6 +186,8 @@ void retained_update(void) {}
 void host_log_error(const char *format, ...) { (void)format; errors++; }
 void host_log_warning(const char *format, ...) { (void)format; }
 static bool sys_nvs_init(void) { nvs_init = true; return true; }
+static void sys_battery_full_reset_begin(void) {}
+static void sys_battery_full_reset_end(bool cleared) { (void)cleared; }
 static int nvs_clear(int *storage)
 {
 	(void)storage;

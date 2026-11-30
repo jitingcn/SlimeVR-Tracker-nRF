@@ -102,8 +102,16 @@ static void sensor_calibration_clear_begin(void) {}
 static void sensor_calibration_clear_end(void) {}
 static int sys_wom_timeout_change_begin(void) { return 0; }
 static void sys_wom_timeout_change_end(bool changed) { (void)changed; }
+static bool battery_guard;
+static void sys_battery_full_reset_begin(void) { assert(!battery_guard); battery_guard = true; }
+static void sys_battery_full_reset_end(bool cleared)
+{
+    assert(battery_guard);
+    assert(cleared == (nvs_available && clear_result == 0));
+    battery_guard = false;
+}
 static bool sys_nvs_init(void) { return nvs_available; }
-static int nvs_clear(int *store) { (void)store; return clear_result; }
+static int nvs_clear(int *store) { (void)store; assert(battery_guard); return clear_result; }
 static int led_request_id(void) { return 0; }
 static int led_event_id(void) { return 0; }
 static void led_request_event(int owner, int request, int event, int result)

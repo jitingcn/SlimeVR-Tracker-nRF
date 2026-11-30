@@ -31,7 +31,11 @@ int16_t sys_get_last_cycle_min_pptt(void);
 int16_t sys_get_last_cycle_max_pptt(void);
 uint64_t sys_get_last_cycle_runtime(void);
 
-int sys_reset_battery_tracker(void); /* 1: confirmation pending; negative: incomplete persistence. */
+/* Full settings clear acquires this guard before the storage mutex. */
+void sys_battery_full_reset_begin(void);
+void sys_battery_full_reset_end(bool cleared);
+
+int sys_reset_battery_tracker(void); /* Negative: incomplete persistence. */
 void sys_print_battery_tracker_debug(void);
 
 #endif

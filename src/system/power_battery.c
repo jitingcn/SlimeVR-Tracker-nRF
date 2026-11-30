@@ -235,3 +235,28 @@ void power_battery_feed_and_track(bool battery_pptt_valid, bool plug_signal_sett
 	if (current_battery_pptt_valid)
 		calibrated_battery_pptt = sys_get_calibrated_battery_pptt(current_battery_pptt);
 }
+
+static struct k_spinlock runtime_lock;
+static uint64_t remaining_runtime_us;
+
+void power_battery_publish_runtime(bool battery_available, int64_t now_ms)
+{
+	// Match the normal RUNTIME packet cadence, not the ADC sampling rate.
+	static int64_t next_publish_ms;
+	if (battery_available && now_ms < next_publish_ms)
+		return;
+	next_publish_ms = battery_available ? now_ms + 1000 : now_ms;
+	uint64_t runtime_us = battery_available
+		? k_ticks_to_us_floor64(sys_get_battery_remaining_time_estimate()) : 0;
+	k_spinlock_key_t key = k_spin_lock(&runtime_lock);
+	remaining_runtime_us = runtime_us;
+	k_spin_unlock(&runtime_lock, key);
+}
+
+uint64_t power_battery_runtime_us(void)
+{
+	k_spinlock_key_t key = k_spin_lock(&runtime_lock);
+	uint64_t runtime_us = remaining_runtime_us;
+	k_spin_unlock(&runtime_lock, key);
+	return runtime_us;
+}

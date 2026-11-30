@@ -1172,6 +1172,8 @@ static void power_thread(void)
 			power_battery_feed_and_track(battery_pptt_valid, plug_signal_settling, battery_pptt,
 						     battery_available, battery_mV);
 
+		power_battery_publish_runtime(battery_available, now_ms);
+
 		int16_t calibrated_battery_pptt = power_battery_calibrated_pptt();
 		connection_update_battery(
 			battery_available,

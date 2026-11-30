@@ -42,6 +42,19 @@ static uint64_t ticks;
 static uint64_t k_uptime_ticks(void) { return ticks; }
 static uint64_t k_ticks_to_us_floor64(uint64_t value) { return value * 1000; }
 static void retained_update(void) {}
+#define K_FOREVER 0
+struct k_mutex { bool held; };
+#define K_MUTEX_DEFINE(name) struct k_mutex name
+static void k_mutex_lock(struct k_mutex *mutex, int timeout)
+{
+    assert(!mutex->held && timeout == K_FOREVER);
+    mutex->held = true;
+}
+static void k_mutex_unlock(struct k_mutex *mutex)
+{
+    assert(mutex->held);
+    mutex->held = false;
+}
 static unsigned char storage[21][64];
 static int write_error, write_calls;
 static void sys_read(uint16_t id, void *data, size_t len)

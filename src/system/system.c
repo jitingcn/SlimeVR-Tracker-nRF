@@ -970,10 +970,12 @@ int sys_clear(void)
 		sensor_calibration_clear_end();
 		return gate_err;
 	}
+	sys_battery_full_reset_begin();
 	k_mutex_lock(&sys_storage_lock, K_FOREVER);
 	int err = sys_nvs_init() ? nvs_clear(&fs) : -EIO;
 	if (err < 0) {
 		k_mutex_unlock(&sys_storage_lock);
+		sys_battery_full_reset_end(false);
 		sys_wom_timeout_change_end(false);
 		sensor_calibration_clear_end();
 		LOG_ERR("NVS reset failed: %d", err);
@@ -1005,6 +1007,7 @@ int sys_clear(void)
 	sensor_calibration_sensitivity_clear_end();
 #endif
 	k_mutex_unlock(&sys_storage_lock);
+	sys_battery_full_reset_end(true);
 	sys_wom_timeout_change_end(true);
 	sensor_calibration_clear_end();
 

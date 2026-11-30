@@ -47,6 +47,8 @@ static void sensor_calibration_clear_end(void) {}
 static void sensor_calibration_online_mag_cancel_pending(void) {}
 static int sys_wom_timeout_change_begin(void) { return 0; }
 static void sys_wom_timeout_change_end(bool changed) { (void)changed; }
+static void sys_battery_full_reset_begin(void) {}
+static void sys_battery_full_reset_end(bool cleared) { (void)cleared; }
 static int fs, sys_storage_lock, warm_tcal_armed, warm_tcal_receipt_count, warm_dirty_count;
 static bool nvs_init;
 static atomic_t wom_timeout_delay_ms;

@@ -320,6 +320,13 @@ static void sys_update_battery_tracker_voltage(int mv, bool charging)
 }
 static void sys_update_battery_tracker(int16_t soc, bool charging) { ++soc_updates; }
 static int16_t sys_get_calibrated_battery_pptt(int16_t soc) { return soc; }
+static uint64_t mock_runtime_ticks;
+static uint64_t sys_get_battery_remaining_time_estimate(void)
+{
+    assert(!irq_depth);
+    return mock_runtime_ticks;
+}
+static uint64_t k_ticks_to_us_floor64(uint64_t ticks) { return ticks * 1000; }
 struct k_spinlock { bool held; };
 typedef int k_spinlock_key_t;
 static k_spinlock_key_t k_spin_lock(struct k_spinlock *lock)
@@ -984,6 +991,22 @@ int main(int argc, char **argv)
         feed(5400); assert(power_battery_average_pptt() == 5200);
         feed(5600); assert(power_battery_average_pptt() == 5300);
         assert(soc_updates == 0);
+    } else if (!strcmp(scenario, "runtime")) {
+        uint64_t first = UINT64_C(0x2100000042);
+        uint64_t second = UINT64_C(0x4200000021);
+        assert(power_battery_runtime_us() == 0);
+        mock_runtime_ticks = first;
+        tick(0);
+        unsigned key = irq_lock();
+        assert(power_battery_runtime_us() == first * 1000);
+        mock_runtime_ticks = second;
+        assert(power_battery_runtime_us() == first * 1000);
+        irq_unlock(key);
+        tick(1000);
+        assert(power_battery_runtime_us() == second * 1000);
+        input_mv = 1000;
+        tick(1500);
+        assert(power_battery_runtime_us() == 0);
     } else if (!strcmp(scenario, "filter")) {
         int fill = TEST_PMIC ? 24 : 5;
         int step = TEST_PMIC ? 100 : 500;
