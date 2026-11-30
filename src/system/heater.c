@@ -149,7 +149,7 @@ static int device_active(void)
 {
 	enum pm_device_state power_state;
 	int error = pm_device_state_get(heater_pwm.dev, &power_state);
-	if (error && error != -ENOSYS) {
+	if (error) {
 		return error;
 	}
 	return power_state == PM_DEVICE_STATE_ACTIVE ? 0 : -EHOSTDOWN;

@@ -178,7 +178,12 @@ static int pwm_set_dt(const struct pwm_dt_spec *spec, unsigned period, unsigned 
 }
 static int pm_device_state_get(void *dev, enum pm_device_state *out)
 {
-	(void)dev; *out = power_state; return pm_error;
+	(void)dev;
+	if (pm_error) {
+		return pm_error;
+	}
+	*out = power_state;
+	return 0;
 }
 static void pm_device_busy_set(void *dev) { (void)dev; pm_busy = true; }
 static void pm_device_busy_clear(void *dev) { (void)dev; pm_busy = false; }

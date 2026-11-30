@@ -227,16 +227,38 @@ static void errors_latch_and_keep_guard(void)
 	assert(!pin_heating());
 }
 
+static void pm_query_failures(void)
+{
+	const int errors[] = {-ENOSYS, -EIO};
+	for (unsigned i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i) {
+		reset_model();
+		pm_error = errors[i];
+		assert(heater_init() == 0);
+		assert(!heater_hw_available() && !pin_heating());
+		assert(heater_hw_arm(1) == errors[i]);
+		assert(!ppi[0].allocated && !ppi[1].allocated);
+
+		boot();
+		pm_error = errors[i];
+		assert(heater_hw_arm(1) == errors[i]);
+		assert(!state.armed && !pm_busy && !pin_heating());
+
+		boot(); energize();
+		pm_error = errors[i];
+		assert(heater_hw_write(1, 2, k_uptime_get(), 25.0f, 3000) == errors[i]);
+		assert(!state.armed && !pm_busy && !pin_heating());
+	}
+}
+
 static void initialization_failures(void)
 {
-	for (unsigned failure = 0; failure < 6; ++failure) {
+	for (unsigned failure = 0; failure < 5; ++failure) {
 		reset_model();
 		if (failure == 0) { ready = false; }
 		if (failure == 1) { init_error = -EBUSY; }
 		if (failure == 2) { alloc_fail_at = 1; }
 		if (failure == 3) { alloc_fail_at = 2; }
 		if (failure == 4) { extra_pin = 30; }
-		if (failure == 5) { pm_error = -EIO; }
 		assert(heater_init() == 0);
 		assert(!heater_hw_available() && !pin_heating());
 		assert(heater_hw_arm(1) < 0);
@@ -251,6 +273,7 @@ int main(void)
 	expiry_races();
 	independent_cutoff();
 	errors_latch_and_keep_guard();
+	pm_query_failures();
 	initialization_failures();
 	puts("heater_hw: production wrapper/register-model scenarios passed");
 	return 0;
