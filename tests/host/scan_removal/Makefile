@@ -15,7 +15,7 @@ $(IMU_MAPPING): ../../../src/connection/connection.c extract_imu.py ../harness/p
 SCAN_SOURCES := ../../../src/sensor/scan.c ../../../src/sensor/scan_spi.c \
 	../../../src/sensor/sensors_tables.c ../../../src/sensor/sensor_none.c
 SOURCES := test_scan_removal.c $(SCAN_SOURCES)
-SCAN_HEADERS := $(wildcard zephyr/*.h zephyr/*/*.h) app_version.h \
+SCAN_HEADERS := $(wildcard zephyr/*.h zephyr/*/*.h) app_version.h fw_build_stamp.h \
 	../imu_drivers/zephyr/kernel.h ../imu_drivers/zephyr/types.h \
 	../imu_drivers/zephyr/logging/log.h ../harness/include/driver_util.h \
 	../harness/include/device_types.h ../harness/include/i2c_types.h ../harness/include/spi_types.h \

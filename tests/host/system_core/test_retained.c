@@ -157,7 +157,7 @@ int main(void)
     assert(!retained_validate());
     assert_defaults(42);
     uint32_t retained_timestamp = retained->build_timestamp;
-    assert(retained_timestamp != BUILD_TIMESTAMP);
+    assert(retained_timestamp == BUILD_TIMESTAMP);
 
     retained->gyroBias[1] = 2.5f;
     retained->watchdog_state.reset_count = 2;

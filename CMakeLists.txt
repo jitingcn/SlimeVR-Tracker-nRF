@@ -6,50 +6,45 @@
 cmake_minimum_required(VERSION 3.20.0)
 
 # Configure VERSION from repository tags, or a deterministic development fallback.
-find_package(Git)
+find_package(Git QUIET)
 
-if(GIT_EXECUTABLE)
+if(GIT_FOUND)
   execute_process(
     COMMAND ${GIT_EXECUTABLE} branch --show-current
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     OUTPUT_VARIABLE GIT_BRANCH
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
     )
   execute_process(
-    COMMAND ${GIT_EXECUTABLE} describe --dirty --tags --long --match [0-9]*.[0-9]*.[0-9]*
+    COMMAND ${GIT_EXECUTABLE} describe --tags --long --match [0-9]*.[0-9]*.[0-9]*
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
     OUTPUT_VARIABLE GIT_VERSION
     RESULT_VARIABLE GIT_VERSION_RESULT
     OUTPUT_STRIP_TRAILING_WHITESPACE
     ERROR_QUIET
     )
-  # Prefer a https URL for display (falls back to ssh/origin.url)
-  execute_process(
-    COMMAND ${GIT_EXECUTABLE} config --get remote.origin.url
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    OUTPUT_VARIABLE GIT_REPO_URL_SSH
-    )
   execute_process(
     COMMAND ${GIT_EXECUTABLE} config --get remote.origin.https.url
     WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    OUTPUT_VARIABLE GIT_REPO_URL_HTTPS
+    OUTPUT_VARIABLE GIT_REPO_URL
+    OUTPUT_STRIP_TRAILING_WHITESPACE
+    ERROR_QUIET
     )
-  execute_process(
-    COMMAND ${GIT_EXECUTABLE} log -1 --pretty=%an
-    WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
-    OUTPUT_VARIABLE GIT_AUTHOR
-    )
+  if("${GIT_REPO_URL}" STREQUAL "")
+    execute_process(
+      COMMAND ${GIT_EXECUTABLE} config --get remote.origin.url
+      WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+      OUTPUT_VARIABLE GIT_REPO_URL
+      OUTPUT_STRIP_TRAILING_WHITESPACE
+      ERROR_QUIET
+      )
+  endif()
 endif()
 
-if(GIT_BRANCH STREQUAL "")
+if("${GIT_BRANCH}" STREQUAL "")
   set(GIT_BRANCH unknown)
   message(WARNING "Unknown Git Branch")
-endif()
-
-# Choose URL: origin.https.url > origin.url
-if(NOT GIT_REPO_URL_HTTPS STREQUAL "")
-  set(GIT_REPO_URL ${GIT_REPO_URL_HTTPS})
-else()
-  set(GIT_REPO_URL ${GIT_REPO_URL_SSH})
 endif()
 
 # Normalize GitHub SSH URLs to HTTPS for display in firmware info
@@ -60,43 +55,31 @@ elseif(GIT_REPO_URL MATCHES "^ssh://git@github\\.com/(.+)$")
 endif()
 string(REGEX REPLACE "\\.git$" "" GIT_REPO_URL "${GIT_REPO_URL}")
 
-if(GIT_REPO_URL STREQUAL "")
+if("${GIT_REPO_URL}" STREQUAL "")
   set(GIT_REPO_URL unknown)
   message(WARNING "Unknown Git Repo URL")
 endif()
 
-if(GIT_AUTHOR STREQUAL "")
-  set(GIT_AUTHOR unknown)
-  message(WARNING "Unknown Git Author")
-endif()
-
-string(STRIP ${GIT_BRANCH} GIT_BRANCH)
-string(STRIP ${GIT_REPO_URL} GIT_REPO_URL)
-string(STRIP ${GIT_AUTHOR} GIT_AUTHOR)
-
 if(GIT_VERSION_RESULT STREQUAL "0" AND
-   GIT_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)-([0-9]+)-g[0-9a-f]+(-dirty)?$")
+   GIT_VERSION MATCHES "^([0-9]+)\\.([0-9]+)\\.([0-9]+)-([0-9]+)-g[0-9a-f]+$")
   set(GIT_MAJOR ${CMAKE_MATCH_1})
   set(GIT_MINOR ${CMAKE_MATCH_2})
   set(GIT_PATCH ${CMAKE_MATCH_3})
   set(GIT_TWEAK ${CMAKE_MATCH_4})
-  configure_file(${CMAKE_SOURCE_DIR}/VERSION_SRC ${CMAKE_SOURCE_DIR}/VERSION @ONLY)
 else()
-  # VERSION is generated; never reuse stale release numbers from another branch.
-  # Zephyr supplies commit provenance separately through APP_BUILD_VERSION.
   set(GIT_MAJOR 0)
   set(GIT_MINOR 0)
   set(GIT_PATCH 0)
   set(GIT_TWEAK 0)
-  configure_file(${CMAKE_SOURCE_DIR}/VERSION_SRC ${CMAKE_SOURCE_DIR}/VERSION @ONLY)
   message(STATUS "No Git release version available; using development version 0.0.0")
 endif()
+# Zephyr and Nordic configure APP_VERSION from the app source directory.
+configure_file(${CMAKE_SOURCE_DIR}/VERSION_SRC ${CMAKE_SOURCE_DIR}/VERSION @ONLY)
 
 # Pass metadata to C compilation units
 add_compile_definitions(
   FW_GIT_BRANCH="${GIT_BRANCH}"
   FW_GIT_REPO_URL="${GIT_REPO_URL}"
-  FW_GIT_AUTHOR="${GIT_AUTHOR}"
 )
 
 # Zephyr
@@ -142,7 +125,7 @@ if(WITH_SOFTDEVICE)
 endif()
 
 # NORDIC SDK APP START
-FILE(GLOB_RECURSE app_sources src/*.c)
+file(GLOB_RECURSE app_sources CONFIGURE_DEPENDS src/*.c)
 if(NOT CONFIG_SENSOR_USE_VQF)
   list(FILTER app_sources EXCLUDE REGEX ".*/sensor/fusion/vqf/vqf\\.c$")
 endif()
@@ -265,9 +248,23 @@ if(CONFIG_SENSOR_USE_VQF)
   set_property(SOURCE vqf-c/src/vqf.c APPEND PROPERTY COMPILE_OPTIONS -Wno-double-promotion)
 endif()
 
-target_include_directories(app PRIVATE src)
-
-# Force recompile for updated build timestamp
-add_custom_target(touch_util_h ALL
-    COMMAND ${CMAKE_COMMAND} -E touch ${CMAKE_SOURCE_DIR}/src/build_defines.h
+# One UTC stamp for the app sources and generated configuration; a no-op build keeps it.
+get_target_property(fw_sources app SOURCES)
+file(GLOB_RECURSE fw_headers CONFIGURE_DEPENDS src/*.h src/*.inc)
+if(CONFIG_SENSOR_USE_VQF)
+  list(APPEND fw_headers "${CMAKE_CURRENT_SOURCE_DIR}/vqf-c/src/vqf.h")
+endif()
+set(fw_stamp "${CMAKE_CURRENT_BINARY_DIR}/fw_build_stamp.h")
+set(stamp_script "${CMAKE_CURRENT_SOURCE_DIR}/cmake/write_build_stamp.cmake")
+set(stamp_inputs "${CMAKE_CURRENT_BINARY_DIR}/fw_build_inputs")
+file(GENERATE OUTPUT "${stamp_inputs}" CONTENT "${fw_sources}\n${fw_headers}\n")
+add_custom_command(
+  OUTPUT "${fw_stamp}"
+  COMMAND ${CMAKE_COMMAND} "-DOUTPUT=${fw_stamp}" -P "${stamp_script}"
+  DEPENDS ${fw_sources} ${fw_headers} "${stamp_inputs}" "${stamp_script}" "${CMAKE_CURRENT_LIST_FILE}"
+    "${AUTOCONF_H}" "${DEVICETREE_GENERATED_H}"
+    "${ZEPHYR_BINARY_DIR}/include/generated/zephyr/app_version.h"
+  VERBATIM
 )
+target_sources(app PRIVATE "${fw_stamp}")
+target_include_directories(app PRIVATE src "${CMAKE_CURRENT_BINARY_DIR}")

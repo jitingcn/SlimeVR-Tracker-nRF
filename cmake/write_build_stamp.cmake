@@ -1,0 +1,8 @@
+string(TIMESTAMP utc "%Y;%m;%d;%H;%M;%S" UTC)
+set(fields YEAR MONTH DAY HOUR MIN SEC)
+set(contents "")
+foreach(field part IN ZIP_LISTS fields utc)
+  string(REGEX REPLACE "^0([0-9])$" "\\1" part "${part}")
+  string(APPEND contents "#define BUILD_${field} ${part}\n")
+endforeach()
+file(WRITE "${OUTPUT}" "${contents}")

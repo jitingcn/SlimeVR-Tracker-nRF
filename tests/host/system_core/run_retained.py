@@ -35,18 +35,20 @@ names = ["retained_defaults", "retained_reset"] if "void retained_reset(" in ret
 if "static void retained_watchdog_reset(" in retained:
     names.insert(0, "retained_watchdog_reset")
 names += ["retained_init", "retained_validate", "retained_update"]
-timestamp = build[build.index("#define COMPUTE_BUILD_YEAR"):build.index("\n#define TOSTRING")]
+timestamp = next(line for line in build.splitlines() if line.startswith("#define BUILD_TIMESTAMP "))
 
 with tempfile.TemporaryDirectory(prefix="tracker-retained-") as directory:
     temp = Path(directory)
     (temp / "production_retained.inc").write_text("\n\n".join(function(retained, name) for name in names))
     (temp / "production_system_clear.inc").write_text(function(system, "sys_clear"))
-    (temp / "test_timestamp.inc").write_text(timestamp)
+    subprocess.run(["cmake", f"-DOUTPUT={temp / 'fw_build_stamp.h'}",
+                    "-P", str(HERE.parents[2] / "cmake/write_build_stamp.cmake")],
+                   env={**os.environ, "SOURCE_DATE_EPOCH": "1786205289"}, check=True)
+    (temp / "test_timestamp.inc").write_text('#include "fw_build_stamp.h"\n' + timestamp + "\n")
     cc = shlex.split(os.environ.get("CC", "cc"))
     common = ["-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-              "-Wno-sign-compare", "-Wno-builtin-macro-redefined", "-g", "-O1", "-fsanitize=address,undefined",
+              "-Wno-sign-compare", "-g", "-O1", "-fsanitize=address,undefined",
               "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
-              '-D__DATE__="Oct 29 2026"',
               "-DCONFIG_SENSOR_USE_MAGNETOMETER=0", "-DCONFIG_SENSOR_USE_SENS_CALIBRATION=0",
               "-DCONFIG_SENSOR_POLY_TEMP_MIN=0", "-DCONFIG_SENSOR_POLY_TEMP_MAX=2",
               "-DCONFIG_SENSOR_POLY_STEPS_PER_DEGREE=1",
@@ -57,11 +59,9 @@ with tempfile.TemporaryDirectory(prefix="tracker-retained-") as directory:
         if bootcal:
             config.append("-DCONFIG_SENSOR_USE_BOOT_CALIBRATION=1")
         objects = []
-        for name, clock, implementation in [("retained", "12:34:56", True), ("system", "12:34:57", False)]:
+        for name in ("retained", "system"):
             obj = temp / f"{name}.o"
-            flags = [f'-D__TIME__="{clock}"']
-            if implementation:
-                flags.append("-DRETAINED_TEST_IMPLEMENTATION=1")
+            flags = ["-DRETAINED_TEST_IMPLEMENTATION=1"] if name == "retained" else []
             subprocess.run(cc + common + config + flags + ["-c", str(HERE / "test_retained.c"), "-o", str(obj)], check=True)
             objects.append(str(obj))
         binary = temp / "test_retained"
