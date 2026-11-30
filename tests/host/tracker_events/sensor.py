@@ -95,6 +95,7 @@ static uint8_t tdma_profile_get(void) {return 0;}
 #define FUSION_VQF 1
 #define FUSION_EQF 2
 static bool main_suspended, main_running=true, main_ok=true;
+static int64_t last_mag_fusion_ticks;
 static int output_ready;
 static int sensor_thread_id, caller_thread;
 typedef int *k_tid_t;

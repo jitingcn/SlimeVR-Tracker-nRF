@@ -40,6 +40,7 @@ static pthread_cond_t condition = PTHREAD_COND_INITIALIZER;
 static bool hold_write, write_entered, clear_waiting, release_write;
 static atomic_t main_suspended;
 static atomic_t output_ready;
+static int64_t last_mag_fusion_ticks;
 static bool main_ok = true;
 static int sensor_thread_id, calibration_thread_id, power_thread_id;
 static int *sensor_suspend_owner = &calibration_thread_id;
@@ -63,7 +64,12 @@ static void retained_reset(void)
 }
 
 static void watchdog_resume(int channel) { (void)channel; }
-static void k_sem_give(struct k_sem *sem) { sem->count++; resumes++; }
+static void k_sem_give(struct k_sem *sem)
+{
+	assert(last_mag_fusion_ticks == 0);
+	sem->count++;
+	resumes++;
+}
 
 /* Semantic LED leaves. Submission is observed per semantic so the fixture can
  * assert the reset-all receipt without reimplementing LED policy. */
@@ -344,6 +350,7 @@ static void test_unavailable_consumer_and_recovery(void)
 	assert(writes == 0);
 	atomic_set(&main_suspended, true);
 	main_ok = false; // actual resume after failed init cannot open admission
+	last_mag_fusion_ticks = 123;
 	main_imu_resume();
 	assert(sensor_calibration_reset_imu() == -EAGAIN);
 	atomic_set(&main_suspended, true);
@@ -373,8 +380,10 @@ static void test_nonowner_resume_cannot_reopen_terminal_gate(void)
 	assert(retained->fusion_id == 0);
 	atomic_set(&main_suspended, true);
 	sensor_suspend_owner = &power_thread_id;
+	last_mag_fusion_ticks = 123;
 	main_imu_resume(); // another caller cannot release the power owner's stop
 	assert(resumes == 0 && atomic_get(&main_suspended));
+	assert(last_mag_fusion_ticks == 123);
 	assert(sensor_calibration_reset_imu() == -ESHUTDOWN);
 	assert(sensor_calibration_reset_accel() == -ESHUTDOWN);
 	assert(sys_clear() == 0); // reset barrier must not reopen the terminal gate

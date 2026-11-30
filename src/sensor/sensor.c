@@ -3880,6 +3880,10 @@ void main_imu_resume(void)
 		k_mutex_unlock(&sensor_lifecycle_lock);
 		return;
 	}
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	/* The next magnetic sample must not include time spent suspended. */
+	last_mag_fusion_ticks = 0;
+#endif
 	tracker_events_sensor_invalidate(TRACKER_REST_INITIALIZING);
 	tracker_events_notify();
 	if (sensor_thread_role == SENSOR_THREAD_LOOP) {
