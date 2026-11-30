@@ -1377,15 +1377,41 @@ static int sensor_tcal_calculate_doffset(const float measured_bias[3], float tem
 	return result;
 }
 
-static bool sensor_boot_cal_attempt_failed(void)
+static int sensor_boot_cal_failed(uint16_t operation, struct led_token feedback, uint32_t generation,
+	uint8_t phase, uint8_t reason, int err)
 {
 	sys_warm_transaction_begin();
-	bool exhausted = ++retained->bootCalState.attempt_count >= BOOT_CAL_MAX_ATTEMPTS;
+	if (!sensor_calibration_generation_valid(generation)) {
+		sys_warm_transaction_end(false);
+		cal_event_end(operation, CAL_OUTCOME_CANCELLED, phase, CAL_REASON_RESET);
+		sensor_calibration_result(feedback, LED_CANCELLED);
+		tracker_events_notify();
+		return -ECANCELED;
+	}
+
+	bool attempted = phase == CAL_PHASE_COLLECT || reason == CAL_REASON_MOTION;
+	bool exhausted = attempted && ++retained->bootCalState.attempt_count >= BOOT_CAL_MAX_ATTEMPTS;
 	if (exhausted) {
 		retained->bootCalState.completed = true;
 	}
-	sys_warm_transaction_end(true);
-	return exhausted;
+	sys_warm_transaction_end(attempted);
+	cal_event_end(operation, CAL_OUTCOME_FAILED, phase, reason);
+	tcal_result(feedback, generation, LED_FAILED);
+	tracker_events_notify();
+
+	if (exhausted) {
+		LOG_WRN("Boot Cal: Maximum attempts (%d) reached, giving up", BOOT_CAL_MAX_ATTEMPTS);
+		if (phase == CAL_PHASE_COLLECT) {
+			float current_temp = sensor_get_current_imu_temperature();
+			tcal_quality_t quality;
+			if (current_temp >= -20.0f && current_temp <= 60.0f &&
+			    !sensor_tcal_boot_quality(current_temp, &quality)) {
+				LOG_INF("Boot Cal: Lost T-Cal coverage, requesting single-side calibration");
+				return BOOT_CAL_FALLBACK_IMU;
+			}
+		}
+	}
+	return err;
 }
 
 static void sensor_boot_cal_abandon(uint8_t reason)
@@ -1433,6 +1459,11 @@ void sensor_tcal_boot_calibration_check(void)
 		return;
 	}
 
+	static int64_t next_quality_check_ms;
+	if (uptime < next_quality_check_ms) {
+		return;
+	}
+
 	// Check if another calibration is running
 	if (sensor_calibration_request(CAL_REQUEST_QUERY, CAL_REQUEST_USER) != 0) {
 		return; // Calibration in progress, wait
@@ -1450,8 +1481,10 @@ void sensor_tcal_boot_calibration_check(void)
 			LOG_INF("Boot Cal: Insufficient T-Cal points (%u < %d), skipping",
 				quality.point_count, BOOT_CAL_MIN_CURVE_POINTS);
 			sensor_boot_cal_abandon(CAL_REASON_NO_TCAL_COVERAGE);
+		} else {
+			/* The sensor may warm into range before the window closes. */
+			next_quality_check_ms = uptime + BOOT_CAL_QUALITY_CHECK_INTERVAL_MS;
 		}
-		/* The sensor may warm into the calibrated range before the window closes. */
 		return;
 	}
 
@@ -1485,22 +1518,15 @@ int sensor_perform_boot_calibration(void)
 	float current_temp = sensor_get_current_imu_temperature();
 	if (isnan(current_temp) || current_temp < -20.0f || current_temp > 60.0f) {
 		LOG_ERR("Boot Cal: Invalid temperature");
-		cal_event_end(operation, CAL_OUTCOME_FAILED, CAL_PHASE_WAIT_STILL, CAL_REASON_TEMPERATURE);
-		tcal_result(feedback, generation, LED_FAILED);
-		tracker_events_notify();
-		return -1;
+		return sensor_boot_cal_failed(operation, feedback, generation, CAL_PHASE_WAIT_STILL,
+			CAL_REASON_TEMPERATURE, -1);
 	}
 
 	// Wait for device to be stationary
 	if (!wait_for_motion(false, 6)) {
 		LOG_WRN("Boot Cal: Device not stationary");
-		if (sensor_boot_cal_attempt_failed()) {
-			LOG_WRN("Boot Cal: Maximum attempts (%d) reached, giving up", BOOT_CAL_MAX_ATTEMPTS);
-		}
-		cal_event_end(operation, CAL_OUTCOME_FAILED, CAL_PHASE_WAIT_STILL, CAL_REASON_MOTION);
-		tcal_result(feedback, generation, LED_FAILED);
-		tracker_events_notify();
-		return -1;
+		return sensor_boot_cal_failed(operation, feedback, generation, CAL_PHASE_WAIT_STILL,
+			CAL_REASON_MOTION, -1);
 	}
 
 	k_msleep(500); // Delay before beginning acquisition
@@ -1515,22 +1541,10 @@ int sensor_perform_boot_calibration(void)
 	int err = sensor_boot_bias_collect(measured_bias, &avg_temp);
 
 	if (err) {
-		bool exhausted = sensor_boot_cal_attempt_failed();
 		uint8_t reason = err == -1 ? CAL_REASON_MOTION :
 			err == -3 ? CAL_REASON_TEMPERATURE :
 			err == BIAS_COLLECT_INSUFFICIENT_SAMPLES ? CAL_REASON_INSUFFICIENT_SAMPLES : CAL_REASON_SAMPLE_TIMEOUT;
-		cal_event_end(operation, CAL_OUTCOME_FAILED, CAL_PHASE_COLLECT, reason);
-		tcal_result(feedback, generation, LED_FAILED);
-		tracker_events_notify();
-		if (exhausted) {
-			LOG_WRN("Boot Cal: Maximum attempts (%d) reached", BOOT_CAL_MAX_ATTEMPTS);
-			tcal_quality_t quality;
-			if (!sensor_tcal_assess_quality(current_temp, &quality)) {
-				LOG_INF("Boot Cal: T-Cal quality insufficient, requesting single-side calibration");
-				return BOOT_CAL_FALLBACK_IMU;
-			}
-		}
-		return err;
+		return sensor_boot_cal_failed(operation, feedback, generation, CAL_PHASE_COLLECT, reason, err);
 	}
 
 	// Calculate D_offset

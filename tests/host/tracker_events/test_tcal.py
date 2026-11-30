@@ -230,9 +230,11 @@ int sensor_calibration_request(int id, enum cal_request_origin origin) {
 }
 static bool disable_during_collect;
 static bool invalidate_during_collect;
+static float temperature_after_collect = NAN;
 static int sensor_boot_bias_collect(float *bias, float *temp) {
     bias[0] = 0.2f; bias[1] = 0.1f; bias[2] = 0.5f;
     *temp = temperature;
+    if (isfinite(temperature_after_collect)) temperature = temperature_after_collect;
     if (disable_during_collect) sensor_tcal_set_enabled(false);
     /* Stale-epoch scenario: reset-all invalidation lands inside the collect leaf,
      * before the production guard reads the captured generation. */
@@ -615,6 +617,12 @@ int main(int argc, char **argv) {
         expect_warm_commit(0);
         assert(!retained->bootCalState.doffset_valid);
         expect_terminal(CAL_OUTCOME_SKIPPED, CAL_PHASE_WAIT_STILL, CAL_REASON_DISABLED);
+    } else if (!strcmp(scenario, "boot_invalid_temperature")) {
+        temperature = NAN;
+        assert(sensor_perform_boot_calibration() == -1);
+        assert(retained->bootCalState.attempt_count == 0 && !retained->bootCalState.completed);
+        expect_warm_commit(0);
+        expect_terminal(CAL_OUTCOME_FAILED, CAL_PHASE_WAIT_STILL, CAL_REASON_TEMPERATURE);
     } else if (!strcmp(scenario, "boot_disabled_during_collect")) {
         disable_during_collect = true;
         assert(sensor_perform_boot_calibration() == 0);
@@ -674,6 +682,17 @@ int main(int argc, char **argv) {
         assert(!memcmp(before, retained->bootCalState.doffset, sizeof(before)));
         expect_terminal(CAL_OUTCOME_CANCELLED, CAL_PHASE_APPLY_PENDING, CAL_REASON_RESET);
         assert(led_results[LED_SUCCESS] == 0 && led_requests[LED_SUCCESS] == 0);
+    } else if (!strcmp(scenario, "boot_failed_stale_generation")) {
+        sensor_tcal_boot_calibration_check();
+        assert(request_slot == CAL_REQUEST_TCAL_BOOT);
+        invalidate_during_collect = true;
+        collect_error = -3;
+        temperature_after_collect = 28.0f;
+        assert(sensor_perform_boot_calibration() == -ECANCELED);
+        assert(retained->bootCalState.attempt_count == 0 && !retained->bootCalState.completed);
+        expect_warm_commit(0);
+        expect_terminal(CAL_OUTCOME_CANCELLED, CAL_PHASE_COLLECT, CAL_REASON_RESET);
+        assert(led_results[LED_FAILED] == 0);
     } else if (!strcmp(scenario, "fit_error")) {
         lookup_error = -1;
         retained->bootCalState.doffset_valid = true;
@@ -707,20 +726,42 @@ int main(int argc, char **argv) {
             expect_terminal(CAL_OUTCOME_FAILED, CAL_PHASE_COLLECT, reasons[i]);
             if (user) assert(led_results[LED_FAILED] == failures + 2);
         }
-    } else if (!strcmp(scenario, "fallback_handoff")) {
-        retained->tempCalState.count = 0;
-        retained->bootCalState.attempt_count = BOOT_CAL_MAX_ATTEMPTS - 1;
-        request_slot = CAL_REQUEST_TCAL_BOOT;
-        collect_error = -1;
-        assert(sensor_perform_boot_calibration() == BOOT_CAL_FALLBACK_IMU);
-        assert(request_count == 0);
-        assert(request_slot == CAL_REQUEST_TCAL_BOOT && retained->bootCalState.completed);
-        expect_warm_commit(1);
-        expect_terminal(CAL_OUTCOME_FAILED, CAL_PHASE_COLLECT, CAL_REASON_MOTION);
+    } else if (!strcmp(scenario, "fallback_handoff") || !strcmp(scenario, "covered_motion")) {
+        bool loses_coverage = !strcmp(scenario, "fallback_handoff");
+        collect_error = loses_coverage ? -3 : -1;
+        temperature_after_collect = loses_coverage ? 28.0f : 26.0f;
+        for (unsigned attempt = 1; attempt <= BOOT_CAL_MAX_ATTEMPTS; ++attempt) {
+            request_slot = 0;
+            temperature = 25.0f;
+            terminal_count = 0;
+            sensor_tcal_boot_calibration_check();
+            assert(request_slot == CAL_REQUEST_TCAL_BOOT && last_origin == CAL_REQUEST_AUTO);
+            assert(request_count == attempt);
+            bool exhausted = attempt == BOOT_CAL_MAX_ATTEMPTS;
+            assert(sensor_perform_boot_calibration() ==
+                (exhausted && loses_coverage ? BOOT_CAL_FALLBACK_IMU : collect_error));
+            assert(request_count == attempt && request_slot == CAL_REQUEST_TCAL_BOOT);
+            assert(retained->bootCalState.attempt_count == attempt);
+            assert(retained->bootCalState.completed == exhausted);
+            expect_warm_commit(attempt);
+            expect_terminal(CAL_OUTCOME_FAILED, CAL_PHASE_COLLECT,
+                loses_coverage ? CAL_REASON_TEMPERATURE : CAL_REASON_MOTION);
+        }
+        tcal_quality_t quality;
+        assert(sensor_tcal_assess_quality(temperature, &quality));
+        assert(sensor_tcal_boot_quality(temperature, &quality) == !loses_coverage);
     } else if (!strcmp(scenario, "gate_coverage") || !strcmp(scenario, "gate_expired")) {
         bool expired = !strcmp(scenario, "gate_expired");
-        if (expired) clock_ms = BOOT_CAL_TIME_WINDOW_END_MS;
-        else { retained->tempCalState.count = 0; memset(retained->tempCalPoints, 0, sizeof(retained->tempCalPoints)); }
+        if (expired) {
+            clock_ms = BOOT_CAL_TIME_WINDOW_END_MS - 1;
+            temperature = 10.0f;
+            sensor_tcal_boot_calibration_check();
+            assert(!retained->bootCalState.completed && request_count == 0 && event_count == 0);
+            clock_ms++;
+        } else {
+            retained->tempCalState.count = 0;
+            memset(retained->tempCalPoints, 0, sizeof(retained->tempCalPoints));
+        }
         for (unsigned i = 0; i < 1000; ++i) sensor_tcal_boot_calibration_check();
         assert(retained->bootCalState.completed && begin_count == 1);
         expect_warm_commit(1);
@@ -747,7 +788,11 @@ int main(int argc, char **argv) {
         temperature = 10.0f;
         sensor_tcal_boot_calibration_check();
         assert(!retained->bootCalState.completed && request_count == 0 && event_count == 0);
-        clock_ms = 20000;
+        temperature = 25.0f;
+        clock_ms++;
+        sensor_tcal_boot_calibration_check();
+        assert(!retained->bootCalState.completed && request_count == 0 && event_count == 0);
+        clock_ms = BOOT_CAL_TIME_WINDOW_START_MS + BOOT_CAL_QUALITY_CHECK_INTERVAL_MS;
         temperature = 22.5f;
         sensor_tcal_boot_calibration_check();
         assert(!retained->bootCalState.completed && request_count == 0 && event_count == 0);
@@ -757,6 +802,14 @@ int main(int argc, char **argv) {
         assert(last_request == CAL_REQUEST_TCAL_BOOT && last_origin == CAL_REQUEST_AUTO);
         assert(request_count == 1 && !retained->bootCalState.completed);
         expect_warm_commit(0);
+    } else if (!strcmp(scenario, "gate_final_coverage")) {
+        sensor_tcal_boot_calibration_check();
+        assert(request_slot == CAL_REQUEST_TCAL_BOOT);
+        temperature = 28.0f;
+        assert(sensor_perform_boot_calibration() == 0);
+        assert(retained->bootCalState.completed && !retained->bootCalState.doffset_valid);
+        expect_warm_commit(1);
+        expect_terminal(CAL_OUTCOME_SKIPPED, CAL_PHASE_VALIDATE, CAL_REASON_NO_TCAL_COVERAGE);
     } else if (!strcmp(scenario, "gate_active")) {
         request_slot = CAL_REQUEST_TCAL_BOOT;
         clock_ms = BOOT_CAL_TIME_WINDOW_END_MS;
@@ -883,19 +936,19 @@ parts.extend(function(name, calibration_functions) for name in (
 parts.extend(function(name) for name in (
     "sensor_tcal_assess_quality", "sensor_tcal_boot_quality", "sensor_tcal_calculate_doffset_locked",
     "sensor_tcal_calculate_doffset", "sensor_boot_cal_abandon",
-    "sensor_boot_cal_attempt_failed", "sensor_boot_cal_set_enabled",
+    "sensor_boot_cal_failed", "sensor_boot_cal_set_enabled",
     "sensor_tcal_boot_calibration_check", "sensor_perform_boot_calibration",
     "sensor_perform_runtime_calibration",
     "sensor_tcal_check_auto_calibration",
 ))
 scenarios = (
     "boot_skip", "runtime_skip", "boot_applied", "runtime_applied", "fit_error", "motion",
-    "temperature", "fallback_handoff", "user_fallback_handoff", "gate_coverage", "gate_expired", "gate_active",
-    "gate_four_points", "gate_warmup",
+    "temperature", "boot_invalid_temperature", "fallback_handoff", "covered_motion",
+    "gate_coverage", "gate_expired", "gate_active", "gate_four_points", "gate_warmup", "gate_final_coverage",
     "auto_busy", "supplement_busy", "collection_reasons",
     "boot_disabled", "boot_disabled_during_collect",
     "boot_enabled_commit",
-    "boot_stale_generation", "runtime_stale_generation",
+    "boot_stale_generation", "boot_failed_stale_generation", "runtime_stale_generation",
     "comp_toggle_continuity", "comp_natural_temperature", "comp_disabled_model",
     "comp_initial_reset", "comp_physical_once", "comp_fallback_no_d",
     "comp_model_invalidates_d", "comp_toggle_cancels_physical",
@@ -904,7 +957,7 @@ scenarios = (
     "user_boot_applied", "user_runtime_applied", "user_boot_skip", "user_runtime_skip",
     "user_boot_disabled", "user_boot_disabled_during_collect", "user_fit_error",
     "user_motion", "user_temperature", "user_collection_reasons",
-    "user_boot_stale_generation", "user_runtime_stale_generation",
+    "user_boot_stale_generation", "user_boot_failed_stale_generation", "user_runtime_stale_generation",
     "user_apply_fallback", "user_pending_reset", "user_pending_model",
     "user_pending_replaced", "user_pending_auto", "silent_applied",
     "curve_closure_none", "curve_closure_partial", "curve_closure_complete", "curve_threshold",
