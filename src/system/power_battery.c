@@ -25,7 +25,6 @@ static int32_t average_pptt = -1;
 static int16_t last_pptt[BATTERY_SAMPLES - 1] = {[0 ... BATTERY_SAMPLES - 2] = -1};
 static int last_pptt_index = 0;
 static uint8_t samples = 0;
-static uint8_t startup_samples;
 static bool battery_low = false;
 
 static bool device_plugged = false;
@@ -92,6 +91,12 @@ bool power_battery_plug_signal_settling(bool plug_state_debouncing, int64_t now_
 		|| now_ms - last_plug_signal_change_ms < BATTERY_PLUG_SETTLE_MS;
 }
 
+static int16_t remap_pptt(int32_t pptt)
+{
+	// Remap 1–100% to 0–100%; a valid sample below 1% still reports empty.
+	return MAX(pptt - 100, 0) * 100 / 99;
+}
+
 static bool update_battery(int16_t battery_pptt)
 {
 	if (!power_battery_pptt_is_valid(battery_pptt))
@@ -152,17 +157,12 @@ static bool update_battery(int16_t battery_pptt)
 	else
 		average_pptt = battery_pptt;
 
-	// Store the average battery level with hysteresis (Effectively 100-10000 -> 1-100%)
-	// During startup, do not let hysteresis hold a rebound after the voltage settles.
-	if (startup_samples <= 2 * BATTERY_SAMPLES && !device_plugged)
-		hysteresis_pptt = average_pptt;
-	else if (average_pptt + 100 < hysteresis_pptt) // Lower bound -100pptt
+	if (average_pptt + 100 < hysteresis_pptt) // Lower bound -100pptt
 		hysteresis_pptt = average_pptt + 100;
 	else if (average_pptt > hysteresis_pptt) // Upper bound +0pptt
 		hysteresis_pptt = average_pptt;
 
-	// Remap 1–100% to 0–100%; a valid sample below 1% still reports empty.
-	current_battery_pptt = MAX(hysteresis_pptt - 100, 0) * 100 / 99;
+	current_battery_pptt = remap_pptt(hysteresis_pptt);
 	return true;
 }
 
@@ -221,18 +221,26 @@ void power_battery_feed_and_track(bool battery_pptt_valid, bool plug_signal_sett
 	{
 		if (samples < BATTERY_SAMPLES)
 			samples++;
-		if (startup_samples <= 2 * BATTERY_SAMPLES)
-			startup_samples++;
 		update_battery(battery_pptt);
 	}
 
-	refresh_battery_low(battery_available);
 	bool current_battery_pptt_valid = power_battery_pptt_is_valid(current_battery_pptt);
 
 	sys_update_battery_tracker_voltage(battery_mV, device_plugged || plug_signal_settling);
 	if ((battery_pptt_valid || device_plugged) && current_battery_pptt_valid && !plug_signal_settling
 		&& (samples == BATTERY_SAMPLES || device_plugged))
-		sys_update_battery_tracker(current_battery_pptt, device_plugged);
+	{
+		int16_t unhysteretic_pptt = average_pptt == hysteresis_pptt
+			? current_battery_pptt : remap_pptt(average_pptt);
+		int16_t tracked_pptt = sys_update_filtered_battery_tracker(
+			current_battery_pptt, unhysteretic_pptt, device_plugged);
+		if (tracked_pptt != current_battery_pptt)
+		{
+			hysteresis_pptt = (tracked_pptt * 99 + 99) / 100 + 100;
+			current_battery_pptt = tracked_pptt;
+		}
+	}
+	refresh_battery_low(battery_available);
 	if (current_battery_pptt_valid)
 		calibrated_battery_pptt = sys_get_calibrated_battery_pptt(current_battery_pptt);
 }

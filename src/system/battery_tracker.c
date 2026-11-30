@@ -228,34 +228,44 @@ static bool write_interval(uint8_t interval_id, uint64_t runtime)
 	return true;
 }
 
+static bool retry_interval(void)
+{
+	uint64_t runtime = retained->battery_interval_pending_runtime;
+	if (!runtime)
+		return true;
+
+	int16_t boundary = retained->battery_pptt_saved - 500;
+	if (!write_interval(boundary / 500, runtime))
+		return false;
+	retained->battery_pptt_saved = boundary;
+	retained->battery_runtime_saved += runtime;
+	retained->battery_interval_pending_runtime = 0;
+	return true;
+}
+
 static void update_tracker(int16_t pptt)
 {
-	bool passed_boundary = retained->min_battery_pptt <= retained->battery_pptt_saved - 1000;
-	if (pptt < retained->min_battery_pptt)
+	int16_t previous_min = retained->min_battery_pptt;
+	bool passed_boundary = previous_min <= retained->battery_pptt_saved - 1000;
+	if (pptt < previous_min)
 		retained->min_battery_pptt = pptt;
 
 	update_runtime();
+	if (!retry_interval())
+		return;
 	int16_t boundary = retained->battery_pptt_saved - 500;
-	if (retained->battery_interval_pending_runtime)
-	{
-		uint64_t pending_runtime = retained->battery_interval_pending_runtime;
-		if (!write_interval(boundary / 500, pending_runtime))
-			return;
-		retained->battery_pptt_saved = boundary;
-		retained->battery_runtime_saved += pending_runtime;
-		retained->battery_interval_pending_runtime = 0;
-		boundary -= 500;
-	}
 
 	if (pptt > boundary || pptt > retained->max_battery_pptt - 300)
 		return;
 
 	int16_t reached = (pptt + 499) / 500 * 500;
-	if (passed_boundary || reached != boundary || boundary > retained->max_battery_pptt - 800)
+	if (passed_boundary || reached != boundary || retained->battery_runtime_saved == UINT64_MAX
+		|| boundary > retained->max_battery_pptt - 800)
 	{
-		// A partial or missed interval has no complete 5% timing sample.
+		// A missed crossing cannot anchor a complete interval.
 		retained->battery_pptt_saved = reached;
-		retained->battery_runtime_saved = retained->battery_runtime_sum;
+		retained->battery_runtime_saved = pptt == reached || previous_min > reached
+			? retained->battery_runtime_sum : UINT64_MAX;
 		return;
 	}
 
@@ -443,7 +453,7 @@ static bool is_tracker_valid(void)
 	return retained->max_battery_pptt >= 0 && retained->max_battery_pptt <= 10000;
 }
 
-static bool startup_soc_rebound(int16_t pptt, bool plugged)
+static bool startup_soc_rebound(int16_t pptt, bool plugged, int16_t *filtered_pptt)
 {
 	static bool seen;
 	static uint64_t deadline;
@@ -455,12 +465,17 @@ static bool startup_soc_rebound(int16_t pptt, bool plugged)
 		deadline = now + (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * 3;
 	}
 	seen = true;
+	if (!plugged && deadline)
+	{
+		// On settling, keep normal hysteresis but forget the elevated wake reading.
+		*filtered_pptt = elevated ? pptt : MAX(pptt, MIN(*filtered_pptt, retained->min_battery_pptt));
+	}
 	if (!elevated || now >= deadline)
 		deadline = 0;
 	return deadline != 0;
 }
 
-void sys_update_battery_tracker(int16_t pptt, bool plugged)
+int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_pptt, bool plugged)
 {
 	k_mutex_lock(&battery_tracker_lock, K_FOREVER);
 	LOG_DBG("sys_update_battery_tracker: pptt=%.2f%%, plugged=%d, tracker_valid=%d",
@@ -476,10 +491,10 @@ void sys_update_battery_tracker(int16_t pptt, bool plugged)
 	{
 		LOG_DBG("Skipping battery tracker update: pptt=%d (invalid)", pptt);
 		k_mutex_unlock(&battery_tracker_lock);
-		return;
+		return pptt;
 	}
 
-	bool rebound = startup_soc_rebound(pptt, plugged);
+	bool rebound = startup_soc_rebound(unhysteretic_pptt, plugged, &pptt);
 
 	if (!plugged)
 	{
@@ -501,6 +516,7 @@ void sys_update_battery_tracker(int16_t pptt, bool plugged)
 		if (is_tracker_valid())
 		{
 			LOG_INF("Tracker reset (charging)");
+			retry_interval();
 			update_statistics();
 			reset_tracker(-1);
 			update_curve(); // recalculate curve for next discharge
@@ -559,6 +575,12 @@ void sys_update_battery_tracker(int16_t pptt, bool plugged)
 		last_unplugged_runtime = retained->battery_runtime_sum;
 	retained_update();
 	k_mutex_unlock(&battery_tracker_lock);
+	return pptt;
+}
+
+void sys_update_battery_tracker(int16_t pptt, bool plugged)
+{
+	sys_update_filtered_battery_tracker(pptt, pptt, plugged);
 }
 
 static int16_t last_pptt = -1;

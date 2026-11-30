@@ -135,7 +135,7 @@ with tempfile.TemporaryDirectory(prefix='tracker-battery-sampling-') as director
             f'-DTEST_NO_GPIO={no_gpio}', f'-I{temporary}',
             str(HERE / 'test.c'), '-o', str(binary)]
         subprocess.run(compile_command, check=True)
-        scenarios = ['cadence', 'filter', 'warmup', 'startup_rebound', 'runtime',
+        scenarios = ['cadence', 'filter', 'warmup', 'runtime',
                      'outlier', 'failure', 'dock', 'low', 'sub_percent', 'debounce',
                      'feedback_unknown', 'feedback_charge', 'feedback_low']
         scenarios += ['feedback_pulses', 'feedback_presence', 'poweroff']

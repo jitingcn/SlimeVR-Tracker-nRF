@@ -319,6 +319,11 @@ static void sys_update_battery_tracker_voltage(int mv, bool charging)
     last_voltage = mv;
 }
 static void sys_update_battery_tracker(int16_t soc, bool charging) { ++soc_updates; }
+static int16_t sys_update_filtered_battery_tracker(int16_t soc, int16_t raw_soc, bool charging)
+{
+    sys_update_battery_tracker(soc, charging);
+    return soc;
+}
 static int16_t sys_get_calibrated_battery_pptt(int16_t soc) { return soc; }
 static uint64_t mock_runtime_ticks;
 static uint64_t sys_get_battery_remaining_time_estimate(void)
@@ -1028,11 +1033,6 @@ int main(int argc, char **argv)
         for (int i = 0; i < (TEST_PMIC ? 24 : 5); ++i) feed(5000);
         feed(4100);
         assert(power_battery_average_pptt() == 5000);
-    } else if (!strcmp(scenario, "startup_rebound")) {
-        for (unsigned i = 0; i < BATTERY_SAMPLES; ++i) feed(5721);
-        assert(power_battery_current_pptt() == 5677);
-        for (unsigned i = 0; i < BATTERY_SAMPLES; ++i) feed(5600);
-        assert(power_battery_current_pptt() == 5555);
     } else if (!strcmp(scenario, "dock")) {
         tick(0);
         input_dock = true; tick(100);

@@ -54,7 +54,7 @@ struct retained_data {
 	/* Cumulative runtime */
 	uint64_t battery_runtime_sum;
 
-	/* Last interval stored in NVS */
+	/* Interval start; UINT64_MAX runtime means the crossing was missed. */
 	int16_t battery_pptt_saved;
 	uint64_t battery_runtime_saved;
 	/* Completed 5% runtime awaiting an NVS retry. */
