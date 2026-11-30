@@ -29,6 +29,7 @@ def function(source, name):
 power = (SRC / "system/power.c").read_text()
 system = (SRC / "system/system.c").read_text()
 ota = (SRC / "system/esb_ota.c").read_text()
+ota_internal = (SRC / "system/esb_ota_internal.h").read_text()
 sensor = (SRC / "sensor/sensor.c").read_text()
 ota_header = (SRC / "system/esb_ota.h").read_text()
 tcal = (SRC / "sensor/calibration/tcal_runtime.c").read_text()
@@ -93,11 +94,7 @@ for name in ("esb_ota_is_active", "esb_ota_get_status", "ota_update_led", "esb_o
              "esb_ota_request_abort", "ota_abort", "esb_ota_service",
              "ota_begin_impl", "esb_ota_handle_begin", "esb_ota_process_rx_packet"):
     parts.append(function(ota, name))
-ram_engine = (SRC / "system/ota_ram_engine.inc").read_text()
-parts.append("#if OTA_USE_RAM_ENGINE\n" +
-             block(ram_engine, r"^struct ota_ram_engine_params \{", True) +
-             "\nstatic void ota_ram_engine(const struct ota_ram_engine_params *params);\n" +
-             function(ota, "ota_launch_ram_engine") + "\n#endif")
+parts.append("#if OTA_USE_RAM_ENGINE\n" + function(ota, "ota_launch_ram_engine") + "\n#endif")
 # One bounded iteration through the actual no-transport early-continue path.
 # Transport-ready paths are exercised by radio_sessions' full connection loop.
 connection = (SRC / "connection/connection.c").read_text()
@@ -151,9 +148,8 @@ static inline bool atomic_cas(atomic_t *value, int expected, int desired) {
 }
 """)
     (temporary / "production.inc").write_text("\n\n".join(parts))
-    config_start = ota.index("/* ── Flash configuration")
-    config_end = ota.index("/* ── Board target string", config_start)
-    (temporary / "flash_config.inc").write_text(ota[config_start:config_end])
+    config_start = ota_internal.index("/* ── Flash configuration")
+    (temporary / "flash_config.inc").write_text(ota_internal[config_start:ota_internal.rindex("#endif")])
     (temporary / "zephyr/kernel.h").write_text("""
 #pragma once
 #include <stdint.h>

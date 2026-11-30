@@ -69,7 +69,9 @@ static uint16_t sys_get_be16(const uint8_t *p)
 #define IS_ENABLED(option) HOST_ENABLED_##option
 #define HOST_ENABLED_CONFIG_ESB_OTA_FORCE_RAM_ENGINE CONFIG_ESB_OTA_FORCE_RAM_ENGINE
 #define HOST_ENABLED_CONFIG_BOOTLOADER_MCUBOOT HOST_HAS_slot1_partition
+#define __ramfunc
 #include "flash_config.inc"
+#undef __ramfunc
 #define CLAMP(x, low, high) ((x) < (low) ? (low) : ((x) > (high) ? (high) : (x)))
 #define CONFIG_DYNAMIC_ACTIVE_TIMEOUT 0
 #define CONFIG_SENSOR_LP_TIMEOUT 500
@@ -377,7 +379,7 @@ static void test_mode_set(bool enabled) { test_active = enabled; }
 #include "production.inc"
 #undef memset
 #if OTA_USE_RAM_ENGINE
-static void ota_ram_engine(const struct ota_ram_engine_params *params)
+void ota_ram_engine(const struct ota_ram_engine_params *params)
 {
 	assert(flash_mutations == 0);
 	assert(irq_locked && irq_depth && MPU->CTRL == 0);

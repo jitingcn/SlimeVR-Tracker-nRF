@@ -15,46 +15,10 @@
  *
  */
 
-#include <stdint.h>
-#include <stddef.h>
-#include <stdbool.h>
+#include "esb_ota_internal.h"
 
-/* ── Parameters passed to the RAM engine ─────────────────────────── */
-
-struct ota_ram_engine_params {
-	/* ESB radio configuration (captured from RADIO registers before entry) */
-	uint32_t radio_frequency;    /* RADIO->FREQUENCY value */
-	uint32_t radio_mode;         /* RADIO->MODE value */
-	uint32_t radio_pcnf0;       /* RADIO->PCNF0 value */
-	uint32_t radio_pcnf1;       /* RADIO->PCNF1 value */
-	uint32_t radio_crccnf;      /* RADIO->CRCCNF value */
-	uint32_t radio_crcpoly;     /* RADIO->CRCPOLY value */
-	uint32_t radio_crcinit;     /* RADIO->CRCINIT value */
-	uint32_t radio_base0;       /* RADIO->BASE0 value */
-	uint32_t radio_base1;       /* RADIO->BASE1 value */
-	uint32_t radio_prefix0;     /* RADIO->PREFIX0 value */
-	uint32_t radio_prefix1;     /* RADIO->PREFIX1 value */
-	uint32_t radio_txaddress;   /* RADIO->TXADDRESS value */
-	uint32_t radio_rxaddresses; /* RADIO->RXADDRESSES value */
-	uint32_t radio_txpower;     /* RADIO->TXPOWER value */
-
-	/* OTA transfer state */
-	uint32_t image_size;         /* Total firmware size in bytes */
-	uint32_t image_crc32;        /* Expected CRC32 of firmware */
-	uint32_t required_image_magic;
-	uint32_t flash_target;       /* Target flash address (e.g. 0x27000 or 0x1000) */
-	uint32_t flash_limit;        /* Exclusive app/NVS boundary; 0 disables check */
-	uint32_t page_size;          /* Flash page size (4096) */
-	uint16_t next_expected_seq;  /* Next sequence number to expect */
-	uint32_t bytes_received;     /* Bytes received so far */
-	uint8_t  tracker_id;         /* Tracker ID for status packets */
-
-	/* Bootloader settings */
-	uint32_t settings_addr;      /* Bootloader settings page address (0 = skip) */
-
-	/* External page buffer (must be 4KB, 4-byte aligned, in RAM) */
-	uint8_t *page_buf;
-};
+#if OTA_USE_RAM_ENGINE
+#include "globals.h"
 
 static __ramfunc __attribute__((noinline))
 bool ota_ram_wait(volatile uint32_t *event, uint32_t timeout_ms)
@@ -116,7 +80,7 @@ bool ota_ram_radio_disable(volatile uint32_t *radio)
 /* Keep reachable instructions and literal pools in RAM. Interrupts
  * are disabled on entry; nRF52833/840 run this Cortex-M4 at a fixed 64 MHz.
  * The wire format remains protocol v1, including legacy 44-byte DATA payloads. */
-__ramfunc __attribute__((used))
+__ramfunc
 void ota_ram_engine(const struct ota_ram_engine_params *p)
 {
 	volatile uint32_t *radio = (volatile uint32_t *)0x40001000;
@@ -452,3 +416,4 @@ reset:
 #undef RAM_FEED
 #undef RAM_REG
 }
+#endif /* OTA_USE_RAM_ENGINE */

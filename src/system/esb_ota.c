@@ -46,7 +46,7 @@
  *   This is the same mechanism used for PING/PONG, just at higher frequency.
  */
 
-#include "esb_ota.h"
+#include "esb_ota_internal.h"
 #include "esb_ota_flash.h"
 #include "globals.h"
 #include "build_defines.h"
@@ -63,76 +63,13 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
 #include <zephyr/logging/log.h>
-#include <zephyr/storage/flash_map.h>
 #include <hal/nrf_radio.h>
-#include <zephyr/toolchain.h>
 #include <stddef.h>
 #include <string.h>
 
 
 
 LOG_MODULE_REGISTER(esb_ota, LOG_LEVEL_INF);
-
-/* ── Flash configuration ─────────────────────────────────────────── */
-
-/* MCUboot update BINs include the image header and therefore start at slot0.
- * Legacy raw images start after the MBR. */
-#if defined(CONFIG_BOOTLOADER_MCUBOOT)
-#define OTA_FLASH_BASE      PARTITION_OFFSET(slot0_partition)
-#else
-#define OTA_APP_PARTITION   DT_CHOSEN(zephyr_code_partition)
-#define OTA_FLASH_BASE      MAX(PARTITION_NODE_OFFSET(OTA_APP_PARTITION), 0x1000)
-#define OTA_APP_END         (PARTITION_NODE_OFFSET(OTA_APP_PARTITION) + \
-			     PARTITION_NODE_SIZE(OTA_APP_PARTITION))
-#endif
-
-/*
- * Flash partition layout and OTA engine selection.
- * nRF52840: uses staging area (upper flash), needs half of app region free
- * nRF52833: uses RAM engine for in-place writes (no staging needed)
- * Other SoCs: OTA disabled at runtime
- */
-#if defined(CONFIG_BOOTLOADER_MCUBOOT) && DT_NODE_EXISTS(DT_NODELABEL(slot1_partition))
-#define OTA_FLASH_END        0
-#define OTA_USE_RAM_ENGINE   0
-#define OTA_USE_MCUBOOT      1
-#define BOOTLOADER_SETTINGS_ADDR 0
-#define OTA_SUPPORTED        1
-#elif defined(CONFIG_BOOTLOADER_MCUBOOT)
-#if CONFIG_SOC_NRF52833
-#define OTA_FLASH_END        PARTITION_OFFSET(storage_partition)
-#define OTA_USE_RAM_ENGINE   1
-#define OTA_SUPPORTED        1
-#else
-#define OTA_FLASH_END        0
-#define OTA_USE_RAM_ENGINE   0
-#define OTA_SUPPORTED        0
-#endif
-#define OTA_USE_MCUBOOT      0
-#define BOOTLOADER_SETTINGS_ADDR 0
-#elif CONFIG_SOC_NRF52840
-#define OTA_FLASH_END        MIN(OTA_APP_END, 0xEE000)
-#define OTA_USE_RAM_ENGINE   IS_ENABLED(CONFIG_ESB_OTA_FORCE_RAM_ENGINE)
-#define OTA_USE_MCUBOOT      0
-#define BOOTLOADER_SETTINGS_ADDR BOOTLOADER_SETTINGS_ADDR_52840
-#define OTA_SUPPORTED        1
-#elif CONFIG_SOC_NRF52833
-#if DT_NODE_EXISTS(DT_NODELABEL(storage_partition))
-#define OTA_FLASH_END MIN(OTA_APP_END, PARTITION_OFFSET(storage_partition))
-#else
-#error "nRF52833 OTA requires a storage_partition DT app boundary"
-#endif
-#define OTA_USE_RAM_ENGINE   1  /* Use RAM engine for in-place writes */
-#define OTA_USE_MCUBOOT      0
-#define BOOTLOADER_SETTINGS_ADDR BOOTLOADER_SETTINGS_ADDR_52833
-#define OTA_SUPPORTED        1
-#else
-#define OTA_FLASH_END        MIN(OTA_APP_END, OTA_FLASH_BASE + 256 * 1024)
-#define OTA_USE_RAM_ENGINE   0
-#define OTA_USE_MCUBOOT      0
-#define BOOTLOADER_SETTINGS_ADDR 0
-#define OTA_SUPPORTED        0
-#endif
 
 /* ── Board target string (set at compile time) ───────────────────── */
 
@@ -1038,8 +975,6 @@ static struct esb_ota_page_buf ota_page_buf_view(void)
 	};
 }
 #if OTA_USE_RAM_ENGINE
-#include "ota_ram_engine.inc"  /* Struct definition + native RAM function */
-
 static void ota_launch_ram_engine(void)
 {
 #if CONFIG_ESB_OTA_FORCE_RAM_ENGINE
@@ -1120,6 +1055,5 @@ static void ota_launch_ram_engine(void)
 	__ISB();
 
 	ota_ram_engine(&params);
-	/* Never reached. */
 }
 #endif /* OTA_USE_RAM_ENGINE */
