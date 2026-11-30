@@ -731,7 +731,7 @@ static void test_ota_control_bypasses_data_cap(void) {
         unsigned before_sleeps=sleeps;
         iteration();
         assert(ota_polls==i+1 && sends==1 && qa_pending());
-        assert(sleeps==before_sleeps+1 && last_sleep_us==1500);
+        assert(sleeps==before_sleeps+1 && last_sleep_us>=1250 && last_sleep_us<=1761);
         set_clock(clock_us+last_sleep_us);
     }
 }

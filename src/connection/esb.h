@@ -246,6 +246,7 @@ bool esb_get_status_clock(uint32_t *local_ticks, uint32_t *network_ticks);
 #define ESB_OTA_BEGIN_TYPE      0x23  // Begin OTA session (receiver → tracker)
 #define ESB_OTA_VERIFY_TYPE     0x24  // Request CRC verification (receiver → tracker)
 #define ESB_OTA_ACTIVATE_TYPE   0x25  // Activate new firmware (receiver → tracker)
+#define ESB_OTA_DATA_CRC32_TYPE 0x26  // OTA firmware data + LE32 CRC32 (receiver → tracker)
 
 bool esb_ready(void);
 struct led_connection_facts;

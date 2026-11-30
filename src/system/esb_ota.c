@@ -98,6 +98,8 @@ struct ota_context {
 	enum ota_state state;
 	/* Hardware ownership is independent of the last wire status. */
 	bool session_started;
+	bool data_crc32_active;         /* Receiver confirmed CRC32 DATA; reject legacy 0x20 */
+	uint8_t chunk_size;             /* Fixed non-final DATA chunk size once observed */
 	uint32_t image_size;
 	uint32_t image_crc32;
 	uint16_t next_expected_seq;
@@ -468,9 +470,79 @@ int esb_ota_handle_data(const uint8_t *data, size_t len)
 		return -EINVAL;
 	}
 
+	bool has_crc32 = data[0] == ESB_OTA_DATA_CRC32_TYPE;
+	if (!has_crc32 && data[0] != ESB_OTA_DATA_TYPE) {
+		LOG_WRN("OTA DATA: unexpected packet type 0x%02X", data[0]);
+		return -EINVAL;
+	}
+	if (!has_crc32 && ota.data_crc32_active) {
+		LOG_WRN("OTA DATA: rejecting unverified legacy packet during CRC32 session");
+		return -EBADMSG;
+	}
+	if (data[1] != connection_get_id()) {
+		LOG_WRN("OTA DATA: tracker ID mismatch (got %u, expected %u)",
+			data[1], connection_get_id());
+		return -EINVAL;
+	}
+
+	size_t payload_len;
+	if (has_crc32) {
+		if (len < OTA_DATA_HEADER_SIZE + 1 + OTA_DATA_CRC32_SIZE) {
+			LOG_ERR("OTA DATA: CRC32 packet too short (%zu)", len);
+			return -EINVAL;
+		}
+		size_t data_end = len - OTA_DATA_CRC32_SIZE;
+		uint32_t expected_crc = sys_get_le32(&data[data_end]);
+		uint32_t calc_crc = crc32_ieee(&data[2], data_end - 2);
+		if (calc_crc != expected_crc) {
+			LOG_WRN("OTA DATA: CRC32 mismatch (seq=%u, got 0x%08X, calc 0x%08X)",
+				sys_get_be16(&data[2]), expected_crc, calc_crc);
+			return -EBADMSG;
+		}
+		payload_len = data_end - OTA_DATA_HEADER_SIZE;
+	} else {
+		payload_len = len - OTA_DATA_HEADER_SIZE;
+	}
+	if (payload_len > OTA_DATA_MAX_PAYLOAD) {
+		LOG_WRN("OTA DATA: payload too large (%zu)", payload_len);
+		return -EINVAL;
+	}
+
 	uint16_t seq = sys_get_be16(&data[2]);
-	size_t payload_len = len - OTA_DATA_HEADER_SIZE;
 	const uint8_t *payload = &data[OTA_DATA_HEADER_SIZE];
+
+	/* Check sequence number (wraparound-safe using signed diff) */
+	if (seq != ota.next_expected_seq) {
+		int16_t diff = (int16_t)(seq - ota.next_expected_seq);
+		if (diff < 0) {
+			/* Duplicate packet, ignore */
+			LOG_DBG("OTA DATA: duplicate seq %u (expected %u)", seq, ota.next_expected_seq);
+			return 0;
+		}
+		/* Gap detected */
+		LOG_DBG("OTA DATA: seq gap (got %u, expected %u)", seq, ota.next_expected_seq);
+		ota_send_status(); /* Tell receiver what we need */
+		return -EAGAIN;
+	}
+
+	/* Ensure non-final chunks stay consistent and never write past image size. */
+	uint32_t remaining = ota.image_size - ota.bytes_written;
+	if (remaining > payload_len) {
+		if (ota.bytes_written == 0) {
+			if (payload_len < 44) {
+				LOG_WRN("OTA DATA: short initial chunk (%zu)", payload_len);
+				return -EINVAL;
+			}
+			ota.chunk_size = (uint8_t)payload_len;
+		} else if (payload_len != ota.chunk_size) {
+			LOG_WRN("OTA DATA: unexpected chunk len %zu (expected %u, seq=%u)",
+				payload_len, ota.chunk_size, seq);
+			return -EINVAL;
+		}
+	} else {
+		payload_len = remaining;
+	}
+
 	if (ota.bytes_written == 0 && payload_len >= sizeof(uint32_t)) {
 		bool mcuboot_image = sys_get_le32(payload) == OTA_MCUBOOT_IMAGE_MAGIC;
 	#if defined(CONFIG_BOOTLOADER_MCUBOOT)
@@ -492,26 +564,9 @@ int esb_ota_handle_data(const uint8_t *data, size_t len)
 #endif
 	}
 
-	/* Check sequence number (wraparound-safe using signed diff) */
-	if (seq != ota.next_expected_seq) {
-		int16_t diff = (int16_t)(seq - ota.next_expected_seq);
-		if (diff < 0) {
-			/* Duplicate packet, ignore */
-			LOG_DBG("OTA DATA: duplicate seq %u (expected %u)", seq, ota.next_expected_seq);
-			return 0;
-		}
-		/* Gap detected */
-		LOG_DBG("OTA DATA: seq gap (got %u, expected %u)", seq, ota.next_expected_seq);
-		ota_send_status(); /* Tell receiver what we need */
-		return -EAGAIN;
+	if (has_crc32) {
+		ota.data_crc32_active = true;
 	}
-
-	/* Ensure we don't write beyond image size */
-	uint32_t remaining = ota.image_size - ota.bytes_written;
-	if (payload_len > remaining) {
-		payload_len = remaining;
-	}
-
 	ota.state = OTA_STATE_RECEIVING;
 	ota.last_data_time = k_uptime_get();
 
@@ -733,9 +788,6 @@ static void ota_abort_reserved(void)
 		ota.state, ota.bytes_written, ota.image_size);
 
 	atomic_set(&ota_reboot_pending, 1);
-#if CONFIG_BUILD_OUTPUT_UF2 && !CONFIG_BOOTLOADER_MCUBOOT
-	bool recover = ota.bytes_written != 0 || ota.state == OTA_STATE_ERROR;
-#endif
 	memset(&ota, 0, sizeof(ota));
 	if (!ota_feedback_terminal && ota_feedback.session) {
 		led_result(ota_feedback, led_event_id(), LED_CANCELLED);
@@ -748,11 +800,7 @@ static void ota_abort_reserved(void)
 	LOG_WRN("OTA: Rebooting after cancellation");
 	k_msleep(200);
 
-#if CONFIG_BUILD_OUTPUT_UF2 && !CONFIG_BOOTLOADER_MCUBOOT
-	if (recover) {
-		NRF_POWER->GPREGRET = ADAFRUIT_DFU_MAGIC_UF2_RESET;
-	}
-#endif
+	/* Staging and pre-RAM-engine aborts never modify the running application. */
 	sys_ota_reboot_resolve(true);
 }
 
@@ -811,11 +859,7 @@ void esb_ota_service(void)
 	ota_send_status();
 
 	k_msleep(200);
-#if CONFIG_BUILD_OUTPUT_UF2 && !CONFIG_BOOTLOADER_MCUBOOT
-	if (failed || ota.bytes_written) {
-		NRF_POWER->GPREGRET = ADAFRUIT_DFU_MAGIC_UF2_RESET;
-	}
-#endif
+	/* Staging and pre-RAM-engine errors never modify the running application. */
 	sys_ota_reboot_resolve(true);
 }
 
@@ -859,6 +903,7 @@ void esb_ota_process_rx_packet(const uint8_t *data, size_t len)
 		esb_ota_handle_begin(data, len);
 		break;
 	case ESB_OTA_DATA_TYPE:
+	case ESB_OTA_DATA_CRC32_TYPE:
 		esb_ota_handle_data(data, len);
 		break;
 	case ESB_OTA_VERIFY_TYPE:
@@ -902,7 +947,7 @@ static void ota_send_status(void)
 	pkt[2] = esb_ota_get_status();
 	sys_put_be16(ota.next_expected_seq, &pkt[3]);
 	sys_put_le32(ota.bytes_written, &pkt[5]);
-	pkt[9] = 0;
+	pkt[9] = OTA_STATUS_CAP_DATA_CRC32;
 	pkt[10] = 0;
 	pkt[11] = 0;
 	pkt[12] = crc8_ccitt(0, pkt, 12);

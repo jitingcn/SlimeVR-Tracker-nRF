@@ -61,10 +61,43 @@ int esb_ota_flash_erase_page(uint32_t addr)
 	return err;
 }
 
+static int esb_ota_flash_verify_page(uint32_t addr, const uint8_t *data, size_t len)
+{
+	uint8_t verify_buf[64];
+	size_t offset = 0;
+
+	while (offset < len) {
+		size_t chunk = MIN(len - offset, sizeof(verify_buf));
+		int err = flash_read(flash_dev, addr + offset, verify_buf, chunk);
+		if (err) {
+			return err;
+		}
+		if (memcmp(verify_buf, data + offset, chunk) != 0) {
+			return -EIO;
+		}
+		offset += chunk;
+	}
+
+	return 0;
+}
+
 int esb_ota_flash_write_page(uint32_t addr, const uint8_t *data, size_t len)
 {
 	LOG_DBG("OTA: Writing %zu bytes to flash at 0x%05X", len, addr);
 	int err = flash_write(flash_dev, addr, data, len);
+	if (!err) {
+		err = esb_ota_flash_verify_page(addr, data, len);
+	}
+	if (err && (addr & (OTA_FLASH_PAGE_SIZE - 1)) == 0 && len <= OTA_FLASH_PAGE_SIZE) {
+		LOG_WRN("OTA: Flash write/verify failed at 0x%05X (err %d), retrying page", addr, err);
+		err = esb_ota_flash_erase_page(addr);
+		if (!err) {
+			err = flash_write(flash_dev, addr, data, len);
+		}
+		if (!err) {
+			err = esb_ota_flash_verify_page(addr, data, len);
+		}
+	}
 	if (err) {
 		LOG_ERR("OTA: Flash write failed at 0x%05X (err %d)", addr, err);
 	}

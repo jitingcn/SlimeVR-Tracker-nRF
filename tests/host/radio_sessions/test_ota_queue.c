@@ -7,10 +7,10 @@
 #include "../harness/include/atomic.h"
 
 #define CONFIG_CONNECTION_RAW_COLLECTION 0
-#define CONFIG_ESB_MAX_PAYLOAD_LENGTH 64
+#define CONFIG_ESB_MAX_PAYLOAD_LENGTH 72
 #define LOG_WRN(...) ((void)0)
 
-static struct { uint8_t data[64], length; } rx_payload;
+static struct { uint8_t data[72], length; } rx_payload;
 static void esb_ota_process_rx_packet(const uint8_t *data, size_t length);
 #include "relay_off.h"
 #include "ota_queue.inc"
@@ -98,6 +98,15 @@ int main(void)
     assert(pthread_join(reader, NULL) == 0);
     assert(received_count == accepted_count && received_count > 0);
     for (unsigned i = 0; i < received_count; ++i) assert(received[i] == accepted[i]);
+
+    /* Verify 68-byte CRC32 DATA packet (0x26) is accepted by the OTA RX queue. */
+    atomic_set(&ota_rx_head, 0);
+    atomic_set(&ota_rx_tail, 0);
+    rx_payload.length = 68;
+    rx_payload.data[0] = ESB_OTA_DATA_CRC32_TYPE;
+    receive_auxiliary();
+    assert(atomic_get(&ota_rx_head) == 1 && ota_rx_queue[0].length == 68 &&
+           ota_rx_queue[0].data[0] == ESB_OTA_DATA_CRC32_TYPE);
     puts("OTA queue publication, capacity, wrap and processing ownership: PASS");
     return 0;
 }

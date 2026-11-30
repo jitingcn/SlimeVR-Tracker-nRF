@@ -33,6 +33,9 @@ parts = ["\n".join(re.findall(r"^#define OTA_.*$", header, re.MULTILINE)),
          block(ota, r"^struct ota_context \{", True),
          "static struct ota_context ota;", "static atomic_t ota_reboot_pending;",
          "static atomic_t ota_abort_requested;",
+         function(flash, "esb_ota_flash_erase_page"),
+         function(flash, "esb_ota_flash_verify_page"),
+         function(flash, "esb_ota_flash_write_page"),
          function(flash, "esb_ota_flash_compute_crc32")]
 parts.extend(re.findall(r"^static (?:struct led_token ota_feedback|uint32_t ota_feedback_revision|bool ota_feedback_terminal|enum led_semantic ota_feedback_state);", ota, re.MULTILINE))
 if "static void ota_abort_reserved(void)\n{" in ota:

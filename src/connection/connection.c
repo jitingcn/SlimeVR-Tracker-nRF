@@ -2176,7 +2176,15 @@ static void connection_thread(void)
 			 */
 			if (esb_ota_is_active()) {
 				esb_ota_periodic_status();
-				k_usleep(1500);
+				static uint32_t ota_poll_rng;
+				ota_poll_rng += 0x9E3779B9U ^ (uint32_t)k_uptime_ticks() ^
+						((uint32_t)tracker_id * 0x45D9F3BU);
+				ota_poll_rng ^= ota_poll_rng << 13;
+				ota_poll_rng ^= ota_poll_rng >> 17;
+				ota_poll_rng ^= ota_poll_rng << 5;
+				/* Jitter around 1.5 ms (1250–1761 us) so parallel OTA targets
+				 * do not stay phase-locked in repeated collisions. */
+				k_usleep(1250 + (ota_poll_rng & 0x1FFU));
 				continue;
 			}
 

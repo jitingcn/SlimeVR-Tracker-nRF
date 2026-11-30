@@ -13,6 +13,7 @@
 #include "../led_feedback_stub.h"
 
 #define LOG_INF(...) ((void)0)
+#define LOG_DBG(...) ((void)0)
 #define LOG_ERR(...) ((void)0)
 #define LOG_WRN(...) ((void)0)
 #define __aligned(n) __attribute__((aligned(n)))
@@ -30,6 +31,7 @@ union raw_ota_scratch raw_ota_scratch;
 static const uint32_t flash_base = 0x10000;
 static const void *flash_dev = flash_image;
 static unsigned reads, fail_read, reserve_calls, preparations, copies, reboots;
+static unsigned erases, writes, corrupt_write;
 static int read_error;
 static int64_t now_ms;
 static uint8_t reported_status;
@@ -50,6 +52,27 @@ static int flash_read(const void *dev, uint32_t address, void *buffer, size_t si
 		return read_error;
 	}
 	memcpy(buffer, flash_image + address - flash_base, size);
+	return 0;
+}
+
+static int flash_flatten(const void *dev, uint32_t address, size_t size)
+{
+	assert(dev == flash_dev);
+	assert(address >= flash_base && address - flash_base + size <= sizeof(flash_image));
+	erases++;
+	memset(flash_image + address - flash_base, 0xFF, size);
+	return 0;
+}
+
+static int flash_write(const void *dev, uint32_t address, const void *buffer, size_t size)
+{
+	assert(dev == flash_dev);
+	assert(address >= flash_base && address - flash_base + size <= sizeof(flash_image));
+	writes++;
+	memcpy(flash_image + address - flash_base, buffer, size);
+	if (corrupt_write && (corrupt_write == writes || corrupt_write == UINT32_MAX)) {
+		flash_image[address - flash_base + size - 1] ^= 0x80;
+	}
 	return 0;
 }
 
@@ -175,11 +198,36 @@ static void flash_helper_contract(void)
 #endif
 }
 
+static void write_verify_and_retry(void)
+{
+	uint8_t page[OTA_FLASH_PAGE_SIZE];
+	for (size_t i = 0; i < sizeof(page); i++) {
+		page[i] = (uint8_t)(i * 13 + 7);
+	}
+
+	/* Transient write corruption triggers 1 erase+rewrite retry and succeeds. */
+	fixture(OTA_FLASH_PAGE_SIZE, 0);
+	erases = writes = 0;
+	corrupt_write = 1;
+	assert(esb_ota_flash_write_page(flash_base, page, sizeof(page)) == 0);
+	assert(writes == 2 && erases == 1);
+	assert(memcmp(flash_image, page, sizeof(page)) == 0);
+
+	/* Persistent write corruption fails after 1 retry. */
+	fixture(OTA_FLASH_PAGE_SIZE, 0);
+	erases = writes = 0;
+	corrupt_write = UINT32_MAX;
+	assert(esb_ota_flash_write_page(flash_base, page, sizeof(page)) == -EIO);
+	assert(writes == 2 && erases == 1);
+	corrupt_write = 0;
+}
+
 int main(void)
 {
 	assert(crc32_ieee_update(0, (const uint8_t *)"123456789", 9) == UINT32_C(0xCBF43926));
 	valid_full_range_crc();
 	flash_helper_contract();
+	write_verify_and_retry();
 	flash_error_blocks_activation(false, 1, -EIO);
 	flash_error_blocks_activation(false, 2, -ETIMEDOUT);
 	flash_error_blocks_activation(true, 1, -EIO);

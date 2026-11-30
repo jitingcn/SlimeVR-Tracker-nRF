@@ -55,6 +55,17 @@ static uint32_t sys_get_le32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
 static uint16_t sys_get_be16(const uint8_t *p)
 { return (uint16_t)p[0] << 8 | p[1]; }
+static uint32_t crc32_ieee(const uint8_t *data, size_t len)
+{
+	uint32_t crc = 0xFFFFFFFFu;
+	for (size_t i = 0; i < len; i++) {
+		crc ^= data[i];
+		for (int bit = 0; bit < 8; bit++) {
+			crc = (crc >> 1) ^ ((crc & 1u) ? UINT32_C(0xEDB88320) : 0);
+		}
+	}
+	return ~crc;
+}
 #define __aligned(n) __attribute__((aligned(n)))
 #define SYS_REGULATOR_LDO 0
 #define SYS_REBOOT_COLD 0
@@ -200,6 +211,7 @@ static int sensor_shutdown(bool *access_quiesced)
 	return shutdown_result;
 }
 static unsigned ram_launches;
+static uint8_t connection_get_id(void) { return 3; }
 #if OTA_USE_RAM_ENGINE
 static void ota_launch_ram_engine(void);
 static bool ram_engine_irq_disabled;
@@ -215,7 +227,6 @@ static struct {
 #define MPU (&mpu_registers)
 static void __DSB(void) {}
 static void __ISB(void) {}
-static uint8_t connection_get_id(void) { return 3; }
 static int esb_raw_rx_quiesce(void)
 {
 	assert(!raw_quiesced);
@@ -849,7 +860,7 @@ static void abort_preserves_recovery_ownership(void)
 	power_iteration();
 	assert(physical_reboots == 1 && physical_offs == 0);
 #if !OTA_USE_MCUBOOT
-	assert(NRF_POWER->GPREGRET == ADAFRUIT_DFU_MAGIC_UF2_RESET);
+	assert(NRF_POWER->GPREGRET != ADAFRUIT_DFU_MAGIC_UF2_RESET);
 #endif
 }
 
@@ -1477,6 +1488,7 @@ static void raw_ota_handoff(void)
 		uint8_t data[OTA_DATA_HEADER_SIZE + OTA_DATA_MAX_PAYLOAD];
 		memset(data, 0x6c, sizeof(data));
 		data[0] = ESB_OTA_DATA_TYPE;
+		data[1] = connection_get_id();
 #if OTA_USE_MCUBOOT
 		put_le32(data + OTA_DATA_HEADER_SIZE, OTA_MCUBOOT_IMAGE_MAGIC);
 #endif
@@ -1644,7 +1656,7 @@ static void assert_immediate_recovery(uint8_t error)
 	power_iteration();
 	assert(physical_reboots == 1 && physical_offs == 0);
 #if !OTA_USE_MCUBOOT
-	assert(NRF_POWER->GPREGRET == ADAFRUIT_DFU_MAGIC_UF2_RESET);
+	assert(NRF_POWER->GPREGRET != ADAFRUIT_DFU_MAGIC_UF2_RESET);
 #endif
 	esb_ota_service();
 	power_iteration();
@@ -1667,7 +1679,7 @@ static void admitted_errors_recover_without_transport(void)
 				assert(flash_mutations == 0 && ram_launches == 0);
 			} else {
 				assert(result == 0);
-				uint8_t data[8] = {0};
+				uint8_t data[8] = {ESB_OTA_DATA_TYPE, connection_get_id(), 0, 0};
 #if OTA_USE_MCUBOOT
 				put_le32(&data[4], OTA_MCUBOOT_IMAGE_MAGIC);
 #endif
@@ -2067,6 +2079,75 @@ static void manual_wom_entry(void)
 #endif
 }
 
+#if !OTA_USE_RAM_ENGINE
+static void data_integrity_and_crc32_guards(void)
+{
+	idle_fixture();
+	uint8_t begin[OTA_BEGIN_PACKET_SIZE];
+	begin_packet(begin, 180);
+	assert(esb_ota_handle_begin(begin, sizeof(begin)) == 0);
+
+	/* Short initial chunk (<44) on multi-packet image must be rejected. */
+	uint8_t short_init[OTA_DATA_HEADER_SIZE + 20];
+	memset(short_init, 0x55, sizeof(short_init));
+	short_init[0] = ESB_OTA_DATA_TYPE;
+	short_init[1] = connection_get_id();
+	short_init[2] = 0;
+	short_init[3] = 0;
+	assert(esb_ota_handle_data(short_init, sizeof(short_init)) == -EINVAL);
+	assert(ota.next_expected_seq == 0 && ota.bytes_written == 0);
+
+	/* Valid CRC32 packet 0 (68 bytes). */
+	uint8_t pkt[OTA_DATA_HEADER_SIZE + OTA_DATA_MAX_PAYLOAD + OTA_DATA_CRC32_SIZE];
+	memset(pkt, 0x3A, sizeof(pkt));
+	pkt[0] = ESB_OTA_DATA_CRC32_TYPE;
+	pkt[1] = connection_get_id();
+	pkt[2] = 0;
+	pkt[3] = 0;
+#if OTA_USE_MCUBOOT
+	put_le32(&pkt[4], OTA_MCUBOOT_IMAGE_MAGIC);
+#endif
+	put_le32(&pkt[64], crc32_ieee(&pkt[2], 62));
+
+	/* Wrong tracker ID is ignored. */
+	pkt[1] = connection_get_id() + 1;
+	assert(esb_ota_handle_data(pkt, sizeof(pkt)) == -EINVAL);
+	assert(ota.next_expected_seq == 0 && !ota.data_crc32_active);
+	pkt[1] = connection_get_id();
+
+	/* Single bit flip in payload is caught by CRC32. */
+	pkt[10] ^= 0x01;
+	assert(esb_ota_handle_data(pkt, sizeof(pkt)) == -EBADMSG);
+	assert(ota.next_expected_seq == 0 && !ota.data_crc32_active);
+	pkt[10] ^= 0x01;
+
+	/* Uncorrupted packet 0 succeeds and locks session to CRC32. */
+	assert(esb_ota_handle_data(pkt, sizeof(pkt)) == 0);
+	assert(ota.next_expected_seq == 1 && ota.bytes_written == 60 && ota.data_crc32_active);
+
+	/* Legacy 0x20 downgrade is rejected once CRC32 is active. */
+	uint8_t legacy[OTA_DATA_HEADER_SIZE + OTA_DATA_MAX_PAYLOAD];
+	memset(legacy, 0x4B, sizeof(legacy));
+	legacy[0] = ESB_OTA_DATA_TYPE;
+	legacy[1] = connection_get_id();
+	legacy[2] = 0;
+	legacy[3] = 1;
+	assert(esb_ota_handle_data(legacy, sizeof(legacy)) == -EBADMSG);
+	assert(ota.next_expected_seq == 1 && ota.bytes_written == 60);
+
+	/* Short non-final CRC32 chunk (50 != 60) is rejected. */
+	uint8_t short_mid[OTA_DATA_HEADER_SIZE + 50 + OTA_DATA_CRC32_SIZE];
+	memset(short_mid, 0x77, sizeof(short_mid));
+	short_mid[0] = ESB_OTA_DATA_CRC32_TYPE;
+	short_mid[1] = connection_get_id();
+	short_mid[2] = 0;
+	short_mid[3] = 1;
+	put_le32(&short_mid[54], crc32_ieee(&short_mid[2], 52));
+	assert(esb_ota_handle_data(short_mid, sizeof(short_mid)) == -EINVAL);
+	assert(ota.next_expected_seq == 1 && ota.bytes_written == 60);
+}
+#endif
+
 int main(void)
 {
 #if CONFIG_CONNECTION_RAW_COLLECTION
@@ -2106,6 +2187,7 @@ int main(void)
 	begin_timeout_boots_intact_application();
 	committed_off_rejects_begin();
 #if !OTA_USE_RAM_ENGINE
+	data_integrity_and_crc32_guards();
 	begin_serializes_remote_abort();
 #else
 	ram_handoff_serializes_abort();

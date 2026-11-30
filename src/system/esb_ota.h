@@ -76,6 +76,8 @@
  */
 #define OTA_DATA_HEADER_SIZE    4
 #define OTA_DATA_MAX_PAYLOAD    60  /* 64 - 4 header bytes */
+#define OTA_DATA_CRC32_SIZE     4   /* Optional LE32 IEEE CRC32 trailer (0x26) */
+#define OTA_STATUS_CAP_DATA_CRC32 0x01 /* Byte 9 capability bit in OTA_STATUS */
 
 /*
  * ── OTA Begin Packet Format (Receiver → Tracker, 64 bytes) ─────────

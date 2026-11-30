@@ -3028,7 +3028,7 @@ static void event_handler(struct esb_evt const *event)
 #endif
 				if (rx_payload.length >= 2 &&
 					 rx_payload.data[0] >= ESB_OTA_DATA_TYPE &&
-					 rx_payload.data[0] <= ESB_OTA_ACTIVATE_TYPE) {
+					 rx_payload.data[0] <= ESB_OTA_DATA_CRC32_TYPE) {
 					uint8_t head = (uint8_t)atomic_get(&ota_rx_head);
 					uint8_t next = (head + 1) % OTA_RX_QUEUE_SIZE;
 					if (next != atomic_get(&ota_rx_tail)) {
@@ -3571,7 +3571,8 @@ void esb_process_ota_rx_queue(void)
 		if (idx == atomic_get(&ota_rx_head)) {
 			break;
 		}
-		if (ota_rx_queue[idx].data[0] != ESB_OTA_DATA_TYPE) {
+		if (ota_rx_queue[idx].data[0] != ESB_OTA_DATA_TYPE &&
+		    ota_rx_queue[idx].data[0] != ESB_OTA_DATA_CRC32_TYPE) {
 			LOG_WRN("OTA queue: non-data type=0x%02X len=%u",
 				ota_rx_queue[idx].data[0], ota_rx_queue[idx].length);
 		}
