@@ -1351,19 +1351,13 @@ void eqf_update_mag(float *m, float time)
 		return;
 	}
 
-	if (mag_ref_valid) {
-		float ref_norm_th = EQF_MAG_NORM_TH * fmaxf(st.mag_ref_norm, 0.01f);
-
-		if (fabsf(curr_norm - st.mag_ref_norm) < ref_norm_th) {
-			mag_undisturbed_t += dt;
-			if (mag_undisturbed_t >= EQF_MAG_MIN_UNDISTURBED_T) {
-				float alpha = eqf_alpha_from_tau(EQF_MAG_REF_TAU, dt);
-				st.mag_ref_norm += alpha * (curr_norm - st.mag_ref_norm);
-				mag_dist_detected = false;
-			}
-		} else {
-			mag_undisturbed_t = 0.0f;
-			mag_dist_detected = true;
+	float ref_norm_th = EQF_MAG_NORM_TH * fmaxf(st.mag_ref_norm, 0.01f);
+	if (fabsf(curr_norm - st.mag_ref_norm) < ref_norm_th) {
+		mag_undisturbed_t += dt;
+		if (mag_undisturbed_t >= EQF_MAG_MIN_UNDISTURBED_T) {
+			float alpha = eqf_alpha_from_tau(EQF_MAG_REF_TAU, dt);
+			st.mag_ref_norm += alpha * (curr_norm - st.mag_ref_norm);
+			mag_dist_detected = false;
 		}
 	} else {
 		mag_undisturbed_t = 0.0f;
@@ -1371,19 +1365,16 @@ void eqf_update_mag(float *m, float time)
 	}
 
 	float sigma_mag = EQF_SIGMA_MAG;
-	bool allow_update = mag_ref_valid;
 
-	if (mag_ref_valid && mag_dist_detected) {
+	if (mag_dist_detected) {
 		mag_reject_t = fminf(mag_reject_t + dt, EQF_MAG_MAX_REJECTION_TIME);
 		sigma_mag *= EQF_MAG_REJECTION_SIGMA_SCALE;
-	} else if (mag_ref_valid) {
+	} else {
 		mag_reject_t = fmaxf(mag_reject_t - EQF_MAG_REJECTION_FACTOR * dt, 0.0f);
 	}
 
-	mag_active = mag_ref_valid && !mag_dist_detected;
-	if (allow_update) {
-		eqf_dir_update(m, st.d_mag, sigma_mag, false);
-	}
+	mag_active = !mag_dist_detected;
+	eqf_dir_update(m, st.d_mag, sigma_mag, false);
 #endif
 }
 #endif

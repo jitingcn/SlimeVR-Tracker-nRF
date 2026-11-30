@@ -444,11 +444,31 @@ static void check_poisoned_retained(void) {
     eqf_load(saved,.004f,.008f,0);
     assert(mode==EQF_INIT && st.magic==0 && st.A[0]==1 && dt_gyr==.004f);
 }
+static void check_mag_direction_update(void) {
+    for (unsigned disturbed=0; disturbed<2; disturbed++) {
+        eqf_init(.01f,.01f,.01f);
+        mode=EQF_RUNNING;
+        float reference[3]={1,0,0};
+        eqf_update_mag(reference,.01f);
+        assert(mag_ref_valid && mag_active && st.mag_ref_norm==1);
+        eqf_saved_t before=st;
+        float sample[3]={0,disturbed ? 2 : 1,0};
+        float sigma=EQF_SIGMA_MAG * (disturbed ? EQF_MAG_REJECTION_SIGMA_SCALE : 1);
+        eqf_dir_update(sample,st.d_mag,sigma,false);
+        float expected_yaw=st.A[3];
+        st=before;
+        eqf_update_mag(sample,.01f);
+        assert(mag_dist_detected==(bool)disturbed && mag_active==!disturbed);
+        assert(mag_reject_t==(disturbed ? .01f : 0));
+        assert(expected_yaw!=0 && fabsf(st.A[3]-expected_yaw)<1e-7f);
+    }
+}
 int main(void) {
     check_current_period_restore();
     check_nonfinite_inputs();
     check_poisoned_retained();
     check_gyro_rebase();
+    check_mag_direction_update();
     eqf_init(.01f,.01f,.01f);
     bool rest=true;
     float zero[3]={0}, still[3]={0,0,1}, invalid[3]={0,0,9};
