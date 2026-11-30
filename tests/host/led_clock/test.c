@@ -4,9 +4,7 @@
 #include <stdio.h>
 #include "../harness/include/atomic.h"
 
-#if KERNEL_HZ == 31250
-#define CONFIG_SOC_SERIES_NRF54L 1
-#endif
+#define KERNEL_HZ CONFIG_SYS_CLOCK_TICKS_PER_SEC
 #define SYS_STATUS_CONNECTION_ERROR 0x20
 #define LOG_WRN(...) ((void)0)
 #define ESB_ST_PAIRED 1
@@ -56,11 +54,6 @@ static void irq_unlock(unsigned key)
 }
 static uint64_t k_uptime_ticks(void) { assert(locked); return now_ticks; }
 static int get_status(int mask) { assert(locked); return status_bits & mask; }
-static uint64_t k_ticks_to_us_near64(uint64_t ticks)
-{
-	assert(!locked);
-	return (ticks * 1000000ULL + KERNEL_HZ / 2) / KERNEL_HZ;
-}
 static uint64_t k_ticks_to_ms_floor64(uint64_t ticks)
 {
 	assert(!locked);
@@ -141,6 +134,9 @@ int main(void)
 	assert(g_min_rtt_age == 119 && g_min_rtt_ticks == 10);
 	assert(!sync_filter.initialized && !server_time_synced && sync_filter.update_count == 0);
 	assert(!control_seen && !relayed_confirm_seen && !control_member_history);
+	assert(net_ticks_from_kernel64(KERNEL_HZ) == 32768);
+	assert(net_ticks_from_kernel64((1ULL << 32) + 71) ==
+	       (KERNEL_HZ == 32768 ? 4294967367ULL : 4503599701ULL));
 	assert(net_ticks_from_ms_near32(1) == 33);
 	assert(net_ticks_from_ms_near32(15) == 492);
 	assert(net_ticks_from_ms_near32(1000) == 32768);

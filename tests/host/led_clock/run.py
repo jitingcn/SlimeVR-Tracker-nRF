@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-led-clock-") as directory:
             binary = temporary / f"clock-{kernel_hz}-{enabled}"
             subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
                 "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                "-g", "-O1", "-fsanitize=undefined", f"-DKERNEL_HZ={kernel_hz}",
+                "-g", "-O1", "-fsanitize=undefined", f"-DCONFIG_SYS_CLOCK_TICKS_PER_SEC={kernel_hz}",
                 f"-DCONFIG_CONNECTION_TDMA={enabled}",
                 "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
                 f"-I{temporary}", f"-I{SRC}",

@@ -2,16 +2,14 @@
 #define CONNECTION_NETWORK_TICKS_H
 
 #include <stdint.h>
-#include <zephyr/sys/time_units.h>
 
-/* Convert the full kernel timeline before truncating to a wire timestamp.
- * nRF54L kernel ticks run at 31250 Hz; network ticks always run at 32768 Hz. */
+/* Convert the full kernel timeline to 32768 Hz before truncating to a wire timestamp. */
 static inline uint64_t net_ticks_from_kernel64(uint64_t kernel_ticks)
 {
-#if defined(CONFIG_SOC_SERIES_NRF54L) || defined(CONFIG_SOC_COMPATIBLE_NRF54L)
-	return (k_ticks_to_us_near64(kernel_ticks) * 32768ULL) / 1000000ULL;
-#else
+#if CONFIG_SYS_CLOCK_TICKS_PER_SEC == 32768
 	return kernel_ticks;
+#else
+	return (kernel_ticks * 32768ULL) / CONFIG_SYS_CLOCK_TICKS_PER_SEC;
 #endif
 }
 

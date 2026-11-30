@@ -834,8 +834,8 @@ endchoice
 
 endif
 
-config CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION
-    bool "Enable RC oscillator calibration for K32SRC"
+# The application switches the boot LFRC to LFXO or SYNTH at runtime.
+configdefault CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION
     default n
 
 config CONNECTION_RELAY
