@@ -660,6 +660,7 @@ typedef struct {float raw_m[3]; bool new_mag_data;} sensor_loop_frame_t;
     function(sensor, 'sensor_discard_gyro_window') + '\n' + \
     function(sensor, 'sensor_discard_partial_samples') + '\n' + \
     function(sensor, 'main_imu_restart') + '\n' + \
+    function(sensor, 'main_imu_is_suspended') + '\n' + \
     function(sensor, 'sensor_set_mag_enabled') + '\n' + \
     'static void acquire(sensor_loop_frame_t *frame) {\n' + sensor[mag_acquire_start:mag_acquire_end] + '\n}\n' + r'''
 static void pending_samples(void) {
@@ -687,6 +688,7 @@ int main(void) {
     assert(mag_enabled && hardware_on && retained->mag_enabled && !main_suspended);
     assert(last_fusion_mag==.02f && restart_calls==1 && ref_resets==1 && partial_events==1);
     assert(mag_fusion_state == MAG_FUSION_READY && retained->fusion_id==0);
+    assert(sensor_set_mag_enabled(true)==0 && partial_events==1);
     sensor_retained_write(); assert(retained->fusion_id==fusion_id && retained->fusion_data[0]==41);
     calibration_stale=true; sensor_retained_write(); assert(retained->fusion_id==0 && saves==1);
     calibration_stale=false; gyro_reference_pending=true;
@@ -704,6 +706,8 @@ int main(void) {
     assert(sensor_set_mag_enabled(true)==-EBUSY);
     assert(mag_enabled && hardware_on && main_suspended && restart_calls==2);
     assert(mag_fusion_state == MAG_FUSION_NEEDS_RESTART && retained->fusion_id==0);
+    int events=partial_events;
+    assert(sensor_set_mag_enabled(true)==0 && partial_events==events+1);
     sensor_finish_mag_fusion_restart(false); /* Stale fast-path observation after invalidation. */
     assert(mag_fusion_state == MAG_FUSION_NEEDS_RESTART && ref_resets==2);
     sensor_retained_write(); assert(retained->fusion_id==0 && saves==1);

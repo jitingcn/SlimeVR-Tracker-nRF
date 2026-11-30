@@ -1766,7 +1766,7 @@ int sensor_set_mag_enabled(bool enabled)
 	if ((sensor_sensor_init && main_ok ? mag_enabled : retained->mag_enabled) == enabled) {
 		LOG_INF("Magnetometer already %s", enabled ? "enabled" : "disabled");
 		int storage_err = atomic_get(&mag_persistence_error);
-		if (enabled && (!mag_available || !main_ok || !sensor_sensor_init || main_suspended)) {
+		if (enabled && (!mag_available || !main_ok || !sensor_sensor_init || main_imu_is_suspended())) {
 			led_request_event(LED_OWNER_MAG, led_request_id(), led_event_id(), LED_PARTIAL);
 			return storage_err;
 		}
