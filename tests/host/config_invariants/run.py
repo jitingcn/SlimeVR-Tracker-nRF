@@ -56,6 +56,14 @@ endchoice
 
 STUBS = {
     "app_version.h": "",
+    "fw_build_stamp.h": """
+#define BUILD_YEAR 2026
+#define BUILD_MONTH 1
+#define BUILD_DAY 1
+#define BUILD_HOUR 0
+#define BUILD_MIN 0
+#define BUILD_SEC 0
+""",
     "zephyr/kernel.h": """
 #include <stdint.h>
 #define NRF_STATIC_ASSERT(expr, msg) _Static_assert(expr, msg)
@@ -132,6 +140,11 @@ def main():
 
         header = config("defaults", {})
         assert "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION" not in header.read_text()
+        synth = config("lfclk-synth", {"CLOCK_USE_LFXO": "n"}).read_text()
+        assert "#define CONFIG_CLOCK_USE_LF_SYNTH 1" in synth
+        assert "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION" not in synth
+        rc_only = config("lfclk-rc-only", {"CLOCK_USE_LFXO": "n", "CLOCK_USE_LF_SYNTH": "n"}).read_text()
+        assert "#define CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION 1" in rc_only
         config("rc-calibration-override", {"CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION": "y"})
         compile_retained("default retained data", header, True)
         for name in ("BATTERY_NO_MAPPING", "BATTERY_USE_REG_LDO_MAPPING", "BATTERY_USE_REG_BUCK_MAPPING"):

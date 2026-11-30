@@ -827,9 +827,9 @@ endchoice
 
 endif
 
-# The application switches the boot LFRC to LFXO or SYNTH at runtime.
+# Periodic LFRC calibration assumes the boot clock remains in use.
 configdefault CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION
-    default n
+    default n if CLOCK_USE_LFXO || CLOCK_USE_LF_SYNTH
 
 config CONNECTION_RELAY
     bool "Receiver-coordinated peer relay"
