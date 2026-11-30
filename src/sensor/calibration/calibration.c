@@ -235,10 +235,8 @@ bool sensor_calibration_maintenance_active_locked(void)
 #endif
 
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
-// Parameters for the requested gyro sensitivity calibration, latched by
-// sensor_request_calibration_sens() before the calibration thread runs.
-uint8_t sens_cal_axis;
-uint16_t sens_cal_revolutions;
+static uint8_t sens_cal_axis;
+static uint16_t sens_cal_revolutions;
 #endif
 
 #define CALIBRATION_SENSOR_INIT_WAIT_MS 10000
@@ -907,13 +905,18 @@ static void calibration_thread(void)
 			break;
 #endif
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
-		case CAL_REQUEST_GYRO_SENS:
+		case CAL_REQUEST_GYRO_SENS: {
+			k_mutex_lock(&calibration_request_lock, K_FOREVER);
+			uint8_t axis = sens_cal_axis;
+			uint16_t revolutions = sens_cal_revolutions;
+			k_mutex_unlock(&calibration_request_lock);
 			sensor_calibration_samples_begin(CAL_SAMPLE_ACCEL | CAL_SAMPLE_GYRO);
 			set_status(SYS_STATUS_CALIBRATION_RUNNING, true);
-			sensor_calibrate_sens();
+			sensor_calibrate_sens(axis, revolutions);
 			sensor_calibration_request(CAL_REQUEST_CLEAR, CAL_REQUEST_USER);
 			set_status(SYS_STATUS_CALIBRATION_RUNNING, false);
 			break;
+		}
 #endif
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 		case CAL_REQUEST_MAG:

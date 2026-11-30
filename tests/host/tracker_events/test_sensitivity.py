@@ -176,7 +176,7 @@ static void run_worker(int mode,bool finish_in_write) {
     uint32_t previous_generation=sensitivity_generation;
     assert(sensor_request_calibration_sens(0,1)==0);
     uint16_t operation=sensor_calibration_current_operation();
-    sensor_calibrate_sens();
+    sensor_calibrate_sens(sens_cal_axis, sens_cal_revolutions);
     assert(!failures && writes==previous_writes+1);
     if(mode) {
         assert(successes==previous_success && retained_updates==previous_updates);
@@ -226,7 +226,7 @@ static void stale_epoch_does_not_overwrite_scales(void) {
     assert(sensor_request_calibration_sens(0,1)==0);
     uint16_t operation=sensor_calibration_current_operation();
     invalidate_on_validate=true;
-    sensor_calibrate_sens();
+    sensor_calibrate_sens(sens_cal_axis, sens_cal_revolutions);
     assert(writes==previous_writes && retained_updates==previous_updates);
     assert(!memcmp(before,data.gyroSensScale,sizeof(before)));
     assert(successes==previous_success && cancellations==previous_cancel+1);
@@ -309,7 +309,7 @@ static float run_axis_stream(unsigned batch, bool accepted_fit, unsigned axis, u
     uint32_t prior_generation=sensitivity_generation;
     float before[3]; memcpy(before,data.gyroSensScale,sizeof(before));
     assert(sensor_request_calibration_sens(axis,turns)==0);
-    sensor_calibrate_sens();
+    sensor_calibrate_sens(sens_cal_axis, sens_cal_revolutions);
     if (accepted_fit) {
         assert(replay_index==replay_count); /* Entire stop dwell, no consumer-clock shortcut. */
         assert(writes==prior_writes+1 && successes==prior_success+1 && failures==prior_failure);

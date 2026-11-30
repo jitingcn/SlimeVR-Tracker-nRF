@@ -24,8 +24,9 @@
 #define SLIMENRF_CAL_SENS_H
 
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
-/* Gyro sensitivity / scale calibration (from calibration.c). */
-void sensor_calibrate_sens(void);
+#include <stdint.h>
+
+void sensor_calibrate_sens(uint8_t axis, uint16_t revolutions);
 #endif
 
 #endif /* SLIMENRF_CAL_SENS_H */

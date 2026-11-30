@@ -236,10 +236,6 @@ int sensor_calibration_reset_sensitivity(void)
 
 LOG_MODULE_REGISTER(cal_sens, LOG_LEVEL_INF);
 
-/* Latched by sensor_request_calibration_sens() in calibration.c */
-extern uint8_t sens_cal_axis;
-extern uint16_t sens_cal_revolutions;
-
 // =============================================================================
 // The user spins the tracker a known number of full revolutions about a single
 // axis. We integrate the measured gyro rate over that motion and compare the
@@ -281,7 +277,7 @@ static int sensitivity_wait_sample(struct sensor_gyro_sample *sample,
 	return 0;
 }
 
-void sensor_calibrate_sens(void)
+void sensor_calibrate_sens(uint8_t axis, uint16_t revolutions)
 {
 	const uint16_t operation_id = sensor_calibration_current_operation();
 	const struct led_token feedback = sensor_calibration_current_feedback();
@@ -291,8 +287,6 @@ void sensor_calibrate_sens(void)
 	sensitivity_operation = operation_id;
 	sensitivity_feedback = feedback;
 	k_mutex_unlock(&sensitivity_lock);
-	uint8_t axis = sens_cal_axis;
-	uint16_t revolutions = sens_cal_revolutions;
 
 	if (axis > 2 || revolutions == 0) {
 		LOG_ERR("Sensitivity calibration: invalid parameters");
