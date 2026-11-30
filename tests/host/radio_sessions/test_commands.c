@@ -152,9 +152,38 @@ static unsigned char private_profile;
 static unsigned char tdma_profile_get(void) { return private_profile; }
 static bool private_staged;
 static bool tdma_profile_staged(void) { return private_staged; }
+static bool ota_suppressed;
+static void connection_set_ota_suppressed(bool enable) { ota_suppressed = enable; }
+#if CONFIG_CONNECTION_RAW_COLLECTION
+static unsigned raw_stop_calls;
+static void connection_stop_raw_collection(void)
+{
+    raw_stop_calls++;
+#ifdef HOST_CAPABILITY_MATRIX
+    bool stopped = false;
+    if (raw_enabled) {
+        connection_set_data_collection(false);
+        stopped = true;
+    }
+    if (last_batch_enabled) {
+        connection_set_data_collection_batch(false, 0);
+        stopped = true;
+    }
+    if (stopped) {
+        test_mode_set(false);
+    }
+#else
+    if (batch_active) {
+        batch_active = false;
+        test_mode_set(false);
+    }
+#endif
+}
+#endif
 #ifndef HOST_CAPABILITY_MATRIX
 static unsigned data_collect_calls;
-static void connection_set_data_collection(bool enable) { (void)enable; data_collect_calls++; }
+static int data_collect_result;
+static int connection_set_data_collection(bool enable) { (void)enable; data_collect_calls++; return data_collect_result; }
 #endif
 static void reboot_counter_write(int count) {}
 static bool sys_exit_feedback_allowed(bool reboot) { (void)reboot; return false; }
@@ -574,6 +603,29 @@ int main(void)
     assert(acked_remote_command == ESB_PONG_FLAG_DATA_COLLECT_ON && !data_collect_calls);
     private_staged = false;
     puts("commands: collection start refused in (or staged into) the relay profile is final");
+
+    receive_control(ESB_PONG_FLAG_NORMAL);
+    receive_control(ESB_PONG_FLAG_DATA_COLLECT_ON);
+    now_ms += 100; feeds = 0; data_collect_result = -EBUSY;
+    if (setjmp(thread_stop) == 0) esb_thread();
+    assert(acked_remote_command == ESB_PONG_FLAG_DATA_COLLECT_ON);
+    assert(data_collect_calls == 1 && test_mode_changes == 1);
+    data_collect_result = 0;
+
+    receive_control(ESB_PONG_FLAG_NORMAL);
+    receive_control(ESB_PONG_FLAG_OTA_SUPPRESS);
+    now_ms += 100; feeds = 0; batch_active = true;
+    if (setjmp(thread_stop) == 0) esb_thread();
+    assert(acked_remote_command == ESB_PONG_FLAG_OTA_SUPPRESS);
+    assert(ota_suppressed && raw_stop_calls == 2 && !batch_active && test_mode_changes == 2);
+
+    receive_control(ESB_PONG_FLAG_NORMAL);
+    receive_control(ESB_PONG_FLAG_OTA_SUPPRESS);
+    now_ms += 100; feeds = 0;
+    if (setjmp(thread_stop) == 0) esb_thread();
+    assert(acked_remote_command == ESB_PONG_FLAG_OTA_SUPPRESS);
+    assert(raw_stop_calls == 3 && test_mode_changes == 2);
+    ota_suppressed = false;
 #endif
 
     /* A newer PONG may replace a refused shutdown during its next LED delay. */

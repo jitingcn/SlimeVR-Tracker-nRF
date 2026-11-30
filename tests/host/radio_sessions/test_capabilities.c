@@ -9,7 +9,7 @@
 static unsigned raw_calls, batch_calls, mag_calls, mag_clears, mag_calibrations, online_calls;
 static bool raw_enabled, mag_enabled, online_enabled, last_batch_enabled;
 static uint16_t last_batch_rate;
-static void connection_set_data_collection(bool enable) { raw_calls++; raw_enabled = enable; }
+static int connection_set_data_collection(bool enable) { raw_calls++; raw_enabled = enable; return 0; }
 static int sensor_set_mag_enabled(bool enable) { mag_calls++; mag_enabled = enable; return 0; }
 static int sensor_calibration_clear_mag(void *matrix, bool persist, bool feedback)
 {

@@ -82,9 +82,8 @@ parts.append("#if CONFIG_USE_ACTIVE_TIMEOUT && CONFIG_SLEEP_ON_ACTIVE_TIMEOUT &&
 for name in ("sensor_get_active_timeout_delay", "sensor_update_sensor_state"):
     parts.append(function(sensor, name))
 parts.append(block(ota_header, r"^static inline uint8_t esb_ota_crc8\([^;{]*\)\s*\{"))
-flash_header = (SRC / "system/esb_ota_flash.h").read_text()
-parts.append(block(flash_header, r"^struct esb_ota_page_buf \{", True))
-parts.append("static int esb_ota_flash_flush_page_buf(struct esb_ota_page_buf *pb);")
+flash = (SRC / "system/esb_ota_flash.c").read_text()
+parts.append(function(flash, "esb_ota_flash_flush_page_buf"))
 parts.append(block(ota, r"^static struct esb_ota_page_buf ota_page_buf_view\(void\)\n\{"))
 # Firmware-info scheduling has its own host regression in relay/run_review3.py.
 parts.append("static void ota_service_fw_info(void) {}")
@@ -102,16 +101,30 @@ parts.append("#if OTA_USE_RAM_ENGINE\n" +
 # One bounded iteration through the actual no-transport early-continue path.
 # Transport-ready paths are exercised by radio_sessions' full connection loop.
 connection = (SRC / "connection/connection.c").read_text()
+raw_start = connection.index("union raw_ota_scratch raw_ota_scratch;")
+raw_end = connection.index("static bool raw_metadata_sent", raw_start)
+parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION\n" + connection[raw_start:raw_end] +
+             re.search(r"^static K_MUTEX_DEFINE\(raw_collection_lock\);", connection, re.MULTILINE).group() +
+             "\n" + "\n".join(function(connection, name) for name in (
+                 "connection_raw_collection_active", "connection_reset_raw_collection",
+                 "connection_get_data_collection", "connection_get_data_collection_batch",
+                 "connection_set_data_collection", "connection_set_data_collection_batch",
+                 "connection_stop_raw_collection")) +
+             "\n#else\n" +
+             re.search(r"^union raw_ota_scratch raw_ota_scratch;", ota, re.MULTILINE).group() +
+             "\n#endif")
 thread = function(connection, "connection_thread")
 loop = thread[thread.index("\twhile (1) {"):thread.index("\t\tesb_process_ota_rx_queue();")]
 parts.append("static void connection_no_transport_iteration(void) {\n\tbool stream_clock_held = false;\n" +
              loop.replace("while (1)", "for (int step = 0; step < 1; step++)", 1) +
-             "\nassert(!\"no-transport fixture unexpectedly admitted transport\");\n}\n}")
+             "\n(void)now;\nassert(!\"no-transport fixture unexpectedly admitted transport\");\n}\n}")
 # Exercise the actual power-loop dispatch, including its completion semantics.
 parts.append(function(power, "power_service_requests"))
 parts.append("static void power_iteration(void) { power_service_requests(); }")
 for name in ("esb_remote_cmd_tcal_auto_on", "esb_remote_cmd_tcal_auto_off"):
     parts.append(function(radio, name))
+for name in ("esb_remote_cmd_ota_suppress", "esb_remote_cmd_ota_unsuppress"):
+    parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION\n" + function(radio, name) + "\n#endif")
 start = radio.index("\t\t// Check for shutdown timeout if connection errors persist")
 end = radio.index("\t\tint64_t now_idle", start)
 parts.append("static void lost_link_timeout(void) {\n" + radio[start:end] + "\n}")
@@ -132,6 +145,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-ota-power-") as directory:
 typedef atomic_int atomic_t;
 #define atomic_get(value) atomic_load(value)
 #define atomic_set(value, new_value) atomic_exchange(value, new_value)
+#define atomic_inc(value) atomic_fetch_add(value, 1)
 static inline bool atomic_cas(atomic_t *value, int expected, int desired) {
     return atomic_compare_exchange_strong(value, &expected, desired);
 }
@@ -188,12 +202,16 @@ static inline void k_spin_unlock(struct k_spinlock *lock, int key) {
 """)
     configurations = [(variant, "uf2") for variant in ((1, 3, 33) if args.ota_paths else range(130))]
     configurations += [(1, "xiao"), (33, "xiao"), (1, "bare"), (1, "nrf52833")]
+    if args.ota_paths:
+        configurations += [(1, "no-raw"), (1, "no-ota")]
     layouts = {
         # Code partition offset, size, storage offset and expected OTA limit.
         "uf2": (0x1000, 0xed000, 0xee000, 0xee000),
         "xiao": (0x27000, 0xbf000, 0xe6000, 0xe6000),
         "bare": (0, 0xfa000, 0xfa000, 0xee000),
         "nrf52833": (0x1000, 0x6d000, 0x6e000, 0x6e000),
+        "no-raw": (0x1000, 0xed000, 0xee000, 0xee000),
+        "no-ota": (0x1000, 0xed000, 0xee000, 0),
     }
     for variant, layout in configurations:
         mcuboot, imu_int = (variant // 2) % 2, variant % 2 if variant < 128 else 1
@@ -227,9 +245,10 @@ static inline void k_spin_unlock(struct k_spinlock *lock, int key) {
             f"-DCONFIG_USE_IMU_WAKE_UP={int(variant != 128)}",
             f"-DCONFIG_SLEEP_ON_ACTIVE_TIMEOUT={int(variant < 128)}",
             f"-DHOST_MANUAL_ONLY={int(variant >= 128)}",
-            f"-DCONFIG_SOC_NRF{52833 if layout == 'nrf52833' else 52840}=1",
+            *([f"-DCONFIG_SOC_NRF{52833 if layout == 'nrf52833' else 52840}=1"]
+              if layout != "no-ota" else []),
             f"-DCONFIG_ESB_OTA_FORCE_RAM_ENGINE={forced_ram}",
-            "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
+            f"-DCONFIG_CONNECTION_RAW_COLLECTION={int(layout != 'no-raw')}", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
             "-I", str(temporary), "-I", str(SRC), str(HERE / "test_ota_power.c"),
             "-o", str(binary),
         ]

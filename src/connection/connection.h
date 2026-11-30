@@ -66,11 +66,14 @@ struct raw_imu_sample {
 	float temp_c;       // T-Cal temperature in deg C for raw data collection
 };
 
-// Enable/disable data collection (called from PONG command handler)
-void connection_set_data_collection(bool enable);
+/* Starting either collection mode returns -EBUSY while OTA owns the radio. */
+int connection_set_data_collection(bool enable);
 
-// Returns -EBUSY for an active session's rate change; stop before restarting.
+/* Also returns -EBUSY for an active session's rate change. */
 int connection_set_data_collection_batch(bool enable, uint16_t rate_hz);
+
+/* Stop either active raw collection mode, releasing test mode only if active. */
+void connection_stop_raw_collection(void);
 
 /* Restart identity only, not a coherent snapshot of activity or batch settings. */
 uint32_t connection_get_raw_collection_session(void);

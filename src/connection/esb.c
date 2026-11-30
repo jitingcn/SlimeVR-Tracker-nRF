@@ -788,7 +788,11 @@ static int esb_remote_cmd_data_collect_on(void)
 		return err;
 	}
 	LOG_INF("Executing remote command: DATA_COLLECT_ON");
-	connection_set_data_collection(true);
+	err = connection_set_data_collection(true);
+	if (err) {
+		led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_REJECTED);
+		return err;
+	}
 	test_mode_set(true);  // Prevent sleep during data collection
 	led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_SUCCESS);
 	return 0;
@@ -797,8 +801,7 @@ static int esb_remote_cmd_data_collect_on(void)
 static void esb_remote_cmd_data_collect_off(void)
 {
 	LOG_INF("Executing remote command: DATA_COLLECT_OFF");
-	connection_set_data_collection(false);
-	test_mode_set(false);
+	connection_stop_raw_collection();
 	led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_SUCCESS);
 }
 
@@ -822,8 +825,7 @@ static int esb_remote_cmd_data_collect_batch_on(void)
 static void esb_remote_cmd_data_collect_batch_off(void)
 {
 	LOG_INF("Executing remote command: DATA_COLLECT_BATCH_OFF");
-	connection_set_data_collection_batch(false, 0);
-	test_mode_set(false);
+	connection_stop_raw_collection();
 	led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_SUCCESS);
 }
 #endif
@@ -844,6 +846,9 @@ static void esb_remote_cmd_ota_suppress(void)
 {
 	LOG_INF("Executing remote command: OTA_SUPPRESS (reducing poll rate)");
 	connection_set_ota_suppressed(true);
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	connection_stop_raw_collection();
+#endif
 	led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(), LED_SUCCESS);
 }
 
@@ -4785,8 +4790,8 @@ static void esb_thread(void)
 				if (executing_generation == remote_command_generation) {
 					/* A batch rate refusal is final for this request. The PING
 					 * still echoes the actual rate, never the rejected rate.
-					 * A collection start refused in the relay profile is
-					 * final too, so it cannot start later on its own. */
+					 * A collection start refused during OTA or in the
+					 * relay profile cannot start later on its own. */
 					bool consumed = err == 0 || (err == -EBUSY
 						&& (executing_command == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON
 						    || executing_command == ESB_PONG_FLAG_DATA_COLLECT_ON));

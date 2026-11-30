@@ -36,6 +36,7 @@ def raw_source():
     header = (SRC / "connection/esb.h").read_text()
     constants = "\n".join(re.findall(r"^#define (?:ESB_|RAW_CAL_)[^\n]+", header, re.MULTILINE))
     parts = [constants, connection[start:end]]
+    parts.append(re.search(r"^static K_MUTEX_DEFINE\(raw_collection_lock\);", connection, re.MULTILINE).group())
     names = (
         "connection_feedback_maintenance_update", "connection_reset_raw_collection",
         "connection_set_data_collection", "connection_get_data_collection",

@@ -107,7 +107,6 @@ int esb_ota_flash_flush_page_buf(struct esb_ota_page_buf *pb)
 	/* Advance to next page — current page write already committed. */
 	*pb->flash_addr += OTA_FLASH_PAGE_SIZE;
 	*pb->offset = 0;
-	memset(pb->buf, 0xFF, OTA_FLASH_PAGE_SIZE);
 
 	/* Pre-erase next page (best-effort). Next flush retries via last_erased. */
 	uint32_t next_page = *pb->flash_addr;

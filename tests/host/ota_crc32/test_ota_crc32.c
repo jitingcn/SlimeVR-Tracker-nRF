@@ -26,6 +26,7 @@ static inline unsigned int irq_lock(void) { return 0; }
 static inline void irq_unlock(unsigned int key) { (void)key; }
 
 static uint8_t flash_image[OTA_FLASH_PAGE_SIZE + 4];
+union raw_ota_scratch raw_ota_scratch;
 static const uint32_t flash_base = 0x10000;
 static const void *flash_dev = flash_image;
 static unsigned reads, fail_read, reserve_calls, preparations, copies, reboots;
@@ -157,10 +158,11 @@ static void flash_helper_contract(void)
 {
 	fixture(sizeof(flash_image), LONG_IMAGE_CRC);
 	uint32_t crc = 0;
+	uint8_t scratch[OTA_FLASH_PAGE_SIZE];
 #if OTA_LEGACY_CRC32
-	crc = esb_ota_flash_compute_crc32(flash_base, sizeof(flash_image), ota.page_buf);
+	crc = esb_ota_flash_compute_crc32(flash_base, sizeof(flash_image), scratch);
 #else
-	assert(esb_ota_flash_compute_crc32(flash_base, sizeof(flash_image), ota.page_buf, &crc) == 0);
+	assert(esb_ota_flash_compute_crc32(flash_base, sizeof(flash_image), scratch, &crc) == 0);
 #endif
 	assert(crc == LONG_IMAGE_CRC);
 #if !OTA_LEGACY_CRC32
@@ -168,7 +170,7 @@ static void flash_helper_contract(void)
 	fail_read = 2;
 	read_error = -ETIMEDOUT;
 	crc = UINT32_C(0x12345678);
-	assert(esb_ota_flash_compute_crc32(flash_base, sizeof(flash_image), ota.page_buf, &crc) == -ETIMEDOUT);
+	assert(esb_ota_flash_compute_crc32(flash_base, sizeof(flash_image), scratch, &crc) == -ETIMEDOUT);
 	assert(crc == UINT32_C(0x12345678)); /* No partial CRC is published. */
 #endif
 }

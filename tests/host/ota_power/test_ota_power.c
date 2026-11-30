@@ -11,13 +11,18 @@
 #include "system/power_request.h"
 #include <zephyr/sys/atomic.h>
 #include "connection/tracker_event_protocol.h"
+#include "connection/raw_retx.h"
+#include "system/esb_ota_flash.h"
 #include "../led_feedback_stub.h"
 static struct led_token pairing;
 static bool timeout_reported;
 
-#define LOG_INF(...) ((void)0)
+static inline void log_info(const char *format, ...) { (void)format; }
+#define LOG_INF(...) log_info(__VA_ARGS__)
 #define LOG_DBG(...) ((void)0)
 #define LOG_WRN(...) ((void)0)
+#define BIT(n) (1U << (n))
+#define atomic_clear(value) atomic_set(value, 0)
 #define LOG_ERR(...) ((void)0)
 #define CONFIG_BUILD_OUTPUT_UF2 1
 #define CONFIG_DELAY_SLEEP_ON_STATUS 1
@@ -25,6 +30,8 @@ static bool timeout_reported;
 #define ADAFRUIT_BOOTLOADER 0
 #endif
 #define CONFIG_DISABLE_SENSOR_GPIOS_ON_SHUTDOWN 0
+#define NRF_ABS_PIN_LOG_FMT "%u"
+#define NRF_ABS_PIN_LOG_ARGS(node) 0U
 #define DT_NODE_HAS_PROP(node, prop) 0 /* fixture board has no external regulator */
 #define CHARGER_STAT_EXISTS 0
 static unsigned irq_depth;
@@ -41,7 +48,6 @@ static void irq_unlock(unsigned key)
 	irq_depth = key;
 	irq_locked = irq_depth != 0;
 }
-#define OTA_FLASH_PAGE_SIZE 4096
 #define BOARD_TARGET_STRING "host-tracker"
 static uint32_t sys_get_le32(const uint8_t *p)
 { return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -150,12 +156,28 @@ static int sensor_tcal_heated_abort(int reason)
 static bool flash_ready;
 static int flash_mutations, flash_result, crc_result;
 static uint32_t crc_value;
-static bool esb_ota_flash_ready(void) { return flash_ready; }
+static size_t flash_last_write_len;
+static uint8_t flash_last_write[OTA_FLASH_PAGE_SIZE];
+
+static size_t flash_get_write_block_size(const void *dev) { return 4; }
+static const void *flash_dev;
+int esb_ota_flash_erase_page(uint32_t addr) { return 0; }
+int esb_ota_flash_write_page(uint32_t addr, const uint8_t *data, size_t len)
+{
+	flash_mutations++;
+	if (flash_result) return flash_result;
+	assert((addr & 3U) == 0 && ((uintptr_t)data & 3U) == 0 && (len & 3U) == 0);
+	assert(len <= sizeof(flash_last_write));
+	memcpy(flash_last_write, data, len);
+	flash_last_write_len = len;
+	return 0;
+}
+bool esb_ota_flash_ready(void) { return flash_ready; }
 #if OTA_USE_MCUBOOT
 static int region_result;
-static int esb_ota_flash_mcuboot_region(uint32_t *base, uint32_t *capacity)
+int esb_ota_flash_mcuboot_region(uint32_t *base, uint32_t *capacity)
 { *base = 0x80000; *capacity = 0x60000; return region_result; }
-static int esb_ota_flash_prepare_mcuboot_slot(void)
+int esb_ota_flash_prepare_mcuboot_slot(void)
 { flash_mutations++; return flash_result; }
 #endif
 static void (*suspend_observer)(void);
@@ -249,6 +271,9 @@ bool esb_ota_is_active(void);
 static int prepare_upgrade(void);
 
 static bool connection_get_ota_suppressed(void) { return ota_suppressed; }
+#if CONFIG_CONNECTION_RAW_COLLECTION
+static void connection_set_ota_suppressed(bool enabled) { ota_suppressed = enabled; }
+#endif
 static bool configure_system_off_body(bool allow_imu_failure);
 static bool configure_system_off(bool allow_imu_failure)
 {
@@ -295,20 +320,20 @@ static void sys_reboot(int mode)
 	if (fault_reset_expected) longjmp(fault_reset, 1);
 }
 #if OTA_USE_MCUBOOT
-static int esb_ota_flash_request_mcuboot_upgrade(void) { return prepare_upgrade(); }
+int esb_ota_flash_request_mcuboot_upgrade(void) { return prepare_upgrade(); }
 #else
-static int esb_ota_flash_prepare_bootloader_settings(uint32_t base, uint32_t size, uint8_t *buffer)
+int esb_ota_flash_prepare_bootloader_settings(uint32_t base, uint32_t size, uint8_t *buffer)
 {
 	(void)base; (void)size; (void)buffer;
 	return prepare_upgrade();
 }
-static void esb_ota_flash_copy_and_reset(uint32_t base, uint32_t target, uint32_t size)
+void esb_ota_flash_copy_and_reset(uint32_t base, uint32_t target, uint32_t size)
 {
 	(void)base; (void)target; (void)size;
 	copies++;
 }
 #endif
-static int esb_ota_flash_compute_crc32(uint32_t base, uint32_t size, uint8_t *buffer,
+int esb_ota_flash_compute_crc32(uint32_t base, uint32_t size, uint8_t *buffer,
 				     uint32_t *result)
 {
 	(void)base; (void)size; (void)buffer;
@@ -319,17 +344,34 @@ static void ota_update_led(void);
 static void ota_send_status(void) { status_sends++; ota_update_led(); }
 #define WDT_CHANNEL_CONNECTION 0
 #define PING_INTERVAL_MS 1000
+#if CONFIG_CONNECTION_RAW_COLLECTION
 static int64_t dc_conn_error_start;
+#endif
 static uint32_t ping_interval_ms;
 static void watchdog_feed(int channel) { (void)channel; }
 static bool connection_hid_output_ready(void) { return false; }
 static bool sensor_output_ready(void) { return true; }
 static void esb_led_connection_facts(struct led_connection_facts *facts) { (void)facts; }
 static void connection_feedback_maintenance_update(void) {}
-static bool connection_raw_collection_active(void) { return false; }
-static void connection_set_data_collection(bool enabled) { (void)enabled; }
-static void connection_set_data_collection_batch(bool enabled, unsigned rate) { (void)enabled; (void)rate; }
+#if CONFIG_CONNECTION_RAW_COLLECTION
+static atomic_t data_collection_active, data_collection_batch_active, raw_snapshot_ready, raw_collection_session;
+static uint16_t raw_sequence, data_collection_batch_rate_hz;
+static bool raw_metadata_sent, raw_metadata_pending, raw_cal_pending, raw_request_token_valid, latest_mag_valid;
+static uint8_t raw_request_mask, raw_request_chunk, raw_cal_pending_mask;
+static int64_t raw_meta_cal_last_ms, raw_collection_start_ms;
+static struct k_spinlock raw_request_lock, latest_mag_lock;
+static unsigned raw_imu_msgq;
+static bool batch_sensor_active;
+static unsigned batch_target_tps;
+#define DC_BATCH_FUSION_TPS 10U
+static void k_msgq_purge(unsigned *queue) { *queue = 0; }
+static void sensor_set_batch_collect(bool enabled, float rate) { batch_sensor_active = enabled; }
+static void test_mode_set_target_tps(uint16_t tps) { batch_target_tps = tps; }
+bool connection_get_data_collection(void);
+bool connection_get_data_collection_batch(void);
+void connection_stop_raw_collection(void);
 static void test_mode_set(bool enabled) { test_active = enabled; }
+#endif
 
 #define memset observe_memset
 #include "production.inc"
@@ -337,8 +379,10 @@ static void test_mode_set(bool enabled) { test_active = enabled; }
 #if OTA_USE_RAM_ENGINE
 static void ota_ram_engine(const struct ota_ram_engine_params *params)
 {
+	assert(flash_mutations == 0);
 	assert(irq_locked && irq_depth && MPU->CTRL == 0);
-	assert(params->image_size == ota.image_size && params->page_buf == ota.page_buf);
+	assert(params->image_size == ota.image_size && params->page_buf == raw_ota_scratch.page);
+	assert(((uintptr_t)params->page_buf & 3U) == 0);
 	assert(params->flash_limit == HOST_EXPECTED_APP_END);
 	ram_engine_irq_disabled = irq_locked;
 	ram_launches++;
@@ -347,13 +391,6 @@ static void ota_ram_engine(const struct ota_ram_engine_params *params)
 }
 #endif
 
-static int esb_ota_flash_flush_page_buf(struct esb_ota_page_buf *pb)
-{
-	flash_mutations++;
-	if (flash_result) return flash_result;
-	*pb->offset = 0;
-	return 0;
-}
 static void *observe_memset(void *destination, int value, size_t size)
 {
 	void *result = memset(destination, value, size);
@@ -449,6 +486,13 @@ static void fixture(void)
 	suspend_observer = NULL;
 	flash_ready = true;
 	flash_mutations = flash_result = crc_result = 0;
+	flash_last_write_len = 0;
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	atomic_clear(&data_collection_active);
+	atomic_clear(&data_collection_batch_active);
+	batch_sensor_active = false;
+	batch_target_tps = 0;
+#endif
 	crc_value = 0x12345678;
 #if OTA_USE_MCUBOOT
 	region_result = 0;
@@ -1345,6 +1389,7 @@ static void put_le32(uint8_t *p, uint32_t value)
 static void begin_packet(uint8_t *packet, uint32_t size)
 {
 	memset(packet, 0, OTA_BEGIN_PACKET_SIZE);
+	packet[0] = ESB_OTA_BEGIN_TYPE;
 	put_le32(&packet[2], size);
 	put_le32(&packet[6], 0x12345678);
 	packet[11] = 1;
@@ -1358,6 +1403,105 @@ static void idle_fixture(void)
 	fixture();
 	memset(&ota, 0, sizeof(ota));
 }
+
+#if CONFIG_CONNECTION_RAW_COLLECTION
+static const uint8_t history_packet[RAW_PACKET_SIZE] = {
+	0x13, 3, 0, 0, [RAW_PACKET_SIZE - 1] = 0xa5,
+};
+
+static void start_raw(bool batch)
+{
+	assert((batch ? connection_set_data_collection_batch(true, 25) :
+		connection_set_data_collection(true)) == 0);
+	if (!batch) {
+		raw_ring_store(history_packet);
+		assert(connection_request_raw_retransmit(0) == 0);
+	}
+}
+
+static void assert_raw_history(void)
+{
+	const uint8_t *packet = raw_ring_get(0);
+	assert(packet && memcmp(packet, history_packet, sizeof(history_packet)) == 0);
+	assert(!raw_ring_get(RAW_RING_SIZE)); /* Same slot, different stored sequence. */
+	assert(raw_retx.count == 1);
+}
+
+static void assert_raw_stopped(void)
+{
+	assert(!connection_raw_collection_active());
+	assert(!batch_sensor_active && !batch_target_tps && !test_active);
+	assert(connection_set_data_collection(true) == -EBUSY);
+	assert(connection_set_data_collection_batch(true, 25) == -EBUSY);
+	assert(connection_request_raw_retransmit(0) == -EACCES);
+}
+
+static void raw_ota_suppression(void)
+{
+	for (unsigned batch = 0; batch < 2; batch++) {
+		idle_fixture();
+		start_raw(batch);
+		test_active = true;
+		esb_remote_cmd_ota_suppress();
+		assert(!esb_ota_is_active() && connection_get_ota_suppressed());
+		assert_raw_stopped();
+		esb_remote_cmd_ota_unsuppress();
+		assert(!connection_raw_collection_active() && !test_active);
+		test_active = true;
+		esb_remote_cmd_ota_suppress();
+		assert(test_active);
+		esb_remote_cmd_ota_unsuppress();
+		assert(test_active);
+		start_raw(batch);
+	}
+}
+
+static void raw_ota_handoff(void)
+{
+	for (unsigned batch = 0; batch < 2; batch++) {
+		idle_fixture();
+		start_raw(batch);
+		test_active = true;
+		uint8_t begin[OTA_BEGIN_PACKET_SIZE];
+		begin_packet(begin, OTA_FLASH_PAGE_SIZE + 3);
+		flash_ready = false;
+		assert(esb_ota_handle_begin(begin, sizeof(begin)) == (OTA_SUPPORTED ? -EIO : -ENOTSUP));
+		assert(connection_raw_collection_active());
+		if (batch) assert(batch_sensor_active && batch_target_tps == DC_BATCH_FUSION_TPS);
+		else assert_raw_history();
+		if (!OTA_SUPPORTED) continue;
+		flash_ready = true;
+		suspend_observer = assert_raw_stopped;
+		assert(esb_ota_handle_begin(begin, sizeof(begin)) == 0);
+#if !OTA_USE_RAM_ENGINE
+		uint8_t data[OTA_DATA_HEADER_SIZE + OTA_DATA_MAX_PAYLOAD];
+		memset(data, 0x6c, sizeof(data));
+		data[0] = ESB_OTA_DATA_TYPE;
+#if OTA_USE_MCUBOOT
+		put_le32(data + OTA_DATA_HEADER_SIZE, OTA_MCUBOOT_IMAGE_MAGIC);
+#endif
+		for (unsigned seq = 0; ota.bytes_written < ota.image_size; seq++) {
+			data[2] = seq >> 8;
+			data[3] = seq;
+			esb_ota_process_rx_packet(data, sizeof(data));
+			assert(ota.state == OTA_STATE_RECEIVING && ota.next_expected_seq == seq + 1);
+		}
+		assert(flash_mutations == (OTA_USE_MCUBOOT ? 3 : 2));
+		assert(flash_last_write_len == 4);
+		assert(!memcmp(flash_last_write, "\x6c\x6c\x6c\xff", 4));
+		assert(raw_ota_scratch.page[4] == 0x6c); /* Unwritten tail was not cleared. */
+#endif
+		assert(esb_ota_is_active());
+		assert_raw_stopped();
+		esb_ota_request_abort();
+		esb_ota_service();
+		assert(esb_ota_get_status() == OTA_STATUS_IDLE && atomic_get(&ota_reboot_pending));
+		assert_raw_stopped();
+		power_iteration();
+		assert(physical_reboots == 1 && physical_offs == 0);
+	}
+}
+#endif
 
 static void rejected_begin_does_not_own_hardware(void)
 {
@@ -1661,12 +1805,19 @@ static void ram_handoff_serializes_abort(void)
 	}
 	idle_fixture();
 	uint8_t packet[OTA_BEGIN_PACKET_SIZE];
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	start_raw(false);
+#endif
 	begin_packet(packet, 4);
 	raw_quiesce_error = -ETIMEDOUT;
 	assert(esb_ota_handle_begin(packet, sizeof(packet)) == -ETIMEDOUT);
 	assert(!esb_ota_is_active() && !sensor_shutdown_calls && !raw_quiesced);
 	assert(!radio_disables && !ram_launches && !atomic_get(&ota_reboot_pending));
 	assert(esb_ota_handle_data(packet, sizeof(packet)) == -EINVAL && !flash_mutations);
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	assert(connection_get_data_collection());
+	assert_raw_history();
+#endif
 	raw_quiesce_error = 0;
 	assert(esb_ota_handle_begin(packet, sizeof(packet)) == 0);
 	assert(ram_launches == 1 && ram_engine_irq_disabled && MPU->CTRL == 0);
@@ -1912,6 +2063,14 @@ static void manual_wom_entry(void)
 
 int main(void)
 {
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	raw_ota_handoff();
+	raw_ota_suppression();
+#endif
+	if (!OTA_SUPPORTED) {
+		puts("PASS raw collection without OTA support");
+		return 0;
+	}
 	manual_wom_entry();
 	owner_request_dispatch();
 #if HOST_MANUAL_ONLY

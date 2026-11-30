@@ -162,17 +162,12 @@ struct ota_context {
 	bool session_started;
 	uint32_t image_size;
 	uint32_t image_crc32;
-	uint16_t total_packets;
 	uint16_t next_expected_seq;
 	uint32_t bytes_written;
 	uint32_t last_page_erased;      /* Last flash page address that was erased */
 	int64_t  last_data_time;        /* Timestamp of last received data */
 	int64_t  last_status_time;      /* Timestamp of last status report */
 	uint8_t  error_code;
-	char     expected_board[OTA_BOARD_TARGET_MAX];
-
-	/* Page write buffer shared by staging writes and the in-place RAM engine. */
-	uint8_t  page_buf[OTA_FLASH_PAGE_SIZE] __aligned(4);
 	uint16_t page_buf_offset;       /* Current position in page_buf */
 	uint32_t page_buf_flash_addr;   /* Flash address this buffer maps to (staging area) */
 
@@ -193,10 +188,9 @@ static uint32_t ota_feedback_revision;
 static bool ota_feedback_terminal;
 static enum led_semantic ota_feedback_state;
 
-BUILD_ASSERT(offsetof(struct ota_context, page_buf) % __alignof__(uint32_t) == 0,
-	     "OTA page buffer member must be word-aligned");
-BUILD_ASSERT(sizeof(((struct ota_context *)0)->page_buf) >= OTA_FLASH_PAGE_SIZE,
-	     "OTA page buffer member is smaller than one flash page");
+#if !CONFIG_CONNECTION_RAW_COLLECTION
+union raw_ota_scratch raw_ota_scratch;
+#endif
 
 /* ── Forward declarations ────────────────────────────────────────── */
 static void ota_send_status(void);
@@ -214,7 +208,8 @@ static void ota_launch_ram_engine(void);
 
 bool esb_ota_is_active(void)
 {
-	return atomic_get(&ota_reboot_pending) || ota.session_started;
+	/* Cancellation publishes the reboot lock before clearing the session. */
+	return ota.session_started || atomic_get(&ota_reboot_pending);
 }
 
 static uint8_t esb_ota_get_status(void)
@@ -411,14 +406,11 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 	ota.last_data_time = k_uptime_get();
 	ota.image_size = image_size;
 	ota.image_crc32 = image_crc32;
-	ota.total_packets = total_packets;
-	ota.next_expected_seq = 0;
-	ota.bytes_written = 0;
-	ota.last_page_erased = 0;
-	ota.page_buf_offset = 0;
 	ota.target_flash_base = OTA_USE_MCUBOOT ? 0 :
 		((flash_base != 0) ? flash_base : OTA_FLASH_BASE);
-	strncpy(ota.expected_board, board_target, OTA_BOARD_TARGET_MAX - 1);
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	connection_stop_raw_collection();
+#endif
 	/* No reboot is prepared here. The session flag now excludes ordinary OFF,
 	 * and resolve serializes release against the power owner's physical gate. */
 	sys_ota_reboot_resolve(false);
@@ -508,9 +500,6 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 	/* Erase first page — deferred to first DATA packet to keep BEGIN fast.
 	 * The erase-ahead logic in handle_data already handles page erasing. */
 	ota.state = OTA_STATE_READY;
-	ota.last_page_erased = 0; /* Nothing erased yet */
-
-	ota.state = OTA_STATE_READY;
 	ota.last_data_time = k_uptime_get();
 
 	LOG_INF("OTA: Ready to receive %u bytes (%u packets)", image_size, total_packets);
@@ -597,7 +586,7 @@ int esb_ota_handle_data(const uint8_t *data, size_t len)
 			chunk = space;
 		}
 
-		memcpy(&ota.page_buf[ota.page_buf_offset], &payload[copied], chunk);
+		memcpy(&raw_ota_scratch.page[ota.page_buf_offset], &payload[copied], chunk);
 		ota.page_buf_offset += chunk;
 		copied += chunk;
 
@@ -672,7 +661,7 @@ int esb_ota_handle_verify(void)
 
 	uint32_t calc_crc;
 	int err = esb_ota_flash_compute_crc32(ota.staging_base, ota.image_size,
-					    ota.page_buf, &calc_crc);
+					    raw_ota_scratch.page, &calc_crc);
 	if (err) {
 		ota.state = OTA_STATE_ERROR;
 		ota.error_code = OTA_STATUS_FLASH_ERROR;
@@ -723,7 +712,7 @@ static int ota_activate_impl(bool *admitted)
 	/* This only computes the settings in RAM. Cancellation can still win. */
 	if (!atomic_get(&ota_abort_requested)) {
 		err = esb_ota_flash_prepare_bootloader_settings(ota.staging_base, ota.image_size,
-							      ota.page_buf);
+							      raw_ota_scratch.page);
 		k_msleep(50);
 	}
 #endif
@@ -1039,7 +1028,7 @@ static int ota_send_fw_info(void)
 static struct esb_ota_page_buf ota_page_buf_view(void)
 {
 	return (struct esb_ota_page_buf){
-		.buf = ota.page_buf,
+		.buf = raw_ota_scratch.page,
 		.offset = &ota.page_buf_offset,
 		.flash_addr = &ota.page_buf_flash_addr,
 		.last_erased = &ota.last_page_erased,
@@ -1101,8 +1090,7 @@ static void ota_launch_ram_engine(void)
 	/* Bootloader settings: CRC16 is computed by the RAM engine after writing. */
 	params.settings_addr = BOOTLOADER_SETTINGS_ADDR;
 
-	/* Reuse the OTA page buffer; its member alignment is asserted above. */
-	params.page_buf = ota.page_buf;
+	params.page_buf = raw_ota_scratch.page;
 
 	/* Stop ESB driver. */
 	LOG_WRN("OTA: Stopping ESB driver");

@@ -11,6 +11,22 @@
 
 #define OTA_FLASH_PAGE_SIZE 4096
 
+#if CONFIG_CONNECTION_RAW_COLLECTION
+#define RAW_RING_SIZE 128
+#define RAW_PACKET_SIZE 52
+#endif
+
+/* The connection thread owns both views. Accepted BEGIN stops collection;
+ * raw cannot restart while OTA holds the scratch space through reboot. */
+union raw_ota_scratch {
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	uint8_t raw_ring[RAW_RING_SIZE][RAW_PACKET_SIZE];
+#endif
+	_Alignas(4) uint8_t page[OTA_FLASH_PAGE_SIZE];
+};
+
+extern union raw_ota_scratch raw_ota_scratch;
+
 struct esb_ota_page_buf {
 	uint8_t *buf;
 	uint16_t *offset;

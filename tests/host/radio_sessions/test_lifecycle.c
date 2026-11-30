@@ -30,7 +30,7 @@ static bool tdma_layout_get(struct tdma_layout *l) { (void)l;return false; }
 
 static jmp_buf iteration_done;
 static unsigned iterations, test_stops, search_calls, ping_calls, ota_calls;
-static bool disconnected, searching, radio_available, hid_available, ota_active, test_enabled;
+static bool disconnected, searching, radio_available, hid_available, test_enabled;
 static bool force_ping;
 static int ping_result;
 static int64_t dc_conn_error_start;
@@ -84,7 +84,6 @@ static int esb_write_ping(uint8_t *data, bool force)
 }
 static void ping_stats_attempt(uint32_t now) {}
 static uint32_t ping_next_periodic_deadline(uint32_t deadline, uint32_t now, uint32_t interval) { return now + interval; }
-static bool esb_ota_is_active(void) { return ota_active; }
 static void esb_ota_service(void)
 {
     if (iterations) longjmp(iteration_done, 1);
@@ -162,6 +161,8 @@ static void tick(int64_t now)
 }
 static void reset(bool batch)
 {
+    ota_active = false;
+    connection_set_ota_suppressed(false);
     connection_set_data_collection(false);
     assert(batch_request(false, 0) == 0);
     now_ms = 100;
@@ -169,8 +170,7 @@ static void reset(bool batch)
     else connection_set_data_collection(true);
     dc_conn_error_start = 0;
     disconnected = searching = radio_available = test_enabled = true;
-    ota_active = force_ping = hid_available = false;
-    connection_set_ota_suppressed(false);
+    force_ping = hid_available = false;
     ping_result = 0;
     ping_resync_requested = ping_server_phase_aligned = 0;
     ping_aligned_interval_ms = 0;
@@ -220,9 +220,20 @@ int main(void)
             ping_result = path == 2 ? -EAGAIN : path == 7 ? -EIO : 0;
             ota_active = path == 3;
             connection_set_ota_suppressed(path == 4);
+            if (path == 3 || path == 4) {
+                connection_set_data_collection(false);
+                assert(batch_request(false, 0) == 0);
+            }
             tick(100);
-            tick(60100); active(batch);
-            tick(60101); stopped();
+            tick(60100);
+            if (path == 3 || path == 4) {
+                assert(!connection_raw_collection_active() && test_enabled && !test_stops);
+                tick(60101);
+                assert(!connection_raw_collection_active() && test_enabled && !test_stops);
+            } else {
+                active(batch);
+                tick(60101); stopped();
+            }
             assert(ping_calls == (force_ping ? 3U : 0U));
             assert(ping_sched_stats.due == (path == 1 || path == 7 ? 3 : 0));
             assert(ping_sched_stats.attempts == (path == 1 || path == 7 ? 3 : 0));
@@ -240,6 +251,6 @@ int main(void)
     tick(120101);
     assert(test_enabled && test_stops == 0);
     assert(!connection_raw_collection_active());
-    puts("lifecycle: full connection loop preserves strict collection timeout, recovery reset, both modes, search/PING/OTA/unready paths and unrelated test sessions");
+    puts("lifecycle: collection timeout, OTA stop, recovery reset, both modes and unrelated test sessions");
     return 0;
 }

@@ -13,6 +13,7 @@
 #include "connection/raw_retx.h"
 #include "sensor/calibration/calibration.h"
 #include "sensor/raw_collection.h"
+#include "system/esb_ota_flash.h"
 #include "../led_feedback_stub.h"
 #define atomic_clear(value) atomic_set(value, 0)
 #define BIT(value) (1U << (value))
@@ -26,6 +27,12 @@ static int64_t now_ms;
 static int64_t k_uptime_get(void) { return now_ms; }
 static void k_msleep(int value) { now_ms += value; }
 static unsigned irq_lock(void) { return 0; }
+#define K_FOREVER (-1)
+#define K_MUTEX_DEFINE(name) unsigned name
+static void k_mutex_lock(unsigned *lock, int timeout) { (void)timeout; ++*lock; }
+static void k_mutex_unlock(unsigned *lock) { assert(*lock); --*lock; }
+static bool esb_ota_is_active(void) { return false; }
+bool connection_get_ota_suppressed(void) { return false; }
 static void irq_unlock(unsigned key) { (void)key; }
 struct k_spinlock { bool held; };
 typedef int k_spinlock_key_t;

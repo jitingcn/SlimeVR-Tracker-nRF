@@ -39,6 +39,7 @@
 #include "tracker_events.h"
 #if CONFIG_CONNECTION_RAW_COLLECTION
 #include "raw_retx.h"
+#include "system/esb_ota_flash.h"
 #endif
 #include "tdma.h"
 #include "build_defines.h"
@@ -672,19 +673,17 @@ static int64_t dc_conn_error_start;
  * authoritative; the bitmap only records whether a slot contains a published
  * packet for the current collection session.
  */
-#define RAW_RING_SIZE 128
-#define RAW_PACKET_SIZE 52 /* Fixed size for raw meta / gyrQuat / cal payloads */
-static uint8_t raw_ring[RAW_RING_SIZE][RAW_PACKET_SIZE];
+union raw_ota_scratch raw_ota_scratch;
 static uint8_t raw_ring_valid_bits[(RAW_RING_SIZE + 7) / 8];
 static uint8_t *raw_ring_get(uint16_t sequence)
 {
 	uint16_t index = sequence % RAW_RING_SIZE;
 	uint8_t mask = (uint8_t)BIT(index & 7U);
 	if ((raw_ring_valid_bits[index >> 3] & mask) == 0
-		|| sys_get_be16(&raw_ring[index][2]) != sequence) {
+		|| sys_get_be16(&raw_ota_scratch.raw_ring[index][2]) != sequence) {
 		return NULL;
 	}
-	return raw_ring[index];
+	return raw_ota_scratch.raw_ring[index];
 }
 
 static void raw_ring_store(const uint8_t packet[RAW_PACKET_SIZE])
@@ -697,7 +696,7 @@ static void raw_ring_store(const uint8_t packet[RAW_PACKET_SIZE])
 	/* Invalidate before overwrite, then publish only after the complete
 	 * packet (including its BE sequence) is in the slot. */
 	*valid_byte &= (uint8_t)~mask;
-	memcpy(raw_ring[index], packet, RAW_PACKET_SIZE);
+	memcpy(raw_ota_scratch.raw_ring[index], packet, RAW_PACKET_SIZE);
 	*valid_byte |= mask;
 }
 
@@ -943,8 +942,16 @@ uint32_t connection_get_raw_collection_session(void)
 	return (uint32_t)atomic_get(&raw_collection_session);
 }
 
-void connection_set_data_collection(bool enable)
+/* Serialize ESB command START with the connection owner's OTA handoff. */
+static K_MUTEX_DEFINE(raw_collection_lock);
+
+int connection_set_data_collection(bool enable)
 {
+	k_mutex_lock(&raw_collection_lock, K_FOREVER);
+	if (enable && (esb_ota_is_active() || connection_get_ota_suppressed())) {
+		k_mutex_unlock(&raw_collection_lock);
+		return -EBUSY;
+	}
 	bool was_active = connection_get_data_collection();
 	if (enable && connection_get_data_collection_batch()) {
 		atomic_set(&data_collection_batch_active, 0);
@@ -964,6 +971,8 @@ void connection_set_data_collection(bool enable)
 	if (enable) atomic_set(&data_collection_active, 1);
 	LOG_INF("Data collection %s", enable ? "STARTED" : "STOPPED");
 	connection_feedback_maintenance_update();
+	k_mutex_unlock(&raw_collection_lock);
+	return 0;
 }
 #endif
 
@@ -979,13 +988,20 @@ bool connection_get_data_collection(void)
 #if CONFIG_CONNECTION_RAW_COLLECTION
 int connection_set_data_collection_batch(bool enable, uint16_t rate_hz)
 {
+	k_mutex_lock(&raw_collection_lock, K_FOREVER);
+	if (enable && (esb_ota_is_active() || connection_get_ota_suppressed())) {
+		k_mutex_unlock(&raw_collection_lock);
+		return -EBUSY;
+	}
 	bool was_active = connection_get_data_collection_batch();
 	if (enable && was_active) {
 		if (data_collection_batch_rate_hz != rate_hz) {
 			LOG_WRN("Stop batch collection before changing its rate");
+			k_mutex_unlock(&raw_collection_lock);
 			return -EBUSY;
 		}
 		/* Same-rate retries must not change the session or sensor accumulator. */
+		k_mutex_unlock(&raw_collection_lock);
 		return 0;
 	}
 	if (enable && connection_get_data_collection()) {
@@ -1011,7 +1027,26 @@ int connection_set_data_collection_batch(bool enable, uint16_t rate_hz)
 		LOG_INF("Batch data collection STOPPED");
 	}
 	connection_feedback_maintenance_update();
+	k_mutex_unlock(&raw_collection_lock);
 	return 0;
+}
+
+void connection_stop_raw_collection(void)
+{
+	bool stopped = false;
+	k_mutex_lock(&raw_collection_lock, K_FOREVER);
+	if (connection_get_data_collection()) {
+		connection_set_data_collection(false);
+		stopped = true;
+	}
+	if (connection_get_data_collection_batch()) {
+		connection_set_data_collection_batch(false, 0);
+		stopped = true;
+	}
+	k_mutex_unlock(&raw_collection_lock);
+	if (stopped) {
+		test_mode_set(false);
+	}
 }
 #endif
 
@@ -2029,15 +2064,13 @@ static void connection_thread(void)
 
 #if CONFIG_CONNECTION_RAW_COLLECTION
 		/* Collection lifetime is independent of transport admission: channel
-		 * search, PING retries and OTA can all bypass the sending path. */
+		 * search and PING retries can bypass the sending path. */
 		if (get_status(SYS_STATUS_CONNECTION_ERROR)) {
 			if (connection_raw_collection_active()) {
 				if (dc_conn_error_start == 0) {
 					dc_conn_error_start = now;
 				} else if (now - dc_conn_error_start > 60000) {
-					connection_set_data_collection(false);
-					connection_set_data_collection_batch(false, 0);
-					test_mode_set(false);
+					connection_stop_raw_collection();
 					dc_conn_error_start = 0;
 					LOG_WRN("Data collection auto-stopped (connection error for 60s)");
 				}

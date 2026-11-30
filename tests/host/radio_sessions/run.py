@@ -116,7 +116,7 @@ for name in ("esb_wom_reset", "esb_wom_receive", "esb_wom_process",
     commands.append(function(esb, name))
 registry = block(esb, r"^static const struct esb_remote_cmd esb_remote_cmds\[\] = \{", True)
 actual_handlers = ("esb_remote_cmd_shutdown", "esb_remote_cmd_data_collect_refuse_private",
-                   "esb_remote_cmd_data_collect_on", "esb_remote_cmd_data_collect_batch_on", "esb_remote_cmd_data_collect_batch_off", "esb_remote_cmd_tcal_heated_start", "esb_remote_cmd_set_channel", "esb_remote_cmd_ota_query_info", "esb_remote_cmd_ota_abort")
+                   "esb_remote_cmd_data_collect_on", "esb_remote_cmd_data_collect_batch_on", "esb_remote_cmd_data_collect_batch_off", "esb_remote_cmd_tcal_heated_start", "esb_remote_cmd_set_channel", "esb_remote_cmd_ota_query_info", "esb_remote_cmd_ota_abort", "esb_remote_cmd_ota_suppress")
 for name in actual_handlers:
     commands.append(function(esb, name))
 for name in sorted(set(re.findall(r", (esb_remote_cmd_\w+)\}", registry)) - set(actual_handlers)):
@@ -144,8 +144,9 @@ commands.append("static void host_receiver_restart_body(unsigned *detections, un
                 + "static unsigned host_receiver_restart(void) {\n"
                 + "unsigned detections = 0, continued = 0;\nhost_receiver_restart_body(&detections, &continued);\n"
                 + "return detections + 256 * continued;\n}")
-collection = []
-for name in ("connection_raw_collection_active", "connection_feedback_maintenance_update", "connection_reset_raw_collection", "connection_set_data_collection", "connection_get_data_collection", "connection_set_data_collection_batch", "connection_get_data_collection_batch", "connection_get_data_collection_batch_rate", "connection_send_raw_metadata"):
+raw_lock = re.search(r"^static K_MUTEX_DEFINE\(raw_collection_lock\);", connection, re.MULTILINE)
+collection = [raw_lock.group()] if raw_lock else []
+for name in ("connection_raw_collection_active", "connection_feedback_maintenance_update", "connection_reset_raw_collection", "connection_set_data_collection", "connection_get_data_collection", "connection_set_data_collection_batch", "connection_get_data_collection_batch", "connection_get_data_collection_batch_rate", "connection_stop_raw_collection", "connection_send_raw_metadata"):
     collection.append(function(connection, name))
 collection.insert(3, function(connection, "connection_get_raw_collection_session"))
 # Old API snapshots return void. Adapt only the test observation, not production
