@@ -1233,14 +1233,31 @@ static void test_gyro_standby_odr(void)
 	reset_model(false, false);
 	float accel, gyro;
 	assert(lsm_init(0, 0.005f, INFINITY, &accel, &gyro) == 0);
-	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_SLEEP << 4 | ODR_OFF));
+	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_SLEEP << 4 | ODR_7_5Hz));
 	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == ODR_240Hz && gyro == 0.0f);
 
 	assert(lsm_update_odr(0.005f, 0.005f, &accel, &gyro) == 0);
 	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_HP << 4 | ODR_240Hz));
+	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == (ODR_240Hz << 4 | ODR_240Hz) && gyro == 1.0f / 240.0f);
 	assert(lsm_update_odr(0.005f, INFINITY, &accel, &gyro) == 0);
 	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_SLEEP << 4 | ODR_240Hz));
 	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == ODR_240Hz && gyro == 0.0f);
+
+	unsigned transactions = hw.transactions;
+	assert(lsm_update_odr(0.005f, INFINITY, &accel, &gyro) == 0);
+	assert(hw.transactions == transactions && gyro == 0.0f);
+
+	assert(lsm_update_odr(0.005f, 0.0f, &accel, &gyro) == 0);
+	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_HP << 4 | ODR_OFF));
+	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == ODR_240Hz && gyro == 0.0f);
+
+	assert(lsm_update_odr(0.005f, INFINITY, &accel, &gyro) == 0);
+	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_SLEEP << 4 | ODR_7_5Hz));
+	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == ODR_240Hz && gyro == 0.0f);
+
+	assert(lsm_update_odr(0.005f, 1.0f, &accel, &gyro) == 0);
+	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_HP << 4 | ODR_7_5Hz));
+	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == (ODR_7_5Hz << 4 | ODR_240Hz) && gyro == 1.0f / 7.5f);
 }
 
 static void test_consecutive_unknown_tags(void)

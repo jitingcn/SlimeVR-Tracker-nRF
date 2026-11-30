@@ -405,15 +405,15 @@ int lsm_update_odr(float accel_period_s, float gyro_period_s, float *accel_actua
 
 	// Calculate gyro
 	// Note: freq_scale adjusts the actual output rate but does NOT affect ODR register selection
-	if (gyro_period_s <= 0) // off
+	if (gyro_period_s <= 0) // power-down
 	{
 		gyro_mode = OP_MODE_G_HP;
 		gyro_period_s = 0;
 	} else if (gyro_period_s == INFINITY) // sleep
 	{
 		gyro_mode = OP_MODE_G_SLEEP;
-		if (last_gyro_odr != 0xff)
-			gyro_odr_bits = last_gyro_odr;
+		// ODR_G = 0 powers down the gyro even if OP_MODE_G selects sleep.
+		gyro_odr_bits = last_gyro_odr >= ODR_7_5Hz && last_gyro_odr <= ODR_7_68kHz ? last_gyro_odr : ODR_7_5Hz;
 		gyro_period_s = 0;
 	} else {
 		gyro_mode = OP_MODE_G_HP;
