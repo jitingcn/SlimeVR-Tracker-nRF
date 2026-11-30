@@ -107,9 +107,8 @@ static void reboot_counter_write(uint8_t value) { counter_writes.push_back(value
 static bool button_read() { return false; }
 static bool dock_read() { return false; }
 static int system_uptime_since_boot_ms() { return 0; }
-static void esb_reset_pair() {}
+static int esb_user_pair() { return 0; }
 static void k_msleep(int) {}
-static void k_usleep(int) {}
 void led_startup() {} // LED output is covered by the boot/worker fixture.
 static uint8_t applied_reset_mode;
 static void sys_reset_mode(uint8_t mode) { applied_reset_mode = mode; }

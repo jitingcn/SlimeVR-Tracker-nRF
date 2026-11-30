@@ -80,8 +80,10 @@ int main(void)
 	led_startup();
 
 	uint8_t reboot_counter = reboot_counter_read();
+#if USER_SHUTDOWN_ENABLED
 	bool booting_from_shutdown
 		= !reboot_counter && (reset_pin_reset || button_read()); // 0 means from user shutdown or failed ram validation
+#endif
 
 	if (button_read()) {
 		while (button_read()) {
@@ -89,8 +91,7 @@ int main(void)
 #if CONFIG_USER_EXTRA_ACTIONS
 				LOG_INF("Button long hold timeout, continuing boot");
 #else
-				LOG_INF("Pairing requested");
-				esb_reset_pair();
+				esb_user_pair();
 #endif
 				break;
 			}
@@ -141,10 +142,6 @@ int main(void)
 		sys_user_shutdown();
 	}
 #endif
-
-	if (!booting_from_shutdown) {
-		k_usleep(60);
-	}
 
 	sys_reset_mode(reset_mode);
 #if CONFIG_CUSTOMER_INFO

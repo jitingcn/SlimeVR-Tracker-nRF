@@ -72,8 +72,6 @@ void esb_set_addr_paired(void);
 
 int esb_set_pair(uint64_t addr);
 
-void esb_pair(void);
-void esb_reset_pair(void);
 int esb_clear_pair(void);
 int esb_user_pair(void);
 int esb_user_set_enabled(bool enabled);

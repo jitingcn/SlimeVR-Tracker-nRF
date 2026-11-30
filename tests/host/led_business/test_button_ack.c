@@ -72,7 +72,7 @@ static void sys_reset_mode(unsigned mode)
 	publish_result(reset_result);
 }
 #else
-static void esb_reset_pair(void) { ++pair_requests; }
+static int esb_user_pair(void) { ++pair_requests; return 0; }
 #endif
 static void tracker_event_notice(uint8_t kind, uint8_t phase, uint8_t detail)
 {

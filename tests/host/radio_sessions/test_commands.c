@@ -143,13 +143,9 @@ static void k_msleep(int ms)
 static void clocks_request_start(int delay) {}
 static inline void clocks_request_start_internal(uint32_t delay, bool init_lf) {}
 static void clock_init_external_async(void) {}
-static unsigned pair_calls, init_calls;
-static int init_error;
-static bool usb_connected;
-static void esb_pair(void) { pair_calls++; esb_conn_state = 1; }
-static int esb_initialize(bool init) { init_calls++; return init_error; }
+static void esb_pair(bool allow_automatic_pair) { esb_conn_state = 1; }
 static bool test_mode_get(void) { return false; }
-static int get_status(int status) { return usb_connected && status == SYS_STATUS_USB_CONNECTED ? status : 0; }
+static int get_status(int status) { return 0; }
 static void set_status(int status, bool value) {}
 static int get_ping_interval_ms(void) { return 997; }
 int sys_command_shutdown(void);
@@ -575,47 +571,9 @@ static void test_wom_enter(void)
     puts("commands: deferred WOM entry admission, terminal errors and action-only duplicate cache");
 }
 
-#if CONFIG_CONNECTION_OVER_HID
-static void test_hid_startup(void)
-{
-    usb_connected = true;
-    unsigned saved_stop_after = stop_after;
-    esb_conn_state = ESB_ST_PAIRING;
-    run_wom_owner();
-    assert(!pair_calls && !init_calls);
-
-    retained_state.paired_addr[0] = 1;
-    run_wom_owner();
-    assert(pair_calls == 1 && init_calls == 1 && paired_addr[0] == 1);
-
-    esb_conn_state = ESB_ST_PAIRING;
-    paired_addr[0] = 2; /* Explicit set must not be overwritten by startup. */
-    init_error = -EIO;
-    run_wom_owner();
-    assert(pair_calls != 1 && init_calls == pair_calls && paired_addr[0] == 2);
-    assert(esb_conn_state == ESB_ST_PAIRING);
-    init_error = 0;
-    run_wom_owner();
-    assert(esb_conn_state != ESB_ST_PAIRING);
-
-    unsigned attempts = pair_calls;
-    esb_conn_state = ESB_ST_PAIRING;
-    paired_addr[0] = 0;
-    pairing_request = 1;
-    run_wom_owner();
-    assert(pair_calls == attempts + 1 && !paired_addr[0]);
-    pairing_request = 0;
-    retained_state.paired_addr[0] = 0;
-    usb_connected = false;
-    stop_after = saved_stop_after;
-}
-#endif
 
 int main(void)
 {
-#if CONFIG_CONNECTION_OVER_HID
-    test_hid_startup();
-#endif
     tdma_command_result = -EBUSY;
     assert(esb_remote_command_execute(ESB_PONG_FLAG_TDMA_OFF) == -EBUSY && !tdma_command_on);
     tdma_command_result = 0;

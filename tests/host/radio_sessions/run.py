@@ -213,7 +213,15 @@ start = pong.index("\t\t/* NORMAL stages layouts; profile 1 keeps its own schedu
 end = pong.index("\n\n\t\tif (pong_flags == ESB_PONG_FLAG_WOM_CONTROL)", start)
 channels += "\nstatic void receive_schedule(uint8_t pong_flags) {\nconst struct esb_payload *payload = &rx_payload;\n" + pong[start:end] + "\n}\n"
 channels += "\n" + function(esb, "esb_send_pair_step")
-channels += "\n" + function(esb, "esb_pair")
+channels += "\n" + "\n".join(function(esb, name) for name in (
+    "esb_reset_pair", "esb_set_pair", "esb_pair", "esb_clear_pair", "esb_user_pair"))
+owner = function(esb, "esb_thread")
+restore_start = owner.index("\tk_mutex_lock(&esb_radio_lock")
+restore_end = owner.index("\n\tif (IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH)", restore_start)
+pair_poll = block(owner, r"^\t\tif \(!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING\) \{")
+channels += "\n#if CONFIG_CONNECTION_OVER_HID\n"
+channels += "static void restore_pair(void) {\n" + owner[restore_start:restore_end] + "}\n"
+channels += "static void poll_pair(int64_t start_time) {\n" + pair_poll + "\n}\n#endif\n"
 channels += "\n" + function(esb, "esb_led_connection_facts")
 channels += "\nstatic void host_receiver_restart_body(unsigned *detections, unsigned *continued) {\n"
 channels += "bool receiver_clock_restarted = true;\n#define receiver_restart_detections (*detections)\n"
@@ -292,21 +300,24 @@ int main(void) {
     return 0;
 }
 ''')
-    for name in ("payload", "tx_failures", "commands", "collection", "recovery", "channels", "lifecycle"):
+    for name in ("payload", "tx_failures", "commands", "collection", "recovery", "channels", "pairing", "lifecycle"):
         if os.environ.get("RADIO_CASE") not in (None, name):
             continue
         binary = temporary / name
+        fixture = "channels" if name == "pairing" else name
         command = shlex.split(os.environ.get("CC", "cc")) + [
             "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-g", "-O1",
             "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
             "-I", str(temporary), "-I", str(SRC), "-I", str(HERE / "../raw_collection"),
-            str(event_payload if name == "payload" else HERE / f"test_{name}.c"), "-lm", "-o", str(binary),
+            str(event_payload if name == "payload" else HERE / f"test_{fixture}.c"), "-lm", "-o", str(binary),
         ]
-        if name == "channels":
+        if fixture == "channels":
             command.append("-Wno-unused-variable")  # Partial production state extraction.
+        if name == "pairing":
+            command.append("-DCONFIG_CONNECTION_OVER_HID=1")
         subprocess.run(command, check=True)
-        subprocess.run([str(binary)], check=True)
+        subprocess.run([str(binary)] + (["--pairing"] if name == "pairing" else []), check=True)
         if name == "commands":
             subprocess.run(command + ["-DCONFIG_SENSOR_TCAL_HEATED=1"], check=True)
             subprocess.run([str(binary)], check=True)

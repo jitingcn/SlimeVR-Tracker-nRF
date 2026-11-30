@@ -1443,8 +1443,7 @@ static void button_thread(void)
 #if CONFIG_USER_EXTRA_ACTIONS
 					LOG_INF("Button hold timeout, shutdown canceled");
 #else
-					LOG_INF("Pairing requested");
-					esb_reset_pair();
+					esb_user_pair();
 #endif
 					button_press_cancel(original_press_time);
 				} else if (err == 0) { // shutting down or rebooting
@@ -1752,9 +1751,8 @@ void sys_reset_mode(uint8_t mode)
 		sensor_request_calibration();
 		break;
 #endif
-	case 2: // Reset mode pairing reset
-		LOG_INF("Pairing reset requested");
-		esb_reset_pair();
+	case 2: // Reset mode pairing request
+		esb_user_pair();
 		break;
 #if DFU_EXISTS // Using DFU bootloader
 #if !defined(CONFIG_BOARD_STYRIA_MINI_UF2)

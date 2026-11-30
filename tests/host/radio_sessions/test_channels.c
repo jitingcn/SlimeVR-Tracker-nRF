@@ -36,7 +36,8 @@ static uint32_t radio_session_generation;
 static bool pair_ack_pending, clock_status;
 static bool own_pong_seen, pairing_search_active, radio_user_disabled;
 static uint32_t pairing_request;
-static int persistence_error, channel_error, clock_start_error;
+static int esb_radio_lock;
+static int persistence_error, channel_error, clock_start_error, radio_init_error;
 static unsigned clock_start_calls, clock_cold_starts, pair_payload_writes;
 static unsigned pair_stop_attempts, pair_guarded_stops, pair_sleep_attempts, pair_sleep_guarded;
 static bool interrupt_pair_prepare, interrupt_pair_sleep;
@@ -202,7 +203,8 @@ static uint8_t crc8_ccitt(uint8_t seed, const uint8_t *data, size_t size) {
     return seed;
 }
 static void watchdog_feed(int channel) { (void)channel; assert(now < 100000); }
-static bool cancel_pair_after_ack;
+static bool cancel_pair_after_ack, clear_at_pair_retry;
+int esb_clear_pair(void);
 void esb_deinitialize(void);
 static void k_msleep(int delay) {
     now += delay;
@@ -221,10 +223,17 @@ static void k_msleep(int delay) {
         cancel_pair_after_ack = false;
         esb_deinitialize();
     }
+    if (clear_at_pair_retry && delay == 100) {
+        clear_at_pair_retry = false;
+        assert(!esb_radio_lock && pairing_search_active && !paired_addr[0]);
+        assert(esb_clear_pair() == 0);
+    }
 }
 static int sys_request_system_off(void) { return 0; }
 static int esb_initialize(bool tx) {
-    (void)tx; esb_initialized = true;
+    (void)tx;
+    esb_initialized = !radio_init_error;
+    if (radio_init_error) return radio_init_error;
     ++radio_session_generation;
     radio_channel = retained->rf_channel == 128 ? 0 :
         retained->rf_channel == 0xff ? RADIO_RF_CHANNEL : retained->rf_channel;
@@ -267,7 +276,11 @@ static int esb_start_tx(void) {
 static int sys_write(unsigned id, void *dst, const void *src, size_t len) {
     assert(!irq_depth);
     assert(id == RF_CHANNEL_ID || id == PAIRED_ID);
-    if (id == RF_CHANNEL_ID) ++writes; else ++address_writes;
+    if (id == RF_CHANNEL_ID) ++writes;
+    else {
+        assert(esb_radio_lock);
+        ++address_writes;
+    }
     if (!persistence_error) memcpy(dst, src, len);
     return persistence_error;
 }
@@ -293,6 +306,12 @@ void set_status(enum sys_status status, bool value) {
 int get_status(enum sys_status status) { return status_state & status; }
 #include "relay_off.h"
 #include "channels.inc"
+
+static void start_discovery(void) {
+    esb_conn_state = ESB_ST_PAIRING;
+    set_status(SYS_STATUS_USB_CONNECTED, false);
+    esb_pair(true);
+}
 /* Model the production stop guard; the native clock tests exercise the real
  * onoff manager and ISR path. */
 static void clocks_stop(void) {
@@ -369,10 +388,11 @@ static void reset(uint8_t home) {
     pair_provisional = pairing_search_active = false;
     channel_confirm_capable = channel_legacy_peer = channel_confirmed = false;
     ping_channel_confirm_sent = false; abort_requests = 0;
-    cancel_pair_after_ack = false;
+    cancel_pair_after_ack = clear_at_pair_retry = false;
+    pairing_request = 0;
     pair_ack_at = -1;
     pair_probe_count = pair_probe_limit = 0;
-    channel_error = persistence_error = clock_start_error = 0;
+    channel_error = persistence_error = clock_start_error = radio_init_error = 0;
     clock_start_calls = clock_cold_starts = pair_payload_writes = 0;
     pair_stop_attempts = pair_guarded_stops = pair_sleep_attempts = pair_sleep_guarded = 0;
     interrupt_pair_prepare = interrupt_pair_sleep = false;
@@ -810,6 +830,86 @@ static void proof_during_channel_hold(void) {
     assert(storage.rf_channel == 84 && !writes);
 }
 
+#if CONFIG_CONNECTION_OVER_HID
+static void reset_pair_boot(void) {
+    reset(84);
+    memset(paired_addr, 0, sizeof(paired_addr));
+    esb_conn_state = ESB_ST_PAIRING;
+    esb_initialized = false;
+    pair_target = 0xff;
+    registered_at = -1;
+    pair_probe_limit = 1;
+}
+
+static void pairing_user_intent(void) {
+    for (unsigned after_restore = 0; after_restore < 2; ++after_restore) {
+        reset_pair_boot();
+        if (after_restore) {
+            restore_pair();
+            radio_init_error = -EIO;
+            poll_pair(now);
+            assert(!esb_initialized && esb_conn_state == ESB_ST_PAIRING && paired_addr[0] == 0x5a);
+            radio_init_error = 0;
+            poll_pair(now);
+            assert(esb_initialized && esb_conn_state == ESB_ST_PAIRED && !pair_payload_writes);
+        }
+        assert(esb_user_pair() == 0);
+        uint32_t request = pairing_request;
+        assert(request && !paired_addr[0] && !address_writes);
+        assert(storage.paired_addr[0] == 0x5a);
+        if (!after_restore) restore_pair();
+        radio_user_disabled = true;
+        poll_pair(now);
+        assert(pairing_request == request && !paired_addr[0] && !pair_payload_writes);
+        radio_user_disabled = false;
+        poll_pair(now);
+        assert(!pairing_request && pair_payload_writes == 3 && !address_writes);
+        assert(storage.paired_addr[0] == 0x5a);
+    }
+
+    for (unsigned after_restore = 0; after_restore < 2; ++after_restore) {
+        reset_pair_boot();
+        if (after_restore) restore_pair();
+        assert(esb_user_pair() == 0 && pairing_request);
+        assert(esb_clear_pair() == 0);
+        if (!after_restore) restore_pair();
+        assert(!pairing_request && address_writes == 1);
+        const uint8_t empty[8] = {0};
+        assert(memcmp(storage.paired_addr, empty, sizeof(empty)) == 0);
+        assert(memcmp(paired_addr, empty, sizeof(empty)) == 0);
+        poll_pair(now - 1000);
+        assert(!esb_initialized && !pair_payload_writes);
+        set_status(SYS_STATUS_USB_CONNECTED, false);
+        poll_pair(now - 750);
+        assert(!pair_payload_writes);
+        poll_pair(now - 751);
+        assert(pair_payload_writes == 3);
+    }
+
+    reset_pair_boot();
+    assert(esb_user_pair() == 0 && pairing_request);
+    pair_payload_fail_step = 0;
+    clear_at_pair_retry = true;
+    poll_pair(now);
+    assert(!clear_at_pair_retry && !pairing_search_active && !pair_ack_pending);
+    assert(!esb_initialized && !pairing_request && address_writes == 1);
+    poll_pair(now - 1000);
+    assert(pair_payload_writes == 1 && !esb_radio_lock);
+
+    reset_pair_boot();
+    assert(esb_user_pair() == 0 && pairing_request);
+    uint8_t checksum = crc8_ccitt(0x07, (const uint8_t *)NRF_FICR->DEVICEADDR, 6);
+    uint64_t set_address = 0x123456789abc0700ULL | (checksum ? checksum : 8);
+    assert(esb_set_pair(set_address ^ 1) == -EINVAL && pairing_request && !address_writes);
+    assert(esb_set_pair(set_address) == 0 && !pairing_request && address_writes == 1);
+    restore_pair();
+    poll_pair(now);
+    assert(esb_conn_state == ESB_ST_PAIRED && tracker_id == 7 && !pair_payload_writes);
+    assert(memcmp(storage.paired_addr, &set_address, sizeof(set_address)) == 0);
+    puts("pairing: retained restore order, USB admission, clear cancellation and manual set PASS");
+}
+#endif
+
 static void pairing_clock_failure(void) {
     for (unsigned warm = 0; warm < 2; ++warm) {
         reset(84); memset(paired_addr, 0, sizeof(paired_addr));
@@ -819,7 +919,7 @@ static void pairing_clock_failure(void) {
         /* The warm case models ownership changing before start acquires it. */
         clock_start_error = -EIO;
         unsigned failures = led_test_events[LED_FAILED];
-        esb_pair();
+        start_discovery();
         assert(clock_start_calls == 1);
         assert(pair_payload_writes == 0 && !pair_ack_pending);
         assert(!pairing_search_active && !pair_provisional && !paired_addr[0]);
@@ -838,7 +938,7 @@ static void pairing_clock_send_failure(void) {
         pair_payload_fail_step = step;
         interrupt_pair_retry = true;
         clock_status = false;
-        esb_pair();
+        start_discovery();
         assert(pair_retry_attempts == 1 && pair_retry_stops == 1);
         assert(pair_retry_ack_cleared == 1 && pair_payload_writes == step + 4);
         assert(pair_probe_count == step + 1 && clock_start_calls == 2 && clock_cold_starts == 2);
@@ -855,7 +955,7 @@ static void pairing_clock_interleavings(void) {
     pair_target = 0xff; registered_at = -1; pair_probe_limit = 1;
     clock_status = false;
     interrupt_pair_prepare = interrupt_pair_sleep = true;
-    esb_pair();
+    start_discovery();
     assert(pair_payload_writes == 3 && pair_probe_count == 1);
     assert(pair_stop_attempts == 3 && pair_guarded_stops == 3);
     assert(pair_sleep_attempts == 3 && pair_sleep_guarded == 3);
@@ -873,7 +973,7 @@ static void provisional_pairing(void) {
         reset(85); memset(paired_addr, 0, sizeof(paired_addr));
         pair_target = 85; registered_at = -1;
         unsigned successes = led_test_events[LED_SUCCESS];
-        esb_pair();
+        start_discovery();
         assert(pair_ack_at >= 0 && now >= pair_ack_at && now - pair_ack_at < 200);
         assert(pair_provisional && pairing_search_active);
         assert(paired_addr[1] == 3 && esb_conn_state == ESB_ST_PAIRED);
@@ -883,7 +983,6 @@ static void provisional_pairing(void) {
         assert(facts.pairing && !facts.paired);
         for (unsigned j = 2; j < 8; ++j) assert(paired_addr[j] == 0x77);
         for (unsigned j = 0; j < 8; ++j) assert(storage.paired_addr[j] == 0x5a);
-        esb_initialize(true); /* Connection owner starts the paired pipes. */
         visit(85); dedicated_packet(targets[i]);
         assert(!accept_pong() && atomic_get(&channel_redirect_pending));
         assert(esb_channel_search_poll(false));
@@ -904,7 +1003,7 @@ static void provisional_pairing(void) {
         reset(85); memset(paired_addr, 0, sizeof(paired_addr));
         pair_target = 85; registered_at = -1;
         unsigned successes = led_test_events[LED_SUCCESS];
-        esb_pair(); assert(pair_provisional);
+        start_discovery(); assert(pair_provisional);
         if (timeout) {
             now = pair_confirm_deadline;
             (void)esb_channel_search_poll(false);
@@ -919,7 +1018,7 @@ static void provisional_pairing(void) {
     reset(85); memset(paired_addr, 0, sizeof(paired_addr));
     pair_target = 85; registered_at = -1; cancel_pair_after_ack = true;
     unsigned prior_successes = led_test_events[LED_SUCCESS];
-    esb_pair();
+    start_discovery();
     assert(!cancel_pair_after_ack && !paired_addr[0] && !pair_provisional);
     assert(!esb_initialized && !writes && !address_writes && storage.rf_channel == 85);
     assert(led_test_events[LED_SUCCESS] == prior_successes);
@@ -927,7 +1026,7 @@ static void provisional_pairing(void) {
     reset(85); memset(paired_addr, 0, sizeof(paired_addr));
     pair_target = 85; registered_at = -1;
     unsigned successes = led_test_events[LED_SUCCESS], partials = led_test_events[LED_PARTIAL];
-    esb_pair(); esb_initialize(true); visit(85);
+    start_discovery(); visit(85);
     persistence_error = -EIO; confirm_channel(85);
     assert(led_test_events[LED_PARTIAL] == partials + 1);
     assert(led_test_events[LED_SUCCESS] == successes);
@@ -976,8 +1075,8 @@ static void legacy_compatibility(void) {
     /* Eight-byte legacy pairing identity commits only after valid NORMAL. */
     reset(84); memset(paired_addr, 0, sizeof(paired_addr));
     pair_target = 86; registered_at = -1;
-    esb_pair(); assert(pair_provisional && !address_writes && !writes);
-    esb_initialize(true); visit(86);
+    start_discovery(); assert(pair_provisional && !address_writes && !writes);
+    visit(86);
     normal_packet(0, 1); rx_payload.data[7] = ESB_PONG_FLAG_OTA_QUERY_INFO; packet_crc();
     assert(accept_pong() && channel_legacy_peer);
     assert(!address_writes && !writes);
@@ -1247,7 +1346,7 @@ static void scan_sequences(void) {
         reset(home); memset(paired_addr, 0, sizeof(paired_addr));
         pair_target = 0xff; registered_at = -1;
         pair_probe_limit = (count * 2 + 1) * 3;
-        esb_pair();
+        start_discovery();
         assert(pair_probe_count == pair_probe_limit && !pairing_search_active);
         for (unsigned i = 0; i < pair_probe_count; ++i)
             assert(pair_probe_channels[i] == expected[(i / 3) % count]);
@@ -1256,7 +1355,13 @@ static void scan_sequences(void) {
     puts("channels: actual recovery and pairing, all homes, 51 evens, odd home, two wraps PASS");
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+#if CONFIG_CONNECTION_OVER_HID
+    if (argc == 2 && strcmp(argv[1], "--pairing") == 0) {
+        pairing_user_intent();
+        return 0;
+    }
+#endif
     reset(84); now = 0; ping_history_idx = 0;
     memset(ping_history, 0, sizeof(ping_history));
     record_ping_admission(0);

@@ -104,9 +104,11 @@ static bool connection_get_ota_suppressed(void) { return false; }
 static bool test_mode_get(void) { return false; }
 static void reboot_counter_write(int value) { (void)value; }
 static void sys_cancel_WOM_locked(void) { (void)power_request_cancel_wom(&power_requests); }
-static void sys_reset_mode(unsigned mode) { (void)mode; ++reset_requests; }
-#if !CONFIG_USER_EXTRA_ACTIONS
-static void esb_reset_pair(void) { ++pair_requests; }
+static void tracker_reset_mode(uint8_t mode);
+static void sys_reset_mode(uint8_t mode) { ++reset_requests; tracker_reset_mode(mode); }
+static int esb_user_pair(void) { ++pair_requests; return 0; }
+#if CONFIG_USER_EXTRA_ACTIONS
+static void sensor_request_calibration(void) {}
 #endif
 static void tracker_event_notice(uint8_t kind, uint8_t phase, uint8_t detail)
 {
@@ -553,7 +555,6 @@ static bool stby_read(void) { return false; }
 static bool vin_read(void) { return false; }
 static bool vbus_read(void) { return host_vbus_present; }
 static int64_t system_uptime_since_boot_ms(void) { return host_now_ms; }
-static void k_usleep(int microseconds) { (void)microseconds; }
 #define main startup_main
 #include "startup_production.inc"
 #undef main
@@ -709,6 +710,18 @@ static void startup_usb_prevents_unplugged_shutdown(void)
 #endif
 }
 
+static void startup_pairing_actions(void)
+{
+	reset_case(LED_CAP_RGB_PWM);
+	physical_pressed = true;
+	host_vbus_present = true;
+	assert(startup_main() == 0 && host_now_ms == 5001);
+	assert(pair_requests == (CONFIG_USER_EXTRA_ACTIONS ? 0U : 1U));
+	pair_requests = 0;
+	sys_reset_mode(2);
+	assert(pair_requests == 1);
+}
+
 int main(void)
 {
 	qualified_release_preempts_older_click_deadline();
@@ -716,6 +729,7 @@ int main(void)
 	startup_restores_real_state(); startup_preemption_does_not_extend_window();
 	startup_yields_to_real_feedback();
 	startup_usb_prevents_unplugged_shutdown();
+	startup_pairing_actions();
 	held_release_and_complete(); short_hold_release_and_single_click();
 	fresh_input_survives_late_veto(); invisible_output_never_adds_manual_wait();
 	irq_delivery_cannot_split_identity_and_clear();

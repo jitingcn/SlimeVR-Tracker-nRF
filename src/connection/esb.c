@@ -86,8 +86,7 @@ static uint8_t paired_addr[8] = {0};
  * pairing, connection, and error recovery transitions are visible in one
  * place. Radio/data readiness is unchanged: esb_ready() == PAIRED.
  *
- *   PAIRING    - pairing burst to discovery address (entered on boot if
- *                unpaired, or via esb_reset_pair/remote clear)
+ *   PAIRING    - apply a stored address or wait for discovery to start
  *   PAIRED     - paired address active, normal operation
  *   RECOVERING - ping loss detected; ping counter keeps accumulating
  *                failures for the shutdown watchdog, while the flag
@@ -3297,6 +3296,22 @@ static int esb_send_pair_step(uint8_t step)
 	return err;
 }
 
+static void esb_reset_pair(void)
+{
+	pairing_request = 0;
+	bool reset = paired_addr[0] || esb_conn_state != ESB_ST_PAIRING || pairing_search_active;
+	if (reset) {
+		esb_deinitialize();
+		esb_conn_state = ESB_ST_PAIRING;
+		pairing_search_active = false;
+		channel_confirm_capable = false;
+	}
+	memset(paired_addr, 0, sizeof(paired_addr));
+	if (reset) {
+		tracker_events_session_changed();
+	}
+}
+
 int esb_set_pair(uint64_t addr)
 {
 	// Use device address as unique identifier (although it is not actually guaranteed, see datasheet)
@@ -3324,8 +3339,18 @@ int esb_set_pair(uint64_t addr)
 	return err;
 }
 
-void esb_pair(void)
+static void esb_pair(bool allow_automatic_pair)
 {
+	k_mutex_lock(&esb_radio_lock, K_FOREVER);
+#if CONFIG_CONNECTION_OVER_HID
+	allow_automatic_pair = allow_automatic_pair && !get_status(SYS_STATUS_USB_CONNECTED);
+#endif
+	if (radio_user_disabled || esb_conn_state != ESB_ST_PAIRING
+	    || (!paired_addr[0] && !pairing_request && !allow_automatic_pair)) {
+		k_mutex_unlock(&esb_radio_lock);
+		return;
+	}
+
 	// Reset ping state when starting pairing
 	ping_failures = 0;
 	set_status(SYS_STATUS_CONNECTION_ERROR, false);
@@ -3337,7 +3362,6 @@ void esb_pair(void)
 	if (!paired_addr[0]) // zero, no receiver paired
 	{
 		LOG_INF("Pairing");
-		esb_conn_state = ESB_ST_PAIRING;
 		esb_set_addr_discovery();
 		esb_initialize(true);
 		//		timer_init(); // TODO: shouldn't be here!!!
@@ -3363,6 +3387,7 @@ void esb_pair(void)
 		unsigned pair_index = 0;
 		unsigned pair_bursts = 0;
 		uint32_t pair_generation = radio_session_generation;
+		k_mutex_unlock(&esb_radio_lock);
 		while (paired_addr[0] != checksum) {
 			k_mutex_lock(&esb_radio_lock, K_FOREVER);
 			if (!esb_initialized || radio_user_disabled
@@ -3470,9 +3495,7 @@ void esb_pair(void)
 		pair_provisional = true;
 		pairing_search_active = true;
 		pair_confirm_deadline = k_uptime_get() + CONFIG_CONNECTION_TIMEOUT_DELAY;
-		k_mutex_unlock(&esb_radio_lock);
 	}
-	k_mutex_lock(&esb_radio_lock, K_FOREVER);
 	if (!paired_addr[0] || radio_user_disabled) {
 		k_mutex_unlock(&esb_radio_lock);
 		return;
@@ -3488,25 +3511,18 @@ void esb_pair(void)
 	esb_set_addr_paired();
 	esb_conn_state = ESB_ST_PAIRED;
 	clocks_stop();
-	k_mutex_unlock(&esb_radio_lock);
-}
-
-void esb_reset_pair(void)
-{
-	if (paired_addr[0] || esb_conn_state != ESB_ST_PAIRING) {
-		esb_deinitialize(); // make sure esb is off
+	if (esb_initialize(true)) {
 		esb_conn_state = ESB_ST_PAIRING;
-		channel_confirm_capable = false;
-		memset(paired_addr, 0, sizeof(paired_addr));
-		tracker_events_session_changed();
-		LOG_INF("Pairing requested");
 	}
+	k_mutex_unlock(&esb_radio_lock);
 }
 
 int esb_clear_pair(void)
 {
+	k_mutex_lock(&esb_radio_lock, K_FOREVER);
 	esb_reset_pair();
-	int err = sys_write(PAIRED_ID, &retained->paired_addr, paired_addr, sizeof(paired_addr));
+	int err = sys_write(PAIRED_ID, retained->paired_addr, paired_addr, sizeof(paired_addr));
+	k_mutex_unlock(&esb_radio_lock);
 	LOG_INF("Pairing data reset");
 	led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(),
 		err ? LED_PARTIAL : LED_SUCCESS);
@@ -3516,8 +3532,9 @@ int esb_clear_pair(void)
 int esb_user_pair(void)
 {
 	k_mutex_lock(&esb_radio_lock, K_FOREVER);
-	pairing_request = led_request_id();
+	LOG_INF("Pairing requested");
 	esb_reset_pair();
+	pairing_request = led_request_id();
 	led_request_event(LED_OWNER_RADIO, pairing_request, led_event_id(), LED_ACCEPTED);
 	k_mutex_unlock(&esb_radio_lock);
 	return 0;
@@ -4720,21 +4737,12 @@ static void esb_thread(void)
 	}
 
 	while (1) {
-		if (!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING
+		if (!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING) {
 #if CONFIG_CONNECTION_OVER_HID
-		    && (paired_addr[0] || pairing_request ||
-			(!get_status(SYS_STATUS_USB_CONNECTED) && k_uptime_get() - start_time > 750))
+			esb_pair(k_uptime_get() - start_time > 750);
+#else
+			esb_pair(true);
 #endif
-		)
-		{
-			esb_pair();
-			k_mutex_lock(&esb_radio_lock, K_FOREVER);
-			if (!radio_user_disabled && paired_addr[0] && esb_conn_state != ESB_ST_PAIRING) {
-				if (esb_initialize(true)) {
-					esb_conn_state = ESB_ST_PAIRING;
-				}
-			}
-			k_mutex_unlock(&esb_radio_lock);
 		}
 #if defined(CONFIG_SOC_SERIES_NRF54L)
 		/* Stop HFCLK only after a longer idle period without any ESB TX.

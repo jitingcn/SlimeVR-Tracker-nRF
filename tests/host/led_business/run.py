@@ -101,7 +101,8 @@ with tempfile.TemporaryDirectory(prefix="tracker-led-business-") as directory:
     (temporary / "manual_production.inc").write_text(manual_production)
     (temporary / "status_fault_production.inc").write_text(status_fault_production)
     (temporary / "sensor_fault_production.inc").write_text(sensor_fault_production)
-    (temporary / "startup_production.inc").write_text(function(main, "main"))
+    reset_mode = function(system, "sys_reset_mode").replace("void sys_reset_mode", "static void tracker_reset_mode", 1)
+    (temporary / "startup_production.inc").write_text(reset_mode + "\n" + function(main, "main"))
     (temporary / "zephyr").mkdir()
     for header in ("kernel.h", "spinlock.h"):
         (temporary / "zephyr" / header).write_text("#pragma once\n")

@@ -63,7 +63,7 @@ static bool sys_exit_feedback_allowed(bool reboot) { (void)reboot; return true; 
 static bool connection_get_ota_suppressed(void) { return false; }
 static bool test_mode_get(void) { return test_busy; }
 #if !CONFIG_USER_EXTRA_ACTIONS
-static void esb_reset_pair(void) { pairs++; }
+static int esb_user_pair(void) { pairs++; return 0; }
 #endif
 static int sys_request_system_off(void) { requests++; return admission_result; }
 static int sys_request_system_reboot(void) { requests++; return admission_result; }
