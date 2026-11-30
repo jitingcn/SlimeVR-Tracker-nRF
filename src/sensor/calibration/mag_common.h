@@ -40,9 +40,9 @@ typedef struct {
 	float max[3];
 	bool initialized;
 } mag_center_estimator_t;
-/* magBAinv: calibration.c; magneto_progress: cal_mag.c */
 extern float magBAinv[4][3];
-extern uint8_t magneto_progress;
+bool sensor_manual_mag_collecting(void);
+void sensor_start_manual_mag(void);
 
 void magneto_center_reset(mag_center_estimator_t *estimator);
 void magneto_center_update(mag_center_estimator_t *estimator, const float m[3]);

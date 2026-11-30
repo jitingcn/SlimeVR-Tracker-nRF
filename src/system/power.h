@@ -3,6 +3,10 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <zephyr/kernel.h>
+
+/* The terminal sensor suspension lease transfers to this thread. */
+extern const k_tid_t power_thread_id;
 
 /* Return the first bus PM error; already-in-state is successful. */
 int sys_interface_suspend(void);

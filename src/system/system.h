@@ -42,7 +42,7 @@
 #if CONFIG_SENSOR_USE_TCAL
 #define MAIN_GYRO_TEMP_ID 32
 #define MAIN_GYRO_TCAL_POINTS_ID 33
-#define MAIN_GYRO_TCAL_COEFFS_ID 34
+#define MAIN_GYRO_TCAL_COEFFS_ID 34 // Reserved legacy polynomial data; do not reuse.
 #define MAIN_GYRO_TCAL_STATE_ID  35
 #define MAIN_GYRO_TCAL_CORRECTION_ID 36
 #endif

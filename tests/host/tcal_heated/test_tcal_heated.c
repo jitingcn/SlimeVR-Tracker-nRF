@@ -443,15 +443,13 @@ static void published(void)
 	assert(heat.applied && (heat.reason == TCAL_HEATED_STOP_COMPLETE ||
 	                       heat.reason == TCAL_HEATED_STOP_USER));
 	assert(!sensor_tcal_heated_busy() && !imu_reserved && !output_duty);
-	assert(refreshes == 1 && dirty_marks == 4 && scheduled == 1);
+	assert(refreshes == 1 && dirty_marks == 3 && scheduled == 1);
 	assert(model_generation == heat.base_generation + 1);
 	assert(!memcmp(retained->tempCalPoints, expected_points, sizeof(expected_points)));
 	unsigned count = 0;
 	for (int i = 0; i < TCAL_BUFFER_SIZE; i++) count += expected_points[i].temp != 0.0f;
-	assert(retained->tempCalState.count == count && retained->tempCalState.valid);
+	assert(retained->tempCalState.count == count && !retained->tempCalState.valid);
 	assert(retained->tempCalState.degree == 0);
-	for (unsigned i = 0; i < sizeof(retained->tempCalCoeffs) / sizeof(float); i++)
-		near(((float *)retained->tempCalCoeffs)[i], 0);
 	sensor_tcal_heated_finalize();
 	assert(refreshes == 1 && scheduled == 1);
 }
@@ -854,7 +852,6 @@ int main(int argc, char **argv)
 	retained->tempCalState.count = 2;
 	retained->tempCalState.valid = true;
 	retained->tempCalState.degree = 3;
-	retained->tempCalCoeffs[0][0] = 7;
 	memcpy(old_points, retained->tempCalPoints, sizeof(old_points));
 	const char *which = argv[1];
 	if (!strncmp(which, "robust_heated_", sizeof("robust_heated_") - 1)) {
@@ -1493,9 +1490,9 @@ int main(int argc, char **argv)
 			else
 				sensor_tcal_feed_continuous_sample(zero, 35);
 			assert(!tcal_pending_point.valid && refreshes == before_refresh + 1);
-			assert(dirty_marks == before_marks + 4 && expected_model_matches());
+			assert(dirty_marks == before_marks + 3 && expected_model_matches());
 			sensor_tcal_continuous_motion_detected();
-			assert(refreshes == before_refresh + 1 && dirty_marks == before_marks + 4);
+			assert(refreshes == before_refresh + 1 && dirty_marks == before_marks + 3);
 		}
 	} else if (!strcmp(which, "ordinary_start_stop") || !strcmp(which, "ordinary_reset") ||
 		   !strcmp(which, "ordinary_maintenance")) {
@@ -1643,7 +1640,7 @@ int main(int argc, char **argv)
 		unchanged();
 		now_ms++;
 		tcal_accum_feed(bias, 25.51f, false);
-		assert(refreshes == 1 && scheduled == 1 && dirty_marks == 4);
+		assert(refreshes == 1 && scheduled == 1 && dirty_marks == 3);
 		assert(retained->tempCalState.count == 2 && !tcal_accum.active);
 		for (unsigned axis = 0; axis < 3; axis++)
 			near(retained->tempCalPoints[TEMP_TO_IDX(25)].bias[axis],
@@ -1717,16 +1714,16 @@ int main(int argc, char **argv)
 		led_results[LED_PARTIAL] = 0;
 		led_results[LED_SUCCESS] = 0;
 		/* A receipt for another transaction cannot complete this session. */
-		sensor_tcal_feedback_persisted(warm_armed + 1, 0b1111, 0);
+		sensor_tcal_feedback_persisted(warm_armed + 1, 0b111, 0);
 		assert(heat.warm_pending && led_results[LED_PARTIAL] == 0 && led_results[LED_SUCCESS] == 0);
-		/* The three model writes cannot complete without gyroTemp. */
-		sensor_tcal_feedback_persisted(warm_armed, 0b111, 0);
+		/* State and points cannot complete the transaction without gyroTemp. */
+		sensor_tcal_feedback_persisted(warm_armed, 0b011, 0);
 		assert(heat.warm_pending && led_results[LED_PARTIAL] == 0 && led_results[LED_SUCCESS] == 0);
-		/* The fourth receipt completes exactly once as PARTIAL. */
-		sensor_tcal_feedback_persisted(warm_armed, 0b1000, 0);
+		/* The final receipt completes exactly once as PARTIAL. */
+		sensor_tcal_feedback_persisted(warm_armed, 0b100, 0);
 		assert(!heat.warm_pending && heat.feedback.session == 0);
 		assert(led_results[LED_PARTIAL] == 1 && led_results[LED_SUCCESS] == 0);
-		sensor_tcal_feedback_persisted(warm_armed, 0b1111, 0);
+		sensor_tcal_feedback_persisted(warm_armed, 0b111, 0);
 		assert(led_results[LED_PARTIAL] == 1);
 		assert(led_states[LED_HEATED_ACTIVE] > 0 && led_operations >= 2);
 		assert(led_faults == 1 && !led_fault_safety);

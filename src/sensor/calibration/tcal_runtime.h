@@ -60,9 +60,12 @@ typedef enum {
 	TCAL_DIR_FALLING,
 } tcal_temp_direction_t;
 
-/* Shared with calibration.c IMU-cal / clear / status paths */
-extern tcal_temp_direction_t tcal_current_direction;
-extern float tcal_direction_ref_temp;
+/* Caller holds the T-Cal lock for direction and point access. */
+void sensor_tcal_track_direction(float temp);
+void sensor_tcal_reset_direction(void);
+struct TempCalPoint;
+void sensor_tcal_blend_point(const struct TempCalPoint *point, const float measured[3], float bias[3]);
+
 extern float runtime_cal_last_temp;
 
 void update_tcal_state(void);

@@ -162,7 +162,7 @@ void sensor_calibrate_imu(void)
 	}
 
 #if CONFIG_SENSOR_USE_TCAL
-	if (sensor_tcal_get_auto_calibration() && !isnan(avg_temp)) {
+	if (!persist_gyro) {
 		// Auto temperature calibration enabled: save to tcal data points only, don't change gyro bias
 		int temp_err = sys_write(MAIN_GYRO_TEMP_ID, &retained->gyroTemp, &avg_temp, sizeof(avg_temp));
 		if (temp_err < 0) {
@@ -170,17 +170,8 @@ void sensor_calibrate_imu(void)
 		}
 		LOG_INF("T-Cal auto-calibration enabled: saving to tcal data only, not updating gyro bias");
 
-		// Update temperature direction tracking for hysteresis-aware blending
-		if (!isnan(tcal_direction_ref_temp)) {
-			float delta = avg_temp - tcal_direction_ref_temp;
-			if (delta > 0.2f) {
-				tcal_current_direction = TCAL_DIR_RISING;
-			} else if (delta < -0.2f) {
-				tcal_current_direction = TCAL_DIR_FALLING;
-			}
-			// If delta is within ±0.2°C, keep previous direction (noise filter)
-		}
-		tcal_direction_ref_temp = avg_temp;
+		sensor_tcal_lock();
+		sensor_tcal_track_direction(avg_temp);
 
 		// Check if T-Cal coverage is good - if so, skip saving a redundant point
 		tcal_quality_t quality;
@@ -253,46 +244,11 @@ void sensor_calibrate_imu(void)
 			);
 			int idx = TEMP_TO_IDX(avg_temp);
 			if (idx >= 0 && idx < TCAL_BUFFER_SIZE) {
-				sensor_tcal_lock();
-
-				// Hysteresis-aware blending: prefer rising-phase data.
-				// Use tcal_current_direction directly — do not infer from temp comparison.
-				if (retained->tempCalPoints[idx].temp != 0.0f) {
-					float ema_alpha;
-					switch (tcal_current_direction) {
-					case TCAL_DIR_RISING:
-						ema_alpha = TCAL_HYSTERESIS_EMA_RISING;
-						break;
-					case TCAL_DIR_FALLING:
-						ema_alpha = TCAL_HYSTERESIS_EMA_FALLING;
-						break;
-					default:
-						ema_alpha = TCAL_HYSTERESIS_EMA_UNKNOWN;
-						break;
-					}
-					LOG_INF(
-						"T-Cal: Blending with existing point (dir: %s, alpha: %.2f)",
-						tcal_current_direction == TCAL_DIR_RISING    ? "rising"
-						: tcal_current_direction == TCAL_DIR_FALLING ? "falling"
-																	 : "unknown",
-						(double)ema_alpha
-					);
-					for (int axis = 0; axis < 3; axis++) {
-						g_bias[axis]
-							= ema_alpha * g_bias[axis] + (1.0f - ema_alpha) * retained->tempCalPoints[idx].bias[axis];
-					}
-					LOG_INF(
-						"T-Cal: Blended bias: %.5f %.5f %.5f",
-						(double)g_bias[0],
-						(double)g_bias[1],
-						(double)g_bias[2]
-					);
-				} else {
-					retained->tempCalState.count++; // New slot
-				}
-				retained->tempCalPoints[idx].temp = avg_temp;
-				memcpy(retained->tempCalPoints[idx].bias, g_bias, sizeof(g_bias));
-				retained->tempCalState.valid = false; // Invalidate old curve
+				struct TempCalPoint *point = &retained->tempCalPoints[idx];
+				sensor_tcal_blend_point(point, g_bias, g_bias);
+				retained->tempCalState.count += point->temp == 0.0f;
+				point->temp = avg_temp;
+				memcpy(point->bias, g_bias, sizeof(point->bias));
 				sensor_tcal_refresh_model();
 				sensor_tcal_mark_measured_bias();
 				sensor_tcal_unlock();
@@ -304,11 +260,14 @@ void sensor_calibrate_imu(void)
 				}
 
 			} else {
+				sensor_tcal_unlock();
 				LOG_WRN(
 					"T-Cal: Temperature %.2fC is outside the configured calibration range. Point not saved.",
 					(double)avg_temp
 				);
 			}
+		} else {
+			sensor_tcal_unlock();
 		}
 	}
 #endif

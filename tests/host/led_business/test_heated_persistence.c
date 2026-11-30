@@ -3,10 +3,9 @@
 
 #define CONFIG_SENSOR_USE_TCAL 1
 #define K_NO_WAIT ((k_timeout_t)0)
-#define MAIN_GYRO_TCAL_POINTS_ID 1
-#define MAIN_GYRO_TCAL_COEFFS_ID 2
-#define MAIN_GYRO_TCAL_STATE_ID 3
-#define MAIN_GYRO_TEMP_ID 4
+#define MAIN_GYRO_TEMP_ID 32
+#define MAIN_GYRO_TCAL_POINTS_ID 33
+#define MAIN_GYRO_TCAL_STATE_ID 35
 #define LOG_INF(...) ((void)0)
 #define HEAT_OFF_FAILED 3
 #define TCAL_HEATED_STOP_USER 1
@@ -31,13 +30,13 @@ static void k_mutex_unlock(struct k_mutex *mutex)
 static int fs;
 static bool nvs_ready = true;
 static uint16_t failed_id;
-static uint32_t durable[32];
+static uint32_t durable[40];
 static unsigned writes;
 static bool sys_nvs_init(void) { return nvs_ready; }
 static int nvs_write(int *storage, uint16_t id, const void *data, size_t len)
 {
     (void)storage;
-    assert(sys_storage_lock.depth && id < 32 && len == sizeof(uint32_t));
+    assert(sys_storage_lock.depth && id < sizeof(durable) / sizeof(durable[0]) && len == sizeof(uint32_t));
     if (id == failed_id) return -EIO;
     memcpy(&durable[id], data, len);
     ++writes;
@@ -72,7 +71,7 @@ static uint32_t sensor_tcal_model_generation(void) { assert(model_locked); retur
 void sensor_tcal_feedback_persisted(uint32_t identity, uint8_t written_mask, int result);
 #include "production.inc"
 
-static uint32_t points, coefficients, state, gyro_temp;
+static uint32_t points, state, gyro_temp;
 static void reset(void)
 {
     host_reset(LED_CAP_RGB_PWM);
@@ -85,7 +84,7 @@ static void reset(void)
     sys_storage_lock.depth = 0;
     nvs_ready = true; failed_id = 0; writes = 0;
     model_generation = 1;
-    points = 11; coefficients = 22; state = 33;
+    points = 11; state = 33;
     gyro_temp = 45;
     heat.feedback = host_begin(LED_OWNER_TCAL, LED_PROCESSING);
     heat.warm_pending = true;
@@ -96,10 +95,9 @@ static void mark(void)
 {
     sys_warm_transaction_begin();
     sys_warm_feedback_arm(heat.feedback.session);
-    sys_warm_transaction_mark(MAIN_GYRO_TEMP_ID, &gyro_temp, sizeof(gyro_temp));
     sys_warm_transaction_mark(MAIN_GYRO_TCAL_STATE_ID, &state, sizeof(state));
     sys_warm_transaction_mark(MAIN_GYRO_TCAL_POINTS_ID, &points, sizeof(points));
-    sys_warm_transaction_mark(MAIN_GYRO_TCAL_COEFFS_ID, &coefficients, sizeof(coefficients));
+    sys_warm_transaction_mark(MAIN_GYRO_TEMP_ID, &gyro_temp, sizeof(gyro_temp));
     sys_warm_transaction_end(true);
 }
 static void outcome(enum led_semantic terminal)
@@ -112,28 +110,31 @@ static void outcome(enum led_semantic terminal)
 }
 static void coalesce_temperature_last(void)
 {
-    /* Existing background model slots survive an eager gyroTemp write.
-     * Finalization coalesces those slots and appends gyroTemp last. */
-    sys_write_warm(MAIN_GYRO_TCAL_POINTS_ID, &points, &points, sizeof(points));
-    sys_write_warm(MAIN_GYRO_TCAL_COEFFS_ID, &coefficients, &coefficients, sizeof(coefficients));
+    /* An unrelated eager write must preserve state-before-points order. */
+    uint32_t other = 22;
+    sys_write_warm(1, &other, &other, sizeof(other));
     sys_write_warm(MAIN_GYRO_TCAL_STATE_ID, &state, &state, sizeof(state));
+    sys_write_warm(MAIN_GYRO_TCAL_POINTS_ID, &points, &points, sizeof(points));
+    assert(sys_write(1, &other, &other, sizeof(other)) == 0);
+    writes = 0;
     mark();
-    assert(warm_dirty_count == 4);
-    assert(warm_dirty[3].id == MAIN_GYRO_TEMP_ID);
+    assert(warm_dirty_count == 3);
+    assert(warm_dirty[0].id == MAIN_GYRO_TCAL_STATE_ID);
+    assert(warm_dirty[1].id == MAIN_GYRO_TCAL_POINTS_ID);
+    assert(warm_dirty[2].id == MAIN_GYRO_TEMP_ID);
 }
 static void individual_receipts(void)
 {
-    const uint16_t ids[] = {MAIN_GYRO_TCAL_POINTS_ID, MAIN_GYRO_TCAL_COEFFS_ID,
-                           MAIN_GYRO_TCAL_STATE_ID, MAIN_GYRO_TEMP_ID};
-    uint32_t *values[] = {&points, &coefficients, &state, &gyro_temp};
-    for (unsigned i = 0; i < 4; ++i) {
+    const uint16_t ids[] = {MAIN_GYRO_TCAL_STATE_ID, MAIN_GYRO_TCAL_POINTS_ID, MAIN_GYRO_TEMP_ID};
+    uint32_t *values[] = {&state, &points, &gyro_temp};
+    for (unsigned i = 0; i < 3; ++i) {
         sys_warm_transaction_begin();
         sys_warm_feedback_arm(heat.feedback.session);
         sys_warm_transaction_mark(ids[i], values[i], sizeof(*values[i]));
         sys_warm_transaction_end(false);
         assert(sys_flush_warm() == 0);
         assert(writes == i + 1);
-        if (i < 3) {
+        if (i < 2) {
             assert(heat.warm_pending && heat.feedback.session != 0);
             assert(engine.owners[LED_OWNER_TCAL].terminal == LED_NONE);
         }
@@ -145,7 +146,7 @@ static void reenter_receipt(void)
     assert(warm_tcal_receipt_count == 0 && warm_transaction_depth == 0);
     sys_warm_transaction_begin();
     warm_tcal_receipts[warm_tcal_receipt_count++] = (struct warm_tcal_receipt){
-        .identity = heat.feedback.session + 1, .written = 15,
+        .identity = heat.feedback.session + 1, .written = 7,
     };
     sys_warm_transaction_end(false);
 }
@@ -155,8 +156,8 @@ int main(void)
     /* Run the regression first so archived production fails at the false
      * success boundary, not at an incidental queue-size assertion. */
     reset(); coalesce_temperature_last(); failed_id = MAIN_GYRO_TEMP_ID;
-    assert(sys_flush_warm() == -EIO && writes == 3);
-    assert(durable[1] == points && durable[2] == coefficients && durable[3] == state);
+    assert(sys_flush_warm() == -EIO && writes == 2);
+    assert(durable[MAIN_GYRO_TCAL_POINTS_ID] == points && durable[MAIN_GYRO_TCAL_STATE_ID] == state);
     assert(durable[MAIN_GYRO_TEMP_ID] == 0 && warm_dirty_count == 1);
     outcome(LED_APPLIED_NOT_SAVED);
     failed_id = 0;
@@ -165,27 +166,27 @@ int main(void)
 
     reset(); individual_receipts();
     reset(); coalesce_temperature_last();
-    assert(sys_flush_warm() == 0 && writes == 4);
+    assert(sys_flush_warm() == 0 && writes == 3);
     outcome(LED_SUCCESS);
 
     reset(); mark();
     assert(heat.warm_pending && writes == 0 && engine.owners[LED_OWNER_TCAL].terminal == LED_NONE);
     assert(sys_flush_warm() == 0);
-    assert(writes == 4 && durable[1] == points && durable[2] == coefficients && durable[3] == state);
+    assert(writes == 3 && durable[MAIN_GYRO_TCAL_POINTS_ID] == points && durable[MAIN_GYRO_TCAL_STATE_ID] == state);
     assert(durable[MAIN_GYRO_TEMP_ID] == gyro_temp);
     outcome(LED_SUCCESS);
 
-    reset(); mark(); failed_id = MAIN_GYRO_TCAL_COEFFS_ID;
+    reset(); coalesce_temperature_last(); failed_id = MAIN_GYRO_TCAL_STATE_ID;
     assert(sys_flush_warm() == -EIO);
-    assert(durable[1] == points && durable[2] == 0 && durable[3] == state && warm_dirty_count == 1);
-    assert(durable[MAIN_GYRO_TEMP_ID] == gyro_temp);
+    assert(durable[MAIN_GYRO_TCAL_POINTS_ID] == 0 && durable[MAIN_GYRO_TCAL_STATE_ID] == 0 && warm_dirty_count == 3);
+    assert(durable[MAIN_GYRO_TEMP_ID] == 0);
     outcome(LED_APPLIED_NOT_SAVED);
     failed_id = 0;
-    assert(sys_flush_warm() == 0 && durable[2] == coefficients && durable[3] == state);
+    assert(sys_flush_warm() == 0 && durable[MAIN_GYRO_TCAL_POINTS_ID] == points && durable[MAIN_GYRO_TCAL_STATE_ID] == state);
     assert(engine.owners[LED_OWNER_TCAL].terminal == LED_APPLIED_NOT_SAVED);
 
     reset(); mark(); nvs_ready = false;
-    assert(sys_flush_warm() == -EIO && writes == 0 && warm_dirty_count == 4);
+    assert(sys_flush_warm() == -EIO && writes == 0 && warm_dirty_count == 3);
     outcome(LED_APPLIED_NOT_SAVED);
 
     reset(); mark(); ++model_generation;
@@ -197,19 +198,19 @@ int main(void)
     heat.feedback = host_begin(LED_OWNER_TCAL, LED_PROCESSING);
     heat.written_mask = 0;
     ++model_generation; heat.published_generation = model_generation;
-    points = 44; coefficients = 55; state = 66;
+    points = 44; state = 66;
     gyro_temp = 50;
     mark();
     assert(heat.warm_pending && heat.feedback.session != old.session);
     assert(sys_flush_warm() == 0);
-    assert(durable[1] == 44 && durable[2] == 55 && durable[3] == 66);
-    assert(durable[MAIN_GYRO_TEMP_ID] == 50 && writes == 4);
+    assert(durable[MAIN_GYRO_TCAL_POINTS_ID] == 44 && durable[MAIN_GYRO_TCAL_STATE_ID] == 66);
+    assert(durable[MAIN_GYRO_TEMP_ID] == 50 && writes == 3);
     outcome(LED_SUCCESS);
 
     reset(); mark();
     sys_warm_transaction_begin();
     sys_warm_transaction_begin();
-    assert(sys_flush_warm() == 0 && heat.warm_pending && writes == 4);
+    assert(sys_flush_warm() == 0 && heat.warm_pending && writes == 3);
     sys_warm_transaction_end(false);
     assert(heat.warm_pending && sys_storage_lock.depth == 1);
     sys_warm_transaction_end(false);
@@ -226,10 +227,10 @@ int main(void)
     assert(storage_acquisitions == acquisitions + 1);
     sys_warm_transaction_begin();
     warm_tcal_receipts[warm_tcal_receipt_count++] = (struct warm_tcal_receipt){
-        .identity = heat.feedback.session, .written = 15,
+        .identity = heat.feedback.session, .written = 7,
     };
     warm_tcal_receipts[warm_tcal_receipt_count++] = (struct warm_tcal_receipt){
-        .identity = heat.feedback.session + 2, .written = 15,
+        .identity = heat.feedback.session + 2, .written = 7,
     };
     unsigned callbacks = receipt_callbacks;
     acquisitions = storage_acquisitions;
@@ -242,9 +243,9 @@ int main(void)
 
     reset(); mark();
     uint32_t replacement = 99;
-    sys_write_warm(MAIN_GYRO_TCAL_COEFFS_ID, &coefficients, &replacement, sizeof(replacement));
+    sys_write_warm(MAIN_GYRO_TCAL_POINTS_ID, &points, &replacement, sizeof(replacement));
     outcome(LED_APPLIED_NOT_SAVED);
-    assert(sys_flush_warm() == 0 && durable[2] == 99);
+    assert(sys_flush_warm() == 0 && durable[MAIN_GYRO_TCAL_POINTS_ID] == replacement);
     assert(engine.owners[LED_OWNER_TCAL].terminal == LED_APPLIED_NOT_SAVED);
 
     reset(); mark();

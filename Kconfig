@@ -601,13 +601,6 @@ config SENSOR_USE_TCAL
 menu "Temperature Calibration Settings"
 depends on SENSOR_USE_TCAL
 
-config SENSOR_POLY_DEGREE
-    int "Legacy polynomial coefficient storage degree"
-    default 3
-    help
-        Size the legacy polynomial coefficient array in retained memory and NVS.
-        The current MLS calibration does not use these coefficients.
-
 config SENSOR_POLY_TEMP_MIN
     int "Calibration minimum temperature (C)"
     default 10

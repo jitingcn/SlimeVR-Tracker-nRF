@@ -282,8 +282,6 @@ static K_MUTEX_DEFINE(sensor_lifecycle_lock);
 static K_MUTEX_DEFINE(sensor_activity_lock);
 static K_SEM_DEFINE(sensor_loop_gate, 0, 1);
 static atomic_t sensor_loop_stop;
-/* Existing static power thread is the only owner after terminal shutdown. */
-extern const k_tid_t power_thread_id;
 static k_tid_t sensor_suspend_owner;
 enum sensor_thread_role {
 	SENSOR_THREAD_NONE,
@@ -369,9 +367,13 @@ static bool mag_enabled;    // initialized from retained->mag_enabled in sensor_
 static bool mag_calibrated; // true if magnetometer calibration data is valid
 static atomic_t mag_persistence_error;
 /* Closed until the changed magnetic domain has restarted and rebased. */
-static bool skip_fusion_save;
-static bool mag_fusion_restarted;
-static atomic_t mag_fusion_finish_pending;
+enum mag_fusion_state {
+	MAG_FUSION_READY,
+	MAG_FUSION_NEEDS_RESTART,
+	MAG_FUSION_RESTARTED,
+	MAG_FUSION_FINISH_PENDING,
+};
+static atomic_t mag_fusion_state;
 static unsigned int mag_setting_writes;
 static K_MUTEX_DEFINE(mag_fusion_lock);
 #endif
@@ -459,23 +461,22 @@ static void sensor_service_mag_ref(void)
 static void sensor_finish_mag_fusion_restart(bool restarted)
 {
 	k_mutex_lock(&mag_fusion_lock, K_FOREVER);
-	if (skip_fusion_save && restarted) {
-		mag_fusion_restarted = true;
-	}
-	if (skip_fusion_save && mag_fusion_restarted && !mag_setting_writes &&
-	    mag_enabled == retained->mag_enabled) {
-		sensor_fusion_reset_mag_ref();
-		sensor_service_mag_ref();
-		skip_fusion_save = false;
-		mag_fusion_restarted = false;
-		atomic_clear(&mag_fusion_finish_pending);
+	atomic_val_t state = atomic_get(&mag_fusion_state);
+	if (state != MAG_FUSION_READY && (restarted || state == MAG_FUSION_FINISH_PENDING)) {
+		if (!mag_setting_writes && mag_enabled == retained->mag_enabled) {
+			sensor_fusion_reset_mag_ref();
+			sensor_service_mag_ref();
+			atomic_set(&mag_fusion_state, MAG_FUSION_READY);
+		} else {
+			atomic_set(&mag_fusion_state, MAG_FUSION_RESTARTED);
+		}
 	}
 	k_mutex_unlock(&mag_fusion_lock);
 }
 
 static void sensor_service_pending_mag_fusion(void)
 {
-	if (atomic_cas(&mag_fusion_finish_pending, 1, 0)) {
+	if (atomic_get(&mag_fusion_state) == MAG_FUSION_FINISH_PENDING) {
 		sensor_finish_mag_fusion_restart(false);
 	}
 }
@@ -1558,7 +1559,7 @@ void sensor_retained_write(void) // TODO: move to sys?
 	if (atomic_get(&fusion_requests) || sensor_calibration_fusion_stale() ||
 	    sensor_calibration_gyro_reference_pending()
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-	    || skip_fusion_save || mag_setting_writes
+	    || atomic_get(&mag_fusion_state) != MAG_FUSION_READY
 #endif
 	) {
 		/* Never save fusion against a baseline not yet consumed by the sensor. */
@@ -1748,9 +1749,7 @@ static void sensor_invalidate_mag_fusion(bool setting_write)
 	if (setting_write) {
 		mag_setting_writes++;
 	}
-	skip_fusion_save = true;
-	mag_fusion_restarted = false;
-	atomic_clear(&mag_fusion_finish_pending);
+	atomic_set(&mag_fusion_state, MAG_FUSION_NEEDS_RESTART);
 	retained->fusion_id = 0;
 	retained_update();
 	k_mutex_unlock(&mag_fusion_lock);
@@ -1768,7 +1767,7 @@ int sensor_set_mag_enabled(bool enabled)
 		return sensor_operation_result(LED_OWNER_MAG, storage_err, true);
 	}
 
-	if (magneto_progress & 0x80) {
+	if (sensor_manual_mag_collecting()) {
 		LOG_WRN("Magnetometer toggle blocked: mag calibration in progress");
 		return sensor_operation_result(LED_OWNER_MAG, -EBUSY, false);
 	}
@@ -1779,10 +1778,8 @@ int sensor_set_mag_enabled(bool enabled)
 		bool val = enabled;
 		int storage_err = sys_write(MAG_ENABLED_ID, &retained->mag_enabled, &val, sizeof(val));
 		k_mutex_lock(&mag_fusion_lock, K_FOREVER);
-		mag_setting_writes--;
-		if (!mag_setting_writes && skip_fusion_save && mag_fusion_restarted &&
-		    mag_enabled == retained->mag_enabled) {
-			atomic_set(&mag_fusion_finish_pending, 1);
+		if (--mag_setting_writes == 0 && atomic_get(&mag_fusion_state) == MAG_FUSION_RESTARTED) {
+			atomic_set(&mag_fusion_state, MAG_FUSION_FINISH_PENDING);
 		}
 		k_mutex_unlock(&mag_fusion_lock);
 		atomic_set(&mag_persistence_error, storage_err);
@@ -2451,11 +2448,6 @@ static uint64_t total_loop_iterations = 0;
 // Count actual mag samples fed to VQF since last status report (always tracked)
 static uint32_t mag_vqf_updates_since_status = 0;
 static float mag_feed_hz; /* last STATUS_INTERVAL window */
-
-void sensor_mag_ref_reset(void)
-{
-	sensor_fusion_reset_mag_ref();
-}
 
 /* q maps fusion body to earth. Earth up in body is row 3 of R(q).
  * Invert the configured signed permutation (including reflected mag axes)

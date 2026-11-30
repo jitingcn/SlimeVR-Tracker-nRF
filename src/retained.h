@@ -108,8 +108,8 @@ struct retained_data {
 	#define TCAL_BUFFER_SIZE                                                                                               \
 		(int)((CONFIG_SENSOR_POLY_TEMP_MAX - CONFIG_SENSOR_POLY_TEMP_MIN) * CONFIG_SENSOR_POLY_STEPS_PER_DEGREE)
 		struct TempCalPoint tempCalPoints[TCAL_BUFFER_SIZE];
-	float tempCalCoeffs[3][CONFIG_SENSOR_POLY_DEGREE + 1];
 
+	/* NVS key 35 still carries these legacy polynomial fields. */
 	struct {
 		uint16_t count;
 		bool valid;

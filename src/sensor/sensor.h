@@ -57,9 +57,6 @@ bool sensor_get_mag_enabled(void);
 bool sensor_get_mag_available(void);
 bool sensor_get_mag_calibrated(void);
 void sensor_refresh_sensor_ids(void);
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-void sensor_mag_ref_reset(void);
-#endif
 
 /* Fusion policy accessors (backend-agnostic; prefer over vqf_* / eqf_*). */
 #if CONFIG_SENSOR_USE_MAGNETOMETER

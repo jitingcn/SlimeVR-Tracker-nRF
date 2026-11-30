@@ -53,7 +53,14 @@ def main():
     start = runtime.index("/* V2: canonical little-endian words,")
     command = function(runtime, "sensor_tcal_backup_command")
     end = runtime.index(command, start) + len(command)
-    production = "\n\n".join(function(runtime, name) for name in (
+    runtime_header = (ROOT / "src/sensor/calibration/tcal_runtime.h").read_text()
+    direction_start = runtime.index("static tcal_temp_direction_t tcal_current_direction")
+    direction = "\n".join(line for line in runtime_header.splitlines()
+                          if line.startswith("#define TCAL_HYSTERESIS_"))
+    direction += "\n" + runtime_header[runtime_header.index("typedef enum {"):
+                                     runtime_header.index("/* Caller holds the T-Cal lock for direction")]
+    direction += runtime[direction_start:runtime.index("static struct {", direction_start)]
+    production = direction + "\n\n".join(function(runtime, name) for name in (
         "sensor_tcal_refresh_apply_cache", "sensor_tcal_clear_doffset",
         "sensor_tcal_refresh_model", "sensor_tcal_get_apply_mode",
         "sensor_tcal_get_apply_mode_name", "sensor_tcal_runtime_init_from_retained"))
@@ -79,7 +86,6 @@ def main():
     ownership = '#include "ownership.h"\n'
     ownership += runtime[runtime.index("#define TCAL_ACCUM_FLUSH_INTERVAL_MS"):
                          runtime.index("static int64_t runtime_cal_last_time")] + "\n"
-    runtime_header = (ROOT / "src/sensor/calibration/tcal_runtime.h").read_text()
     bias_header = (ROOT / "src/sensor/calibration/bias_collect.h").read_text()
     ownership += re.search(r"^#define BIAS_COLLECT_ACCEL_MOTION_THRESHOLD .*$",
                            bias_header, re.M).group(0) + "\n"

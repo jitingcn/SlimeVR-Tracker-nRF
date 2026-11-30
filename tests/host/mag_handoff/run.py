@@ -540,7 +540,7 @@ mag_acquire_start = sensor.index('\t// Read magnetometer\n')
 # Transition and acquisition bodies are production code; hardware, PM, storage,
 # scheduling and LED leaves are modeled below.
 mag_acquire_end = sensor.index('#if CONFIG_CONNECTION_RAW_COLLECTION', mag_acquire_start)
-transition_test = preamble + r'''
+transition_test = preamble + extract_block(sensor, r'^enum mag_fusion_state\s*\{', semicolon=True) + '\n' + r'''
 #include <errno.h>
 #define CONFIG_SENSOR_TCAL_HEATED 1
 #define CONFIG_SENSOR_USE_TCAL 0
@@ -558,18 +558,17 @@ typedef int atomic_t;
 static int atomic_get(atomic_t *v) { return *v; }
 static void atomic_set(atomic_t *v, int n) { *v=n; }
 static void atomic_clear(atomic_t *v) { *v=0; }
-static bool atomic_cas(atomic_t *v, int old, int next) {
-    if (*v!=old) return false; *v=next; return true;
-}
+typedef int atomic_val_t;
 static bool mag_available=true, mag_enabled, sensor_sensor_init=true, main_ok=true;
-static bool hardware_on, heated_resting, sensor_fusion_init=true, skip_fusion_save, mag_fusion_restarted;
+static bool hardware_on, heated_resting, sensor_fusion_init=true;
 static unsigned mag_setting_writes;
-static atomic_t main_suspended, output_ready, mag_persistence_error, fusion_requests, mag_fusion_finish_pending;
+static atomic_t main_suspended, output_ready, mag_persistence_error, fusion_requests, mag_fusion_state;
 static int mag_fusion_lock;
 #define K_FOREVER 0
 static int k_mutex_lock(int *lock,int timeout) { (void)lock; (void)timeout; return 0; }
 static void k_mutex_unlock(int *lock) { (void)lock; }
-static int magneto_progress, pm_error, restart_error, enable_error;
+static int pm_error, restart_error, enable_error;
+static bool sensor_manual_mag_collecting(void) { return false; }
 static int mag_reads, ref_resets, restart_calls, partial_events, saves, retained_updates;
 static bool calibration_stale, gyro_reference_pending;
 static bool interleave_initialization;
@@ -599,11 +598,11 @@ static int sys_interface_suspend(void) { return pm_error; }
 static int sensor_mag_runtime_enable(void) { if (enable_error) return enable_error; hardware_on=true; return 0; }
 static void sensor_mag_runtime_disable(void) { hardware_on=false; }
 static int sys_write(int id, void *dest, const void *src, size_t n) {
-    assert(id==MAG_ENABLED_ID && skip_fusion_save && retained->fusion_id==0);
+    assert(id==MAG_ENABLED_ID && mag_fusion_state != MAG_FUSION_READY && retained->fusion_id==0);
     if (interleave_initialization) {
         int before=ref_resets;
         sensor_finish_mag_fusion_restart(true);
-        assert(skip_fusion_save && ref_resets==before);
+        assert(mag_fusion_state == MAG_FUSION_RESTARTED && ref_resets==before);
     }
     memcpy(dest,src,n); return 0;
 }
@@ -639,7 +638,7 @@ static float last_fusion_mag;
 static void fusion_init(float g,float a,float m) { (void)g; (void)a; last_fusion_mag=m; restart_calls++; }
 static void rebase_mag(float norm,float dip) { assert(norm==0 && dip==0); ref_resets++; }
 static void save_fusion(void *data) {
-    assert(!skip_fusion_save && !mag_ref_request_pending);
+    assert(mag_fusion_state == MAG_FUSION_READY && !mag_ref_request_pending);
     ((unsigned char *)data)[0]=(unsigned char)(40+ ++saves);
 }
 static struct {void (*init)(float,float,float); void (*rebase_mag)(float,float); void (*save)(void *);} backend={
@@ -687,7 +686,7 @@ int main(void) {
     assert(sensor_set_mag_enabled(true)==-EIO);
     assert(mag_enabled && hardware_on && retained->mag_enabled && !main_suspended);
     assert(last_fusion_mag==.02f && restart_calls==1 && ref_resets==1 && partial_events==1);
-    assert(!skip_fusion_save && retained->fusion_id==0);
+    assert(mag_fusion_state == MAG_FUSION_READY && retained->fusion_id==0);
     sensor_retained_write(); assert(retained->fusion_id==fusion_id && retained->fusion_data[0]==41);
     calibration_stale=true; sensor_retained_write(); assert(retained->fusion_id==0 && saves==1);
     calibration_stale=false; gyro_reference_pending=true;
@@ -704,19 +703,21 @@ int main(void) {
     pm_error=0; restart_error=-EBUSY; pending_samples();
     assert(sensor_set_mag_enabled(true)==-EBUSY);
     assert(mag_enabled && hardware_on && main_suspended && restart_calls==2);
-    assert(skip_fusion_save && retained->fusion_id==0);
+    assert(mag_fusion_state == MAG_FUSION_NEEDS_RESTART && retained->fusion_id==0);
+    sensor_finish_mag_fusion_restart(false); /* Stale fast-path observation after invalidation. */
+    assert(mag_fusion_state == MAG_FUSION_NEEDS_RESTART && ref_resets==2);
     sensor_retained_write(); assert(retained->fusion_id==0 && saves==1);
     restart_error=0; assert(main_imu_restart()==0); assert_discarded();
-    assert(!skip_fusion_save && ref_resets==3);
+    assert(mag_fusion_state == MAG_FUSION_READY && ref_resets==3);
     sensor_retained_write(); assert(retained->fusion_id==fusion_id && saves==2);
     main_suspended=0; mag_enabled=false; hardware_on=false; main_ok=false; retained->mag_enabled=false;
     interleave_initialization=true;
     assert(sensor_set_mag_enabled(true)==0);
     interleave_initialization=false;
-    assert(skip_fusion_save && retained->fusion_id==0);
+    assert(mag_fusion_state == MAG_FUSION_FINISH_PENDING && retained->fusion_id==0);
     sensor_retained_write(); assert(retained->fusion_id==0 && saves==2);
     main_ok=true; mag_enabled=true; assert(main_imu_restart()==0);
-    assert(!skip_fusion_save); sensor_retained_write(); assert(saves==3 && retained->fusion_id==fusion_id);
+    assert(mag_fusion_state == MAG_FUSION_READY); sensor_retained_write(); assert(saves==3 && retained->fusion_id==fusion_id);
     main_ok=false; mag_enabled=false; retained->mag_enabled=true;
     interleave_initialization=true;
     assert(sensor_set_mag_enabled(false)==0 && !retained->mag_enabled);
@@ -730,7 +731,7 @@ int main(void) {
     sensor_retained_write(); assert(retained->fusion_id==fusion_id && saves==4 && retained->fusion_data[0]==44);
     mag_enabled=false; mag_available=false; hardware_on=false;
     assert(sensor_set_mag_enabled(true)==0);
-    assert(mag_enabled && !hardware_on && !skip_fusion_save && last_fusion_mag==0);
+    assert(mag_enabled && !hardware_on && mag_fusion_state == MAG_FUSION_READY && last_fusion_mag==0);
     sensor_retained_write(); assert(saves==5 && retained->fusion_id==fusion_id);
     mag_available=true;
     assert(sensor_set_mag_enabled(false)==0);

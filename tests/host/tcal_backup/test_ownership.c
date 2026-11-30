@@ -116,7 +116,7 @@ static void test_nonheated_pending(void) {
         const float expected[3] = {2.0f, 4.0f, 6.0f};
         assert(!memcmp(retained->tempCalPoints[30].bias, expected, sizeof(expected)));
         assert(retained->tempCalPoints[40].temp == 0.0f);
-        assert(warm_marks == marks + 4);
+        assert(warm_marks == marks + 3);
         before = *retained; writes = persist_calls; marks = warm_marks;
         sensor_tcal_continuous_motion_detected();
         sensor_tcal_continuous_motion_detected();
@@ -181,6 +181,16 @@ int main(void) {
     assert(retained->tempCalPoints[30].temp == 25);
     assert(!memcmp(retained->tempCalPoints[30].bias, old_bias, sizeof(old_bias)));
     assert(warm_marks > marks && !warm_transaction && !lock_depth);
+    seed(1, true);
+    flash_data.tempCalState.valid = true;
+    flash_data.tempCalState.degree = 3;
+    struct retained_fixture old_flash = flash_data;
+    fail_id = MAIN_GYRO_TCAL_STATE_ID;
+    assert(sensor_tcal_clear() == -EIO);
+    assert(retained->tempCalState.count == 0 && !memcmp(&flash_data, &old_flash, sizeof(flash_data)));
+    fail_id = -1;
+    assert(sensor_tcal_clear() == 0);
+    assert(!flash_data.tempCalState.valid && flash_data.tempCalPoints[0].temp == 0);
     test_clear_while_saver_waits(0, true, false);
     test_clear_while_saver_waits(0, true, true);
     test_clear_while_saver_waits(1, true, false);
@@ -208,7 +218,7 @@ int main(void) {
     assert(sensor_calibration_request(CAL_REQUEST_IMU, CAL_REQUEST_AUTO_SILENT) == 0);
     assert(sensor_calibration_maintenance_begin() == -EBUSY);
     assert(sensor_calibration_request(CAL_REQUEST_CLEAR, CAL_REQUEST_AUTO_SILENT) == 0);
-    magneto_progress = 0x80; assert(sensor_calibration_maintenance_begin() == -EBUSY); magneto_progress = 0;
+    manual_mag_collecting = true; assert(sensor_calibration_maintenance_begin() == -EBUSY); manual_mag_collecting = false;
     clear_output(); replay(saved, true); assert(strstr(output, "saved successfully"));
     test_nonheated_pending();
     assert(!lock_depth && !warm_transaction);

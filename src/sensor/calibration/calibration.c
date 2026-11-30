@@ -120,15 +120,10 @@ static struct led_token calibration_led_accept(int id)
 }
 static K_SEM_DEFINE(calibration_wake_sem, 0, 1);
 
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-/* Identify LED on cal thread — never k_msleep on ESB/connection. */
-static bool mag_cal_led_pending;
-#endif
-
 static bool calibration_mag_pending(void)
 {
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-	return (magneto_progress & 0x80) || mag_cal_led_pending;
+	return sensor_manual_mag_collecting();
 #else
 	return false;
 #endif
@@ -587,7 +582,7 @@ int sensor_request_calibration_sens(uint8_t axis, uint16_t revolutions)
 int sensor_request_calibration_mag(void)
 {
 	k_mutex_lock(&calibration_request_lock, K_FOREVER);
-	if (calibration_mag_pending()) {
+	if (requested_calibration == CAL_REQUEST_MAG || calibration_mag_pending()) {
 		cal_event_reject(CAL_KIND_MAG_MANUAL, CAL_REASON_BUSY);
 		sensor_operation_result(LED_OWNER_MAG, -EBUSY, false);
 		k_mutex_unlock(&calibration_request_lock);
@@ -609,13 +604,12 @@ int sensor_request_calibration_mag(void)
 		LOG_ERR("Sensor calibration is already running");
 		return -EBUSY;
 	}
-	/* Claim slot immediately; LED + magneto_progress arm on cal thread. */
+	/* The worker identifies the tracker before starting collection. */
 	requested_calibration = CAL_REQUEST_MAG;
 	requested_operation = cal_event_accept(CAL_KIND_MAG_MANUAL);
 	requested_feedback = calibration_led_accept(CAL_REQUEST_MAG);
 	atomic_set(&calibration_kind, CAL_REQUEST_MAG);
 	requested_generation = calibration_next_generation();
-	mag_cal_led_pending = true;
 	k_mutex_unlock(&calibration_request_lock);
 	tracker_events_notify();
 
@@ -700,9 +694,6 @@ static int calibration_request_locked(int id, enum cal_request_origin origin)
 		requested_feedback = (struct led_token){0};
 		requested_generation = 0;
 		atomic_set(&calibration_kind, 0);
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-		mag_cal_led_pending = false;
-#endif
 		result = 0;
 		break;
 	case CAL_REQUEST_QUERY:
@@ -854,9 +845,6 @@ static void calibration_thread(void)
 		    && !sensor_calibration_generation_valid(sensor_calibration_current_generation())) {
 			sensor_calibration_result(sensor_calibration_current_feedback(), LED_CANCELLED);
 			cal_event_end(operation, CAL_OUTCOME_CANCELLED, CAL_PHASE_WAIT_STILL, CAL_REASON_RESET);
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-			magneto_progress = 0;
-#endif
 			magneto_reset();
 			sensor_calibration_request(CAL_REQUEST_CLEAR, CAL_REQUEST_USER);
 			set_status(SYS_STATUS_CALIBRATION_RUNNING, false);
@@ -920,8 +908,7 @@ static void calibration_thread(void)
 #endif
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 		case CAL_REQUEST_MAG:
-			if (mag_cal_led_pending) {
-				mag_cal_led_pending = false;
+			if (!sensor_manual_mag_collecting()) {
 				sys_warm_transaction_begin();
 				if (!sensor_calibration_generation_valid(sensor_calibration_current_generation())) {
 					sys_warm_transaction_end(false);
@@ -947,18 +934,12 @@ static void calibration_thread(void)
 				cal_event_step(operation, CAL_PHASE_COLLECT, 0);
 				sensor_calibration_stage(sensor_calibration_current_feedback(), LED_COLLECT_MOVE);
 				tracker_events_notify();
-				magneto_reset();
-				magneto_progress |= 1 << 7;
+				sensor_start_manual_mag();
 				LOG_INF("Magnetometer calibration started (rotate tracker in all orientations)");
 				break;
 			}
-			if (magneto_progress & 0b10000000) {
-				requested = sensor_calibrate_mag();
-				/* 1 = still collecting; 0/-1 = finished or aborted */
-				if (requested != 1) {
-					sensor_calibration_request(CAL_REQUEST_CLEAR, CAL_REQUEST_USER);
-				}
-			} else {
+			requested = sensor_calibrate_mag();
+			if (requested != 1) {
 				sensor_calibration_request(CAL_REQUEST_CLEAR, CAL_REQUEST_USER);
 			}
 			break;
@@ -1019,7 +1000,7 @@ void sensor_tcal_status(void)
 	} else {
 		printk("\n");
 	}
-	printk("  - MLS available: %s\n", retained->tempCalState.valid ? "Yes" : "No");
+	printk("  - MLS available: %s\n", retained->tempCalState.count != 0 ? "Yes" : "No");
 	printk("  - Points collected: %u / %d\n", retained->tempCalState.count, TCAL_BUFFER_SIZE);
 
 	// Display LUT status
@@ -1130,44 +1111,36 @@ int sensor_tcal_clear(void)
 	sys_warm_transaction_begin();
 	sensor_tcal_lock();
 
-	// Reset temperature direction tracking
-	tcal_current_direction = TCAL_DIR_UNKNOWN;
-	tcal_direction_ref_temp = NAN;
+	sensor_tcal_reset_direction();
 
 	LOG_INF("Clearing all manual T-Cal data.");
 	memset(retained->tempCalPoints, 0, sizeof(retained->tempCalPoints));
-	memset(retained->tempCalCoeffs, 0, sizeof(retained->tempCalCoeffs));
 	memset(&retained->tempCalState, 0, sizeof(retained->tempCalState)); // Clear the whole state struct
 	tcal_accum_request_reset();
 	sensor_tcal_refresh_model();
 	sensor_tcal_unlock();
 
-	// Save cleared state to NVS directly (don't call update_tcal_state which refreshes runtime state)
-	int state_err = sys_write(
+	/* Invalidate the legacy polynomial before clearing its points. */
+	int err = sys_write(
 		MAIN_GYRO_TCAL_STATE_ID,
 		&retained->tempCalState,
 		&retained->tempCalState,
 		sizeof(retained->tempCalState)
 	);
-	int points_err = sys_write(
-		MAIN_GYRO_TCAL_POINTS_ID,
-		retained->tempCalPoints,
-		retained->tempCalPoints,
-		sizeof(retained->tempCalPoints)
-	);
-	int coeffs_err = sys_write(
-		MAIN_GYRO_TCAL_COEFFS_ID,
-		retained->tempCalCoeffs,
-		retained->tempCalCoeffs,
-		sizeof(retained->tempCalCoeffs)
-	);
+	if (!err) {
+		err = sys_write(
+			MAIN_GYRO_TCAL_POINTS_ID,
+			retained->tempCalPoints,
+			retained->tempCalPoints,
+			sizeof(retained->tempCalPoints)
+		);
+	}
 	sys_warm_transaction_end(false);
 #if CONFIG_SENSOR_TCAL_HEATED
 	sensor_calibration_maintenance_end();
 #endif
 
 	printk("All temperature calibration data and D_offset have been cleared.\n");
-	int err = state_err < 0 ? state_err : points_err < 0 ? points_err : coeffs_err;
 	return sensor_operation_result(LED_OWNER_TCAL, err, true);
 }
 
@@ -1209,7 +1182,6 @@ int sensor_tcal_remove_point(int index_to_remove)
 			}
 		}
 		retained->tempCalState.count = new_count;
-		retained->tempCalState.valid = false;
 		tcal_accum_request_reset();
 		sensor_tcal_refresh_model();
 		sensor_tcal_unlock();

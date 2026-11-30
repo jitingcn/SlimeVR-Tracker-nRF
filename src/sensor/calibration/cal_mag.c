@@ -30,6 +30,7 @@
 
 #include <math.h>
 #include <string.h>
+#include <zephyr/sys/atomic.h>
 
 #if CONFIG_CMSIS_DSP
 #include <arm_math.h>
@@ -53,8 +54,19 @@ double norm_sum;
 double sample_count;
 
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-/* Owned here; declared in mag_common.h for online_mag / calibration glue. */
-uint8_t magneto_progress;
+/* Observed by the sensor and command threads; only the worker sets it. */
+static atomic_t mag_collecting;
+
+bool sensor_manual_mag_collecting(void)
+{
+	return atomic_get(&mag_collecting);
+}
+
+void sensor_start_manual_mag(void)
+{
+	magneto_reset();
+	atomic_set(&mag_collecting, true);
+}
 
 static int64_t mag_cal_last_status_log;
 static uint8_t mag_cal_coverage;
@@ -72,7 +84,7 @@ static float manual_last_accel_dir[3];
 
 static void magneto_update_dir_range(const float v[3]);
 static float magneto_min_dir_range(void);
-static void sensor_sample_mag_magneto_sample(const float m[3], float m_inv[4][3]);
+static bool sensor_sample_mag_magneto_sample(const float m[3], float m_inv[4][3]);
 
 static void manual_finish(uint16_t op, struct led_token feedback, uint8_t phase, uint8_t reason)
 {
@@ -116,7 +128,7 @@ int sensor_calibrate_mag(void)
 		manual_finish(op, feedback, CAL_PHASE_COLLECT, CAL_REASON_SAMPLE_TIMEOUT);
 		return -1; // Timeout
 	}
-	sensor_sample_mag_magneto_sample(m, m_inv); // 400us
+	bool fit_ready = sensor_sample_mag_magneto_sample(m, m_inv); // 400us
 	uint8_t coverage = (uint8_t)(fmaxf(0.0f, fminf(magneto_min_dir_range() / 2.0f, 1.0f)) * 10.0f) * 10;
 	if (coverage > mag_cal_coverage) {
 		mag_cal_coverage = coverage;
@@ -131,7 +143,7 @@ int sensor_calibrate_mag(void)
 		LOG_INF("Mag cal: %d samples collected", (int)sample_count);
 	}
 
-	if (magneto_progress != 0b11111111) {
+	if (!fit_ready) {
 		return 1; // Still collecting - signal caller to use short sleep
 	}
 
@@ -189,8 +201,6 @@ int sensor_calibrate_mag(void)
 	sensor_calibration_online_mag_retained_clear();
 	magneto_online_replace_BAinv_and_reset(m_inv, op, feedback);
 	sensor_fusion_reset_mag_ref();
-	sensor_mag_ref_reset(); // Recompute magRef from new calibration
-							// fusion invalidation not necessary
 	int storage_err = sys_write(MAIN_MAG_BIAS_ID, &retained->magBAinv, m_inv, sizeof(retained->magBAinv));
 	magneto_online_feedback_storage(feedback, storage_err);
 	if (storage_err) {
@@ -209,7 +219,7 @@ int sensor_calibrate_mag(void)
 void magneto_reset(void)
 {
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-	magneto_progress = 0;
+	atomic_clear(&mag_collecting);
 	mag_cal_last_status_log = 0;
 	mag_cal_coverage = 0;
 #endif
@@ -495,7 +505,7 @@ int sensor_calibration_collect_accel_poses(float a_inv[][3], int *captured_count
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 // Collect magnetometer sample for manual calibration.
 // Accumulates into ATA and periodically runs trial calibration for quality check.
-static void sensor_sample_mag_magneto_sample(const float m[3], float m_inv[4][3])
+static bool sensor_sample_mag_magneto_sample(const float m[3], float m_inv[4][3])
 {
 	// Manual collection accepts magnetic or trustworthy gravity direction changes.
 	//
@@ -512,11 +522,11 @@ static void sensor_sample_mag_magneto_sample(const float m[3], float m_inv[4][3]
 	float raw_mag[3] = {m[0], m[1], m[2]};
 	float cur_mag_dir[3];
 	if (magneto_norm_sq(raw_mag) < 1e-8f) {
-		return;
+		return false;
 	}
 	magneto_center_update(&manual_center_estimator, raw_mag);
 	if (!magneto_centered_direction(&manual_center_estimator, raw_mag, cur_mag_dir)) {
-		return;
+		return false;
 	}
 
 	// Normalize accelerometer (if trustworthy)
@@ -546,7 +556,7 @@ static void sensor_sample_mag_magneto_sample(const float m[3], float m_inv[4][3]
 
 		// Accept only if at least one direction source shows movement
 		if (!mag_changed && !accel_changed) {
-			return; // redundant sample
+			return false; // redundant sample
 		}
 	}
 
@@ -582,18 +592,19 @@ static void sensor_sample_mag_magneto_sample(const float m[3], float m_inv[4][3]
 		// Require minimum directional coverage before attempting calibration
 		if (min_range < MAG_CAL_MIN_DIR_RANGE || raw_range < MAG_CAL_MIN_RAW_AXIS_RANGE) {
 			LOG_INF("Mag cal: need more rotation, keep turning");
-			return;
+			return false;
 		}
 
 		if (magneto_quality_check(mag_cal_workspace.ata, norm_sum, sample_count, m_inv)) {
-			magneto_progress |= 0b01111111;
 			LOG_INF("Mag cal ready: %d samples, min_range=%.2f", (int)sample_count, (double)min_range);
 			struct led_token feedback = sensor_calibration_current_feedback();
 			sensor_calibration_result(feedback, LED_STAGE_ACK);
 			sensor_calibration_stage(feedback, LED_PROCESSING);
+			return true;
 		} else {
 			LOG_INF("Mag cal: not ready yet, keep rotating (%d samples)", (int)sample_count);
 		}
 	}
+	return false;
 }
 #endif

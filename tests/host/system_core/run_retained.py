@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-retained-") as directory:
               '-D__DATE__="Oct 29 2026"',
               "-DCONFIG_SENSOR_USE_MAGNETOMETER=0", "-DCONFIG_SENSOR_USE_SENS_CALIBRATION=0",
               "-DCONFIG_SENSOR_POLY_TEMP_MIN=0", "-DCONFIG_SENSOR_POLY_TEMP_MAX=2",
-              "-DCONFIG_SENSOR_POLY_STEPS_PER_DEGREE=1", "-DCONFIG_SENSOR_POLY_DEGREE=2",
+              "-DCONFIG_SENSOR_POLY_STEPS_PER_DEGREE=1",
               "-I", str(temp), "-I", str(SRC)]
     for vqf, tcal, bootcal in [(v, t, b) for v in (0, 1)
                                for t, b in [(0, False), (1, False), (1, True)]]:

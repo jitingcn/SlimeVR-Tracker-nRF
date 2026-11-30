@@ -12,8 +12,7 @@
 struct TempCalPoint { float temp; float bias[3]; };
 static struct {
     struct TempCalPoint tempCalPoints[TCAL_BUFFER_SIZE];
-    struct { uint8_t count; bool valid; uint8_t degree; } tempCalState;
-    float tempCalCoeffs[3][4];
+    struct { uint16_t count; bool valid; uint8_t degree; } tempCalState;
     bool tcal_enabled;
 } storage, *const retained = &storage;
 typedef enum { SENSOR_TCAL_APPLY_DISABLED, SENSOR_TCAL_APPLY_CURVE,
@@ -45,29 +44,27 @@ static void replace_model(void) {
 }
 #endif
 int main(void) {
-    /* Simulate each POINTS / COEFFS / STATE write boundary for clear and
-     * replacement. Independently durable tables must dominate stale state. */
+    /* The legacy state is invalidated before the table is replaced. The
+     * current firmware derives its count from the table at either boundary. */
     const unsigned table_sizes[] = {0, 1, 4};
     for (unsigned old = 0; old < 3; old++) {
         for (unsigned next = 0; next < 3; next++) {
-            for (unsigned boundary = 0; boundary <= 3; boundary++) {
+            for (unsigned boundary = 0; boundary <= 2; boundary++) {
                 memset(retained, 0, sizeof(*retained));
-                unsigned count = table_sizes[boundary >= 1 ? next : old];
-                unsigned state_count = table_sizes[boundary >= 3 ? next : old];
+                unsigned count = table_sizes[boundary >= 2 ? next : old];
+                unsigned state_count = table_sizes[boundary >= 1 ? next : old];
                 for (unsigned i = 0; i < count; i++) {
                     retained->tempCalPoints[i].temp = 20.0f + i;
                     retained->tempCalPoints[i].bias[0] = (float)i;
                 }
                 retained->tempCalState.count = state_count;
-                retained->tempCalState.valid = state_count != 0;
-                retained->tempCalState.degree = boundary >= 2 ? 0 : 3;
-                retained->tempCalCoeffs[0][0] = boundary >= 2 ? 0 : 99;
+                retained->tempCalState.valid = boundary == 0 && state_count != 0;
+                retained->tempCalState.degree = boundary == 0 ? 3 : 0;
                 retained->tcal_enabled = true;
                 sensor_tcal_runtime_init_from_retained();
                 assert(retained->tempCalState.count == count);
-                assert(retained->tempCalState.valid == (count != 0));
+                assert(!retained->tempCalState.valid);
                 assert(retained->tempCalState.degree == 0);
-                assert(retained->tempCalCoeffs[0][0] == 0);
                 assert(tcal_curve_apply_ready == (count >= MLS_MIN_POINTS_FOR_FIT));
                 /* Warm reboot must derive the same state a second time. */
                 sensor_tcal_runtime_init_from_retained();

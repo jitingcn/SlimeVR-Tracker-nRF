@@ -977,7 +977,7 @@ void sensor_calibration_online_mag_sample(const float raw[3], const float up[3],
 	} else {
 		service_locked(now);
 	}
-	if (online.served != online.generation || !online.enabled || online.suspended || (magneto_progress & 0x80)) {
+	if (online.served != online.generation || !online.enabled || online.suspended || sensor_manual_mag_collecting()) {
 		goto out;
 	}
 	if ((online.phase == VALIDATING || online.phase == PROBATION || online.phase == CONFIRMATION_READY)
@@ -1196,7 +1196,7 @@ bool sensor_calibration_online_mag_check(void)
 	if (!online.enabled || online.suspended || online.fitter || online.phase != TRAINING
 		|| online.served != online.generation || online.recent_count < MAG_CAL_MIN_SAMPLES
 		|| online.admitted_since_fit < 32 || ELAPSED(now, online.last_check) < ONLINE_CHECK_MS
-		|| (magneto_progress & 0x80)) {
+		|| sensor_manual_mag_collecting()) {
 		k_spin_unlock(&online_lock, key);
 		return false;
 	}

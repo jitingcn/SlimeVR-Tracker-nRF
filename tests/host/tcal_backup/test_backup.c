@@ -104,7 +104,7 @@ static void roundtrip(unsigned count, bool destination_enabled) {
     unsigned writes = persist_calls;
     replay(saved, true);
     assert(strstr(output, "saved successfully") && outcome_result == 0 && outcome_applied);
-    assert(persist_calls == writes + 4);
+    assert(persist_calls == writes + 3 && !flash_data.tempCalState.valid);
     if (destination_enabled && count >= 4) {
         assert(reference_generation > old_reference && retained->fusion_id == 0);
     } else {
@@ -206,9 +206,18 @@ static void busy_and_storage(void) {
 #endif
     allocation_fail=true;command("tcal export");replay(saved,true);unchanged(&before,writes);allocation_fail=false;
     assert(!live_allocations);
-    const int ids[]={MAIN_GYRO_TEMP_ID,MAIN_GYRO_TCAL_POINTS_ID,MAIN_GYRO_TCAL_COEFFS_ID,MAIN_GYRO_TCAL_STATE_ID};
+    const int ids[]={MAIN_GYRO_TEMP_ID,MAIN_GYRO_TCAL_POINTS_ID,MAIN_GYRO_TCAL_STATE_ID};
     for(unsigned i=0;i<ARRAY_SIZE(ids);i++) {
-        seed(1,false);tcal_compensation_storage_error=-ENOSPC;fail_id=ids[i];replay(saved,true);
+        seed(1,false);tcal_compensation_storage_error=-ENOSPC;fail_id=ids[i];
+        flash_data.tempCalState.valid = true;
+        flash_data.tempCalState.degree = 3;
+        struct retained_fixture old_flash = flash_data;
+        replay(saved,true);
+        if (fail_id == MAIN_GYRO_TCAL_STATE_ID) {
+            assert(!memcmp(&flash_data, &old_flash, sizeof(flash_data)));
+        } else {
+            assert(!flash_data.tempCalState.valid && flash_data.tempCalState.degree == 0);
+        }
         assert(strstr(output,"SAVE FAILED") && !strstr(output,"saved successfully"));
         assert(outcome_result==-EIO && outcome_applied && !live_allocations && !retained->tcal_enabled);
         assert(tcal_compensation_storage_error==-ENOSPC);

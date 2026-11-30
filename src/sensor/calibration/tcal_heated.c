@@ -117,7 +117,7 @@ void sensor_tcal_feedback_persisted(uint32_t identity, uint8_t written_mask, int
 	if (heat.warm_pending && identity == heat.feedback.session) {
 		heat.written_mask |= written_mask;
 		/* The model and its reference gyro temperature are one durable result. */
-		if (result < 0 || heat.written_mask == 15) {
+		if (result < 0 || heat.written_mask == 7) {
 			sensor_tcal_lock();
 			bool replaced = sensor_tcal_model_generation() != heat.published_generation;
 			sensor_tcal_unlock();
@@ -725,10 +725,8 @@ void sensor_tcal_heated_finalize(void)
 				for (int i = 0; i < TCAL_BUFFER_SIZE; i++) {
 					retained->tempCalState.count += retained->tempCalPoints[i].temp != 0.0f;
 				}
-				/* Availability follows the merged table, not session coverage. */
-				retained->tempCalState.valid = retained->tempCalState.count >= 1;
+				retained->tempCalState.valid = false;
 				retained->tempCalState.degree = 0;
-				memset(retained->tempCalCoeffs, 0, sizeof(retained->tempCalCoeffs));
 				retained->gyroTemp = heat.accepted_max;
 				sensor_tcal_refresh_model();
 				applied = true;
@@ -758,10 +756,9 @@ void sensor_tcal_heated_finalize(void)
 	sensor_tcal_heated_unlock();
 	if (applied) {
 		/* Mark can flush an overflowing dirty table: no request/model lock held. */
-		sys_warm_transaction_mark(MAIN_GYRO_TEMP_ID, &retained->gyroTemp, sizeof(retained->gyroTemp));
 		sys_warm_transaction_mark(MAIN_GYRO_TCAL_STATE_ID, &retained->tempCalState, sizeof(retained->tempCalState));
 		sys_warm_transaction_mark(MAIN_GYRO_TCAL_POINTS_ID, retained->tempCalPoints, sizeof(retained->tempCalPoints));
-		sys_warm_transaction_mark(MAIN_GYRO_TCAL_COEFFS_ID, retained->tempCalCoeffs, sizeof(retained->tempCalCoeffs));
+		sys_warm_transaction_mark(MAIN_GYRO_TEMP_ID, &retained->gyroTemp, sizeof(retained->gyroTemp));
 	}
 	sys_warm_transaction_end(applied);
 	if (applied) {

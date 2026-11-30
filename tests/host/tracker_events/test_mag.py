@@ -58,6 +58,12 @@ PRELUDE = r'''
 #define MAIN_GYRO_TEMP_ID 2
 #define printk(...) ((void)0)
 #include "sensor/calibration/mag_fit.h"
+#include "sensor/calibration/cal_mag.h"
+typedef int atomic_t;
+static int atomic_get(const atomic_t *value) { return *value; }
+static void atomic_set(atomic_t *value, int next) { *value=next; }
+static void atomic_clear(atomic_t *value) { *value=0; }
+struct TempCalPoint { float temp, bias[3]; };
 struct sensor_accel_observation { float v[3]; uint32_t sequence, observed_ms; };
 union mag_cal_workspace mag_cal_workspace;
 double norm_sum, sample_count;
@@ -66,12 +72,12 @@ static struct {
     struct { unsigned update_count; float last_buf_avg_norm; } onlineMagState;
     float gyroTemp;
     struct { bool valid; unsigned count; } tempCalState;
-    struct { float temp, bias[3]; } tempCalPoints[TCAL_BUFFER_SIZE];
+    struct TempCalPoint tempCalPoints[TCAL_BUFFER_SIZE];
 } storage;
 static typeof(storage) *const retained = &storage;
 static float last_manual_sample[3];
 static float live_matrix[4][3], durable_matrix[4][3], raw_queued[3];
-static bool raw_available, invalid_fit, mag_cal_led_pending;
+static bool raw_available, invalid_fit;
 static unsigned online_resets, metadata_clears;
 static int feedback_storage_result;
 static bool running, admission, inject_motion;
@@ -224,7 +230,6 @@ static void magneto_online_feedback_storage(struct led_token feedback, int resul
     (void)feedback; feedback_storage_result=result;
 }
 static void sensor_fusion_reset_mag_ref(void) {}
-static void sensor_mag_ref_reset(void) {}
 static void sensor_refresh_sensor_ids(void) {}
 int sensor_calibration_validate_mag(float value[][3], bool restore) {
     (void)value; (void)restore; return invalid_fit ? -1 : 0;
@@ -267,8 +272,6 @@ static int magneto_current_calibration(float matrix[4][3],double *ata,double nor
 '''
 
 IMU_LEAVES = r'''
-tcal_temp_direction_t tcal_current_direction;
-float tcal_direction_ref_temp, runtime_cal_last_temp;
 static unsigned tcal_lock_depth, model_updates, measured_bias_marks, state_updates;
 static bool tcal_auto_enabled;
 static float measured_gyro[3], measured_temp;
@@ -305,7 +308,7 @@ HELPERS = r'''
 static void reset_case(void) {
     memset(&storage,0,sizeof(storage)); magneto_reset();
     memset(live_matrix,0,sizeof(live_matrix)); memset(durable_matrix,0,sizeof(durable_matrix));
-    raw_available=invalid_fit=mag_cal_led_pending=false;
+    raw_available=invalid_fit=false;
     online_resets=metadata_clears=0; feedback_storage_result=0;
     pose_number=accel_sequence=accel_drains=0;
     first_capture_ms=0;
@@ -318,7 +321,7 @@ static void reset_case(void) {
     warm_begin=warm_end=warm_depth=0;
     recorded_error_generation=0; recorded_error=0; recorded_errors=0;
     sys_write_error=warm_flush_error=0; sys_writes=warm_flushes=0; durable_gyro_temp=0;
-    tcal_current_direction=TCAL_DIR_UNKNOWN; tcal_direction_ref_temp=NAN;
+    sensor_tcal_reset_direction();
     tcal_lock_depth=model_updates=measured_bias_marks=state_updates=0;
     tcal_auto_enabled=true; measured_temp=25.0f;
     const float gyro[3]={2.0f,-4.0f,.5f};
@@ -378,9 +381,8 @@ static void seed_confirmed_mag(void) {
     memcpy(durable_matrix,old,sizeof(old));
     retained->onlineMagState.update_count=8;
     retained->onlineMagState.last_buf_avg_norm=.52f;
-    mag_cal_led_pending=true;
     manual_worker_step();
-    assert(online_resets==1 && admission && magneto_progress==0x80);
+    assert(online_resets==1 && admission && sensor_manual_mag_collecting());
     assert(!memcmp(live_matrix,old,sizeof(old)) && !memcmp(retained->magBAinv,old,sizeof(old)));
     assert(!memcmp(durable_matrix,old,sizeof(old)));
     assert(retained->onlineMagState.update_count==8 && retained->onlineMagState.last_buf_avg_norm==.52f);
@@ -423,7 +425,7 @@ static void test_manual_replacement(void) {
 
     seed_confirmed_mag(); prepare_mag_trial(); solver_error=-EDOM;
     assert(sensor_calibrate_mag()==1 && ends==0 && admission && running);
-    assert(solver_calls==1 && sample_count==MAG_CAL_MIN_SAMPLES && magneto_progress==0x80);
+    assert(solver_calls==1 && sample_count==MAG_CAL_MIN_SAMPLES && sensor_manual_mag_collecting());
     expect_old_mag();
 
     seed_confirmed_mag(); prepare_mag_trial(); invalid_fit=true;
@@ -452,7 +454,6 @@ static void test_manual_replacement(void) {
 static void existing_tcal_point(void) {
     unsigned slot=TEMP_TO_IDX(measured_temp);
     retained->tempCalState.count=1;
-    retained->tempCalState.valid=true;
     retained->tempCalPoints[slot].temp=measured_temp;
     const float previous[3]={10.0f,2.0f,-3.5f};
     memcpy(retained->tempCalPoints[slot].bias,previous,sizeof(previous));
@@ -508,19 +509,19 @@ static void test_imu_tcal_late_storage_failure(void) {
 }
 int main(void) {
     reset_case();
-    samples_begin(); magneto_progress=0x80; running=true;
+    samples_begin(); sensor_start_manual_mag(); running=true;
     mag_wait_error=-ETIMEDOUT;
     assert(sensor_calibrate_mag() == -1);
     assert(token_reads == 1 && ends == 1 && outcome == CAL_OUTCOME_FAILED);
     assert(reason == CAL_REASON_SAMPLE_TIMEOUT && phase == CAL_PHASE_COLLECT);
-    assert(!admission && !running && magneto_progress == 0);
+    assert(!admission && !running && !sensor_manual_mag_collecting());
     /* The abandoned manual session submits its own failure receipt exactly once. */
     assert(led_results[LED_FAILED] == 1);
     assert(led_results[LED_SUCCESS] == 0);
     /* Next admitted session can collect rather than inheriting timeout state. */
     current_operation++;
     ends=token_reads=0; mag_wait_error=0;
-    samples_begin(); magneto_progress=0x80;
+    samples_begin(); sensor_start_manual_mag();
     assert(sensor_calibrate_mag() == 1);
     assert(token_reads == 1 && ends == 0 && admission && running && sample_count == 1);
 
@@ -577,8 +578,10 @@ def main():
                               if line.startswith(("#define TEMP_TO_IDX",
                                                   "#define TCAL_HYSTERESIS_")))
     tcal_direction = runtime_header[runtime_header.index("typedef enum {"):
-                                   runtime_header.index("void update_tcal_state")]
-    state = mag[mag.index("uint8_t magneto_progress;"):mag.index("static void magneto_update_dir_range")]
+                                   runtime_header.index("/* Caller holds the T-Cal lock for direction")]
+    tcal_direction += runtime[runtime.index("static tcal_temp_direction_t tcal_current_direction"):
+                              runtime.index("static struct {", runtime.index("static tcal_temp_direction_t tcal_current_direction"))]
+    state = mag[mag.index("static atomic_t mag_collecting;"):mag.index("static void magneto_update_dir_range")]
     constants = "\n".join(line for line in mag.splitlines() if line.startswith(("#define CALIB_", "#define MIN_ORIENTATION_", "#define THRESHOLD_ACC", "#define SAMPLES_PER_")))
     constants += "\n" + next(line for line in imu.splitlines() if line.startswith("#define CALIB_MIN_POSES_FOR_PARTIAL"))
     source = "\n\n".join((

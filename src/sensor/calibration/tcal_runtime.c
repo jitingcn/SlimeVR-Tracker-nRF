@@ -173,8 +173,44 @@ void sensor_tcal_refresh_model(void)
 	sensor_tcal_refresh_apply_cache();
 }
 
-tcal_temp_direction_t tcal_current_direction = TCAL_DIR_UNKNOWN;
-float tcal_direction_ref_temp = NAN;
+static tcal_temp_direction_t tcal_current_direction = TCAL_DIR_UNKNOWN;
+static float tcal_direction_ref_temp = NAN;
+
+void sensor_tcal_reset_direction(void)
+{
+	tcal_current_direction = TCAL_DIR_UNKNOWN;
+	tcal_direction_ref_temp = NAN;
+}
+
+void sensor_tcal_track_direction(float temp)
+{
+	if (!isnan(tcal_direction_ref_temp)) {
+		float delta = temp - tcal_direction_ref_temp;
+		if (delta > 0.2f) {
+			tcal_current_direction = TCAL_DIR_RISING;
+		} else if (delta < -0.2f) {
+			tcal_current_direction = TCAL_DIR_FALLING;
+		}
+	}
+	tcal_direction_ref_temp = temp;
+}
+
+void sensor_tcal_blend_point(const struct TempCalPoint *point, const float measured[3], float bias[3])
+{
+	if (point->temp == 0.0f) {
+		if (bias != measured) {
+			memcpy(bias, measured, sizeof(point->bias));
+		}
+		return;
+	}
+	/* Falling samples still update the same point, but contribute less. */
+	float alpha = tcal_current_direction == TCAL_DIR_RISING ? TCAL_HYSTERESIS_EMA_RISING
+		: tcal_current_direction == TCAL_DIR_FALLING ? TCAL_HYSTERESIS_EMA_FALLING
+		: TCAL_HYSTERESIS_EMA_UNKNOWN;
+	for (int axis = 0; axis < 3; axis++) {
+		bias[axis] = alpha * measured[axis] + (1.0f - alpha) * point->bias[axis];
+	}
+}
 
 static struct {
 	double gyro_sum[3];
@@ -305,15 +341,12 @@ void sensor_tcal_runtime_init_from_retained(void)
 			valid_points++;
 		}
 	}
-	/* POINTS, COEFFS and STATE are separate storage writes. The table is
-	 * authoritative even when power failed with an entirely finite table. */
-	bool repaired = healed_points > 0 || retained->tempCalState.count != valid_points
-		|| retained->tempCalState.valid != (valid_points != 0)
-		|| retained->tempCalState.degree != 0;
+	/* The points are authoritative. Leave legacy NVS records untouched until
+	 * the table changes, so a read-only upgrade can still be rolled back. */
+	bool repaired = healed_points > 0 || retained->tempCalState.count != valid_points;
 	retained->tempCalState.count = valid_points;
-	retained->tempCalState.valid = valid_points != 0;
+	retained->tempCalState.valid = false;
 	retained->tempCalState.degree = 0;
-	memset(retained->tempCalCoeffs, 0, sizeof(retained->tempCalCoeffs));
 	if (repaired) {
 		LOG_WRN("T-Cal: reconstructed state from %u surviving points", valid_points);
 	}
@@ -333,29 +366,8 @@ void sensor_tcal_runtime_init_from_retained(void)
 
 void update_tcal_state(void)
 {
-	/* Callers publish the complete model under the T-Cal lock before storage. */
-	// Polynomial coefficients are no longer used; keep persisted storage zeroed
-	memset(retained->tempCalCoeffs, 0, sizeof(retained->tempCalCoeffs));
-	retained->tempCalState.degree = 0;
-
-	// Mark MLS availability based on point count
-	retained->tempCalState.valid = (retained->tempCalState.count >= 1);
-
-	if (retained->tempCalState.valid) {
-		LOG_INF("T-Cal: MLS state refreshed with %u points", retained->tempCalState.count);
-	} else {
-		LOG_INF("T-Cal: No points available");
-	}
-
-	/* Warm: retained now; NVS on sys_flush_warm (WoM / reboot / system-off).
-	 * User-initiated callers should follow with sys_flush_warm().
-	 */
-	sys_write_warm(
-		MAIN_GYRO_TEMP_ID,
-		&retained->gyroTemp,
-		&retained->gyroTemp,
-		sizeof(retained->gyroTemp)
-	);
+	/* Persist the invalid polynomial marker before replacing the points.
+	 * Older firmware must never apply legacy coefficients to a new table. */
 	sys_write_warm(
 		MAIN_GYRO_TCAL_STATE_ID,
 		&retained->tempCalState,
@@ -369,12 +381,11 @@ void update_tcal_state(void)
 		sizeof(retained->tempCalPoints)
 	);
 	sys_write_warm(
-		MAIN_GYRO_TCAL_COEFFS_ID,
-		retained->tempCalCoeffs,
-		retained->tempCalCoeffs,
-		sizeof(retained->tempCalCoeffs)
+		MAIN_GYRO_TEMP_ID,
+		&retained->gyroTemp,
+		&retained->gyroTemp,
+		sizeof(retained->gyroTemp)
 	);
-
 }
 
 int sensor_tcal_set_auto_calibration(bool enabled)
@@ -491,54 +502,12 @@ static int tcal_save_point(int idx, const float bias[3], float measured_temp, ui
 	}
 #endif
 	sensor_tcal_lock();
-	/* Update direction from measured temps (same-slot revisits may be ~equal). */
-	if (!isnan(tcal_direction_ref_temp)) {
-		float delta = measured_temp - tcal_direction_ref_temp;
-		if (delta > 0.2f) {
-			tcal_current_direction = TCAL_DIR_RISING;
-		} else if (delta < -0.2f) {
-			tcal_current_direction = TCAL_DIR_FALLING;
-		}
-	}
-	tcal_direction_ref_temp = measured_temp;
-
+	sensor_tcal_track_direction(measured_temp);
+	const struct TempCalPoint *point = &retained->tempCalPoints[idx];
+	bool is_new_point = point->temp == 0.0f;
 	float final_bias[3];
-	memcpy(final_bias, bias, sizeof(final_bias));
-
-	/* Rising preferred; falling still blends in (weak α), never rejected. */
-	bool is_new_point = (retained->tempCalPoints[idx].temp == 0.0f);
-	if (!is_new_point) {
-		float ema_alpha;
-		switch (tcal_current_direction) {
-		case TCAL_DIR_RISING:
-			ema_alpha = TCAL_HYSTERESIS_EMA_RISING;
-			break;
-		case TCAL_DIR_FALLING:
-			ema_alpha = TCAL_HYSTERESIS_EMA_FALLING;
-			break;
-		default:
-			ema_alpha = TCAL_HYSTERESIS_EMA_UNKNOWN;
-			break;
-		}
-		LOG_INF(
-			"T-Cal: Blending at idx %d (dir: %s, alpha: %.2f)",
-			idx,
-			tcal_current_direction == TCAL_DIR_RISING    ? "rising"
-			: tcal_current_direction == TCAL_DIR_FALLING ? "falling"
-														 : "unknown",
-			(double)ema_alpha
-		);
-		for (int axis = 0; axis < 3; axis++) {
-			final_bias[axis]
-				= ema_alpha * final_bias[axis] + (1.0f - ema_alpha) * retained->tempCalPoints[idx].bias[axis];
-		}
-		LOG_INF(
-			"T-Cal: Blended bias: %.5f %.5f %.5f",
-			(double)final_bias[0],
-			(double)final_bias[1],
-			(double)final_bias[2]
-		);
-	} else {
+	sensor_tcal_blend_point(point, bias, final_bias);
+	if (is_new_point) {
 		retained->tempCalState.count++;
 	}
 
@@ -564,14 +533,8 @@ static int tcal_save_point(int idx, const float bias[3], float measured_temp, ui
 	}
 	retained->tempCalPoints[idx].temp = measured_temp;
 	memcpy(retained->tempCalPoints[idx].bias, final_bias, sizeof(float) * 3);
-	retained->tempCalState.valid = false;
 #if CONFIG_SENSOR_TCAL_HEATED
 	bool mark_warm = is_new_point || max_delta >= TCAL_SAVE_SIGNIFICANCE_THRESHOLD;
-	if (mark_warm) {
-		memset(retained->tempCalCoeffs, 0, sizeof(retained->tempCalCoeffs));
-		retained->tempCalState.degree = 0;
-		retained->tempCalState.valid = (retained->tempCalState.count >= 1);
-	}
 #endif
 	sensor_tcal_refresh_model();
 	sensor_tcal_unlock();
@@ -580,13 +543,11 @@ static int tcal_save_point(int idx, const float bias[3], float measured_temp, ui
 	/* Dirty-table overflow may flush storage. Release the request/model
 	 * locks first, but keep storage ownership through the warm marks. */
 	if (mark_warm) {
-		sys_warm_transaction_mark(MAIN_GYRO_TEMP_ID, &retained->gyroTemp, sizeof(retained->gyroTemp));
 		sys_warm_transaction_mark(MAIN_GYRO_TCAL_STATE_ID, &retained->tempCalState,
 		                          sizeof(retained->tempCalState));
 		sys_warm_transaction_mark(MAIN_GYRO_TCAL_POINTS_ID, retained->tempCalPoints,
 		                          sizeof(retained->tempCalPoints));
-		sys_warm_transaction_mark(MAIN_GYRO_TCAL_COEFFS_ID, retained->tempCalCoeffs,
-		                          sizeof(retained->tempCalCoeffs));
+		sys_warm_transaction_mark(MAIN_GYRO_TEMP_ID, &retained->gyroTemp, sizeof(retained->gyroTemp));
 	}
 	sys_warm_transaction_end(true);
 #endif
@@ -1111,7 +1072,7 @@ bool sensor_tcal_assess_quality(float current_temp, tcal_quality_t *quality)
 	}
 
 	// Initialize quality structure
-	quality->curve_valid = retained->tempCalState.valid;
+	quality->curve_valid = retained->tempCalState.count != 0;
 	quality->point_count = retained->tempCalState.count;
 	quality->curve_error = 0.0f;
 	quality->temp_min = INFINITY;
@@ -2003,28 +1964,23 @@ static int tcal_backup_apply(const struct tcal_backup_packet *packet, unsigned c
 	retained->gyroTemp = packet->gyro_temp;
 	*applied = true;
 	k_spin_unlock(&tcal_backup.lock, key);
-	memset(retained->tempCalCoeffs, 0, sizeof(retained->tempCalCoeffs));
 	memset(&retained->tempCalState, 0, sizeof(retained->tempCalState));
 	retained->tempCalState.count = count;
-	retained->tempCalState.valid = count != 0;
-	tcal_current_direction = TCAL_DIR_UNKNOWN;
-	tcal_direction_ref_temp = NAN;
+	sensor_tcal_reset_direction();
 	sensor_tcal_refresh_model();
 	sensor_tcal_unlock();
 	tcal_accum_request_reset();
 
-	/* The existing four NVS keys are not power-loss atomic. Neither runtime
-	 * compensation nor its retained/persisted enable flag is changed. */
-	int error = 0;
-#define TCAL_BACKUP_SAVE(id, member) do { \
-	int result = sys_write(id, &retained->member, &retained->member, sizeof(retained->member)); \
-	if (result < 0 && error == 0) { error = result; } \
-} while (0)
-	TCAL_BACKUP_SAVE(MAIN_GYRO_TCAL_POINTS_ID, tempCalPoints);
-	TCAL_BACKUP_SAVE(MAIN_GYRO_TEMP_ID, gyroTemp);
-	TCAL_BACKUP_SAVE(MAIN_GYRO_TCAL_STATE_ID, tempCalState);
-	TCAL_BACKUP_SAVE(MAIN_GYRO_TCAL_COEFFS_ID, tempCalCoeffs);
-#undef TCAL_BACKUP_SAVE
+	/* Invalidate the legacy curve before persisting replacement points. */
+	int error = sys_write(MAIN_GYRO_TCAL_STATE_ID, &retained->tempCalState, &retained->tempCalState,
+			      sizeof(retained->tempCalState));
+	if (!error) {
+		int points_error = sys_write(MAIN_GYRO_TCAL_POINTS_ID, retained->tempCalPoints,
+					     retained->tempCalPoints, sizeof(retained->tempCalPoints));
+		int temp_error = sys_write(MAIN_GYRO_TEMP_ID, &retained->gyroTemp, &retained->gyroTemp,
+					   sizeof(retained->gyroTemp));
+		error = points_error ? points_error : temp_error;
+	}
 	sys_warm_transaction_end(false);
 	return error;
 }

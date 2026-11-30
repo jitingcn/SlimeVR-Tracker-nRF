@@ -556,7 +556,6 @@ static int sys_retained_init(void)
 #if CONFIG_SENSOR_USE_TCAL
 		sys_read(MAIN_GYRO_TEMP_ID, &retained->gyroTemp, sizeof(retained->gyroTemp));
 		sys_read(MAIN_GYRO_TCAL_POINTS_ID, &retained->tempCalPoints, sizeof(retained->tempCalPoints));
-		sys_read(MAIN_GYRO_TCAL_COEFFS_ID, &retained->tempCalCoeffs, sizeof(retained->tempCalCoeffs));
 		sys_read(MAIN_GYRO_TCAL_STATE_ID, &retained->tempCalState, sizeof(retained->tempCalState));
 		/*
 		 * TCAL_ENABLED_ID:
@@ -670,9 +669,8 @@ static uint8_t warm_tcal_id_mask(uint16_t id)
 {
 	switch (id) {
 	case MAIN_GYRO_TCAL_POINTS_ID: return 1;
-	case MAIN_GYRO_TCAL_COEFFS_ID: return 2;
-	case MAIN_GYRO_TCAL_STATE_ID: return 4;
-	case MAIN_GYRO_TEMP_ID: return 8;
+	case MAIN_GYRO_TCAL_STATE_ID: return 2;
+	case MAIN_GYRO_TEMP_ID: return 4;
 	default: return 0;
 	}
 }
@@ -728,8 +726,9 @@ static void warm_dirty_clear_id_locked(uint16_t id)
 #if CONFIG_SENSOR_USE_TCAL
 		warm_tcal_receipt_locked(&warm_dirty[i], false, -ECANCELED);
 #endif
-		warm_dirty[i] = warm_dirty[warm_dirty_count - 1];
 		warm_dirty_count--;
+		/* An eager write must not move points ahead of their legacy invalidation. */
+		memmove(&warm_dirty[i], &warm_dirty[i + 1], (warm_dirty_count - i) * sizeof(warm_dirty[0]));
 	}
 }
 

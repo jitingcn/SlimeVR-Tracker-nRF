@@ -52,8 +52,9 @@ enum led_admission led_result(struct led_token token, uint32_t event, enum led_s
 enum led_admission led_request_event(enum led_owner owner, uint32_t request, uint32_t event,
                                     enum led_semantic semantic)
 { (void)owner; (void)request; (void)event; led_requests[semantic]++; return LED_ADMITTED; }
-static bool mag_cal_led_pending, running;
-static uint8_t magneto_progress, sens_cal_axis;
+static bool running, manual_mag_collecting;
+static bool sensor_manual_mag_collecting(void) { return manual_mag_collecting; }
+static uint8_t sens_cal_axis;
 static uint16_t sens_cal_revolutions;
 static unsigned accepted, rejected, sample_ends, wakes;
 static uint8_t last_kind, last_reason;
@@ -120,7 +121,7 @@ int main(void) {
  calibration_finish_boot(BOOT_CAL_FALLBACK_IMU);
  assert(!requested_calibration);
  assert(sensor_request_calibration_mag()==0); first=sensor_calibration_current_operation();
- assert(first && requested_calibration==CAL_REQUEST_MAG && mag_cal_led_pending);
+ assert(first && requested_calibration==CAL_REQUEST_MAG && !sensor_manual_mag_collecting());
  unsigned before=accepted; unsigned refused=rejected;
  assert(sensor_request_calibration_mag()==-EBUSY);
  assert(accepted==before && rejected==refused+1 && sensor_calibration_current_operation()==first);

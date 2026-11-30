@@ -46,9 +46,7 @@ static int sensor_operation_result(int owner, int result, bool applied) {
 #define CONFIG_SENSOR_POLY_TEMP_MAX 45
 #define TCAL_BUFFER_SIZE 70
 #define snprintk snprintf
-#define TCAL_DIR_UNKNOWN 0
-static int tcal_current_direction, tcal_compensation_storage_error;
-static float tcal_direction_ref_temp;
+static int tcal_compensation_storage_error;
 static bool warm_transaction;
 static void (*before_storage_acquire)(void);
 static void sys_warm_transaction_begin(void) {
@@ -86,14 +84,12 @@ typedef enum {
 #define CONFIG_SENSOR_POLY_STEPS_PER_DEGREE 2
 #define TEMP_TO_IDX(temp) (int)(((float)(temp) - CONFIG_SENSOR_POLY_TEMP_MIN) * CONFIG_SENSOR_POLY_STEPS_PER_DEGREE)
 #define MAIN_GYRO_TCAL_POINTS_ID 33
-#define MAIN_GYRO_TCAL_COEFFS_ID 34
 #define MAIN_GYRO_TCAL_STATE_ID 35
 #define TCAL_ENABLED_ID 38
 struct TempCalPoint { float temp; float bias[3]; };
 struct retained_fixture {
     struct { uint16_t count; bool valid; uint8_t degree; } tempCalState;
     struct TempCalPoint tempCalPoints[TCAL_BUFFER_SIZE];
-    float tempCalCoeffs[3][4];
     bool tcal_enabled;
     float gyroTemp;
     float gyroBias[3], magBAinv[4][3], gyroSensScale[3];
@@ -164,7 +160,6 @@ static int sys_write(uint16_t id, const void *data, void *retained_address, size
     switch (id) {
     RECORD(MAIN_GYRO_TEMP_ID, gyroTemp);
     RECORD(MAIN_GYRO_TCAL_POINTS_ID, tempCalPoints);
-    RECORD(MAIN_GYRO_TCAL_COEFFS_ID, tempCalCoeffs);
     RECORD(MAIN_GYRO_TCAL_STATE_ID, tempCalState);
     default: assert(!"write to unrelated calibration record");
     }

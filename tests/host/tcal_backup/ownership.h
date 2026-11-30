@@ -12,18 +12,13 @@ static bool sensor_peek_accel(float a[3]) {
 static K_MUTEX_DEFINE(calibration_request_lock);
 static int requested_calibration;
 static unsigned requested_operation, requested_generation;
-static uint8_t magneto_progress;
-static bool mag_cal_led_pending;
+static bool manual_mag_collecting;
+static bool sensor_manual_mag_collecting(void) { return manual_mag_collecting; }
 static atomic_t calibration_kind;
 struct led_token { unsigned session; };
 static struct led_token requested_feedback;
 #define CAL_REASON_BUSY 1
 #define CAL_EVENT_ORIGIN_AUTO 128
-#define TCAL_DIR_RISING 1
-#define TCAL_DIR_FALLING 2
-#define TCAL_HYSTERESIS_EMA_RISING 0.7f
-#define TCAL_HYSTERESIS_EMA_FALLING 0.15f
-#define TCAL_HYSTERESIS_EMA_UNKNOWN 0.5f
 #define TCAL_SAVE_SIGNIFICANCE_THRESHOLD 0.002f
 static unsigned warm_marks;
 static void sys_write_warm(uint16_t id, const void *src, void *dst, size_t size) {

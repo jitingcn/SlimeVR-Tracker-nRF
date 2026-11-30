@@ -14,7 +14,8 @@ float magBAinv[4][3];
 /* mag_fit.c is linked here without cal_mag.c, which owns the production copy. */
 union mag_cal_workspace mag_cal_workspace;
 #endif
-uint8_t magneto_progress;
+static bool manual_mag_collecting;
+bool sensor_manual_mag_collecting(void) { return manual_mag_collecting; }
 #ifdef REAL_FIT
 #define FIT_HAS_STARTED true
 #else
@@ -232,7 +233,7 @@ void fixture_reset(uint32_t now, int trusted)
 	automatic_sensor = true;
 	fusion_norm = trusted ? .5f : 0;
 	fusion_dip = -asinf(.6f);
-	magneto_progress = 0;
+	manual_mag_collecting = false;
 	float initial[4][3] = {0};
 	if (trusted) {
 		initial[1][0] = initial[2][1] = initial[3][2] = 1.0f;
