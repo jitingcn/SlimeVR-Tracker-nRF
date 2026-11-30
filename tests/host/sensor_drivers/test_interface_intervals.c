@@ -483,6 +483,18 @@ static int test_i2c_diagnostics(void)
 	return EXIT_SUCCESS;
 }
 
+static int test_spi_prefix_limit(void)
+{
+	struct spi_dt_spec spi = {0};
+	uint8_t cmd[8] = {0}, value;
+	sensor_interface_register_sensor_imu_spi(&spi);
+	CHECK(sensor_interface_spi_configure(SENSOR_INTERFACE_DEV_IMU, 1000000, 9) == -EMSGSIZE);
+	CHECK(sensor_interface_spi_configure(SENSOR_INTERFACE_DEV_IMU, 1000000, 1) == 0);
+	CHECK(ssi_write_read(SENSOR_INTERFACE_DEV_IMU, cmd, 8, &value, 1) == -EMSGSIZE);
+	CHECK(ssi_write_read(SENSOR_INTERFACE_DEV_IMU, cmd, 7, &value, 1) == 0);
+	return EXIT_SUCCESS;
+}
+
 static int test_diagnostic_addresses(void)
 {
 	const struct device i2c_controller = {.name = "physical-i2c"};
@@ -569,6 +581,7 @@ static int test_diagnostic_addresses(void)
 
 int main(void)
 {
+	CHECK(test_spi_prefix_limit() == EXIT_SUCCESS);
 	const struct device i2c_controller = {.name = "imu-i2c"};
 	const struct device spi_controller = {.name = "imu-spi"};
 	struct i2c_dt_spec dev = {.bus = &i2c_controller, .addr = 0x28};

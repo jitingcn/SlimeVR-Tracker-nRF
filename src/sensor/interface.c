@@ -90,7 +90,7 @@ static int ssi_report_error(enum sensor_interface_dev dev, const char *operation
 // TODO: only one active spi transaction at a time
 // TODO: spi burst read multiple buffers
 
-uint8_t rx_tmp[8] = {0};
+static uint8_t rx_tmp[8];
 struct spi_buf tx_bufs[2];
 struct spi_buf_set tx = {.buffers = tx_bufs, .count = 1};
 struct spi_buf rx_bufs[2];
@@ -221,6 +221,8 @@ int sensor_interface_spi_configure(enum sensor_interface_dev dev, uint32_t frequ
 {
 	if (sensor_interface_dev_spec[dev] != SENSOR_INTERFACE_SPEC_SPI)
 		return -1; // no spi device registered
+	if (dummy_reads > sizeof(rx_tmp))
+		return -EMSGSIZE;
 #if DT_NODE_HAS_COMPAT(DT_BUS(DT_NODELABEL(imu_spi)), zephyr_spi_bitbang)
 	/* Unlike nrfx SPIM, bitbang does not enforce a controller frequency cap. */
 	if (dev == SENSOR_INTERFACE_DEV_IMU)
@@ -322,7 +324,6 @@ static int ssi_read_unreported(enum sensor_interface_dev dev, uint8_t *buf, uint
 	switch (sensor_interface_dev_spec[dev])
 	{
 	case SENSOR_INTERFACE_SPEC_SPI:
-		// TODO: this may be zero!
 		rx_bufs[0].buf = rx_tmp;
 		rx_bufs[0].len = sensor_interface_dev_spi_dummy_reads[dev];
 		rx_bufs[1].buf = buf;
@@ -364,6 +365,8 @@ static int ssi_write_read_unreported(enum sensor_interface_dev dev, const void *
 	switch (sensor_interface_dev_spec[dev])
 	{
 	case SENSOR_INTERFACE_SPEC_SPI:
+		if (num_write > sizeof(rx_tmp) - sensor_interface_dev_spi_dummy_reads[dev])
+			return -EMSGSIZE;
 		tx_bufs[0].buf = (void *)write_buf;
 		tx_bufs[0].len = num_write;
 		tx.count = 1;
