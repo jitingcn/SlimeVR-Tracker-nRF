@@ -1031,6 +1031,14 @@ static void power_thread(void)
 		watchdog_registered = true;
 	}
 
+#define UART0_IS_CHOSEN(prop) COND_CODE_1(DT_HAS_CHOSEN(prop), \
+	(DT_SAME_NODE(DT_NODELABEL(uart0), DT_CHOSEN(prop))), (0))
+#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart0)) && \
+	!UART0_IS_CHOSEN(zephyr_console) && !UART0_IS_CHOSEN(zephyr_shell_uart)
+	pm_device_action_run(DEVICE_DT_GET(DT_NODELABEL(uart0)), PM_DEVICE_ACTION_SUSPEND);
+#endif
+#undef UART0_IS_CHOSEN
+
 	while (1)
 	{
 		/* Log OTA RAM engine GPREGRET once, after USB console is ready (~5s) */
@@ -1046,10 +1054,6 @@ static void power_thread(void)
 
 		power_check_boot_success(system_uptime_since_boot_ms());
 
-#if DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(uart0))
-		const struct device *const uart = DEVICE_DT_GET(DT_NODELABEL(uart0));
-		pm_device_action_run(uart, PM_DEVICE_ACTION_SUSPEND);
-#endif
 		power_service_requests();
 
 		bool docked = dock_read();
