@@ -47,7 +47,7 @@ void sensor_record_wom_sleep(void);
  * When non-NULL, access_quiesced is true only if host-side sensor access
  * is stopped; it does not attest to successful IMU reset or sleep. */
 int sensor_shutdown(bool *access_quiesced);
-/* Return GPIO pull/sense configuration, or a negative lifecycle error. */
+/* Return GPIO pull/sense configuration, -ENOTSUP if unavailable, or another negative errno. */
 int sensor_setup_WOM(void);
 
 #if CONFIG_SENSOR_USE_MAGNETOMETER

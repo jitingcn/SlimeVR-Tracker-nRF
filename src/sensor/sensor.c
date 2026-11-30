@@ -1680,6 +1680,9 @@ int sensor_setup_WOM(void)
 	if (err) {
 		return err;
 	}
+	if (!pin_config) {
+		return -ENOTSUP;
+	}
 	return pin_config == 0xFF ? -EIO : pin_config;
 }
 

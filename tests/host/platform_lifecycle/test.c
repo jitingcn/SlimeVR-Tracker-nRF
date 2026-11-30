@@ -324,6 +324,7 @@ static int pm_device_action_run(const struct device *device, enum pm_device_acti
 }
 static bool main_ok, sensor_sensor_init = true, mag_available = true, mag_enabled = true;
 static int imu_shutdowns, mag_shutdowns, imu_shutdown_result, wom_calls, scan_result;
+static uint8_t wom_pin_config;
 static int shutdown_imu(void)
 {
     assert(!bus_suspended[1] && !bus_suspended[2]);
@@ -332,7 +333,7 @@ static int shutdown_imu(void)
     return imu_shutdown_result;
 }
 static void shutdown_mag(void) { mag_shutdowns++; }
-static uint8_t setup_wom_driver(void) { wom_calls++; return 0x12; }
+static uint8_t setup_wom_driver(void) { wom_calls++; return wom_pin_config; }
 struct imu_driver { int (*shutdown)(void); uint8_t (*setup_WOM)(void); };
 struct mag_driver { void (*shutdown)(void); };
 static const struct imu_driver sensor_imu_none, imu_driver = {shutdown_imu, setup_wom_driver};
@@ -771,7 +772,12 @@ int main(void)
     pm_error[PM_DEVICE_ACTION_SUSPEND][1] = -EIO;
     assert(sensor_setup_WOM() == -EIO && wom_calls == 1);
     pm_error[PM_DEVICE_ACTION_SUSPEND][1] = 0;
-    assert(sensor_setup_WOM() == 0x12 && wom_calls == 2);
+    assert(sensor_setup_WOM() == -ENOTSUP && wom_calls == 2);
+    assert(bus_suspended[1] && bus_suspended[2]);
+    wom_pin_config = 0xFF;
+    assert(sensor_setup_WOM() == -EIO && wom_calls == 3);
+    wom_pin_config = 0x12;
+    assert(sensor_setup_WOM() == 0x12 && wom_calls == 4);
     assert(bus_suspended[1] && bus_suspended[2]);
     puts("platform lifecycle regression passed");
     return 0;
