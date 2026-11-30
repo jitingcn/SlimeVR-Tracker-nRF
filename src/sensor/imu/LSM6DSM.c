@@ -17,7 +17,7 @@ static uint8_t gyro_fs = DSM_FS_G_2000DPS;
 static float accel_sensitivity = 16.0f / 32768.0f;
 static float gyro_sensitivity = 0.070f;
 static uint8_t last_accel_mode = 0xff;
-static uint8_t last_gyro_mode = 0xff;
+static uint8_t last_gyro_sleep_bits = 0xff;
 static uint8_t last_accel_odr = 0xff;
 static uint8_t last_gyro_odr = DSM_ODR_OFF;
 
@@ -110,7 +110,8 @@ int lsm6dsm_update_odr(
 	{
 		gyro_mode = DSM_OP_MODE_G_NP;
 		gyro_sleep_bits = DSM_OP_MODE_G_SLEEP;
-		gyro_odr_bits = last_gyro_odr; // using last ODR
+		// SLEEP_G requires a nonzero gyro ODR.
+		gyro_odr_bits = last_gyro_odr == DSM_ODR_OFF ? DSM_ODR_12_5Hz : last_gyro_odr;
 		requested_odr_hz = -1;         /* not off: skip ODR_OFF overwrite below */
 	} else {
 		gyro_mode = DSM_OP_MODE_G_HP;
@@ -122,7 +123,6 @@ int lsm6dsm_update_odr(
 		gyro_period_s = 0; // off
 		gyro_odr_bits = DSM_ODR_OFF;
 	} else if (requested_odr_hz < 0) {
-		/* Sleep retains the previously selected gyro ODR. */
 		gyro_period_s = INFINITY;
 	} else {
 		gyro_odr_bits = lsm6dsx_select_odr(&gyro_period_s, requested_odr_hz);
@@ -131,7 +131,7 @@ int lsm6dsm_update_odr(
 		}
 	}
 
-	if (last_accel_mode == accel_mode && last_gyro_mode == gyro_mode && last_accel_odr == accel_odr_bits
+	if (last_accel_mode == accel_mode && last_gyro_sleep_bits == gyro_sleep_bits && last_accel_odr == accel_odr_bits
 		&& last_gyro_odr == gyro_odr_bits) {
 		*accel_actual_period_s = accel_period_s;
 		*gyro_actual_period_s = gyro_period_s;
@@ -184,11 +184,13 @@ int lsm6dsm_update_odr(
 		(fifo_odr_bits >> 1) | 0x06
 	); // set FIFO ODR, FIFO Continuous mode
 	if (err) {
+		// A partial write may have changed the hardware since the last successful configuration.
+		last_accel_mode = 0xff;
 		return err;
 	}
 
 	last_accel_mode = accel_mode;
-	last_gyro_mode = gyro_mode;
+	last_gyro_sleep_bits = gyro_sleep_bits;
 	last_accel_odr = accel_odr_bits;
 	last_gyro_odr = gyro_odr_bits;
 	fifo_shape.kind = kind;
@@ -391,7 +393,7 @@ static int lsm6dsm_shutdown(void)
 	last_accel_odr = 0xff;
 	last_gyro_odr = DSM_ODR_OFF;
 	last_accel_mode = 0xff;
-	last_gyro_mode = 0xff;
+	last_gyro_sleep_bits = 0xff;
 	fifo_shape.kind = DSM_FIFO_NONE;
 	return lsm6dsx_reset();
 }

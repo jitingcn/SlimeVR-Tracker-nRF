@@ -21,7 +21,7 @@ static uint8_t gyro_fs = DSO_FS_G_2000DPS;
 static float accel_sensitivity = 16.0f / 32768.0f;
 static float gyro_sensitivity = 0.070f;
 static uint8_t last_accel_mode = 0xff;
-static uint8_t last_gyro_mode = 0xff;
+static uint8_t last_gyro_sleep_bits = 0xff;
 static uint8_t last_accel_odr = 0xff;
 static uint8_t last_gyro_odr = DSO_ODR_OFF;
 static uint8_t unknown_tag_count;
@@ -124,7 +124,8 @@ int lsm6dso_update_odr(
 	{
 		gyro_mode = DSO_OP_MODE_G_NP;
 		gyro_sleep_bits = DSO_OP_MODE_G_SLEEP;
-		gyro_odr_bits = last_gyro_odr; // using last ODR
+		// SLEEP_G requires a nonzero gyro ODR.
+		gyro_odr_bits = last_gyro_odr == DSO_ODR_OFF ? DSO_ODR_12_5Hz : last_gyro_odr;
 		requested_odr_hz = -1;         /* not off: skip ODR_OFF overwrite below */
 	} else {
 		gyro_mode = DSO_OP_MODE_G_HP;
@@ -137,7 +138,6 @@ int lsm6dso_update_odr(
 		gyro_period_s = 0; // off
 		gyro_odr_bits = DSO_ODR_OFF;
 	} else if (requested_odr_hz < 0) {
-		/* Sleep retains the previously selected gyro ODR. */
 		gyro_period_s = INFINITY;
 	} else {
 		gyro_odr_bits = lsm6dsx_select_odr(&gyro_period_s, requested_odr_hz);
@@ -147,7 +147,7 @@ int lsm6dso_update_odr(
 	}
 	gyro_period_s /= freq_scale; // scale by internal freq adjustment
 
-	if (last_accel_mode == accel_mode && last_gyro_mode == gyro_mode && last_accel_odr == accel_odr_bits
+	if (last_accel_mode == accel_mode && last_gyro_sleep_bits == gyro_sleep_bits && last_accel_odr == accel_odr_bits
 		&& last_gyro_odr == gyro_odr_bits) {
 		*accel_actual_period_s = accel_period_s;
 		*gyro_actual_period_s = gyro_period_s;
@@ -179,11 +179,13 @@ int lsm6dso_update_odr(
 		(accel_odr_bits >> 4) | (gyro_sleep_bits ? 0 : gyro_odr_bits)
 	); // set accel and gyro batch rate
 	if (err) {
+		// A partial write may have changed the hardware since the last successful configuration.
+		last_accel_mode = 0xff;
 		return err;
 	}
 
 	last_accel_mode = accel_mode;
-	last_gyro_mode = gyro_mode;
+	last_gyro_sleep_bits = gyro_sleep_bits;
 	last_accel_odr = accel_odr_bits;
 	last_gyro_odr = gyro_odr_bits;
 	*accel_actual_period_s = accel_period_s;
@@ -464,7 +466,7 @@ static int lsm6dso_shutdown(void)
 	last_accel_odr = 0xff;
 	last_gyro_odr = DSO_ODR_OFF;
 	last_accel_mode = 0xff;
-	last_gyro_mode = 0xff;
+	last_gyro_sleep_bits = 0xff;
 	unknown_tag_count = 0;
 	return lsm6dsx_reset();
 }
@@ -481,7 +483,7 @@ static void lsm6dso_gyro_read(float g[3])
 
 static uint8_t lsm6dso_setup_DRDY(uint16_t threshold)
 {
-	uint8_t gyro_odr = last_gyro_mode == DSO_OP_MODE_G_HP ? last_gyro_odr : 0;
+	uint8_t gyro_odr = last_gyro_sleep_bits == DSO_OP_MODE_G_AWAKE ? last_gyro_odr : 0;
 	return lsm6dsx_setup_drdy(threshold, last_accel_odr, gyro_odr)
 		? NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW : 0;
 }

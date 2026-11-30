@@ -90,7 +90,7 @@ static void test_lsm(const struct lsm_case *d)
 	host_bus_reset();
 	assert(d->imu->shutdown() == 0);
 	assert(d->init(0, .005f, INFINITY, &a, &g) == 0);
-	assert((host_bus_register(d->ctrl2) & 0xf0) == 0);
+	assert((host_bus_register(d->ctrl2) & 0xf0) == 0x10 && g == INFINITY);
 }
 
 static void test_lsm_low_rate_rounding(const struct lsm_case *d)

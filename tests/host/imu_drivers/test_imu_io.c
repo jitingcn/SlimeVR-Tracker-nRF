@@ -345,6 +345,40 @@ static void test_st_decode_isolation(void)
 	assert(a[0] == 2 && a[2] == 0);
 }
 
+static void test_lsm_gyro_standby_from_off(const sensor_imu_t *imu, uint8_t ctrl2, uint8_t ctrl4,
+	uint8_t fifo_ctrl3)
+{
+	float a, g;
+	host_bus_reset();
+	assert(imu->init(0, 0, INFINITY, &a, &g) == 0 && a == 0 && g == INFINITY);
+	assert((host_bus_register(ctrl2) & 0xf0) == 0x10);
+	assert(host_bus_register(ctrl4) == 0x40 && host_bus_register(fifo_ctrl3) == 0);
+	size_t writes = host_bus_write_count();
+	assert(imu->update_odr(0, INFINITY, &a, &g) == 0 && g == INFINITY);
+	assert(host_bus_write_count() == writes);
+
+	assert(imu->update_odr(0, .08f, &a, &g) == 0 && g == .08f);
+	uint8_t awake_batching = host_bus_register(fifo_ctrl3);
+	assert(awake_batching != 0 && host_bus_register(ctrl4) == 0);
+	assert((host_bus_register(ctrl2) & 0xf0) == 0x10);
+
+	// A failed FIFO write leaves SLEEP_G set. The old configuration must be written again.
+	host_bus_fail_transaction(host_bus_transaction_count() + 6);
+	assert(imu->update_odr(0, INFINITY, &a, &g) < 0);
+	assert(host_bus_register(ctrl4) == 0x40);
+	assert(imu->update_odr(0, .08f, &a, &g) == 0 && g == .08f);
+	assert(host_bus_register(ctrl4) == 0 && host_bus_register(fifo_ctrl3) == awake_batching);
+
+	assert(imu->update_odr(0, .005f, &a, &g) == 0);
+	assert(imu->update_odr(0, INFINITY, &a, &g) == 0 && g == INFINITY);
+	assert(imu->update_odr(0, 0, &a, &g) == 0 && a == 0 && g == 0);
+	assert((host_bus_register(ctrl2) & 0xf0) == 0);
+	assert(host_bus_register(ctrl4) == 0 && host_bus_register(fifo_ctrl3) == 0);
+	assert(imu->update_odr(0, INFINITY, &a, &g) == 0 && g == INFINITY);
+	assert((host_bus_register(ctrl2) & 0xf0) == 0x10);
+	assert(host_bus_register(ctrl4) == 0x40 && host_bus_register(fifo_ctrl3) == 0);
+}
+
 static void test_lsm_gyro_sleep(const sensor_imu_t *imu, uint8_t ctrl2, uint8_t gyro_odr_mask,
 	uint8_t fifo_ctrl3, bool sleep_period_is_infinite)
 {
@@ -392,6 +426,8 @@ int main(int argc, char **argv)
 	}
 
 	if (argc == 1 || !strcmp(argv[1], "lsm")) {
+		test_lsm_gyro_standby_from_off(&sensor_imu_lsm6dsm, LSM6DSM_CTRL2, LSM6DSM_CTRL4, LSM6DSM_FIFO_CTRL3);
+		test_lsm_gyro_standby_from_off(&sensor_imu_lsm6dso, LSM6DSO_CTRL2, LSM6DSO_CTRL4, LSM6DSO_FIFO_CTRL3);
 		test_dso_fifo_discontinuity();
 		float a = -42, g = -43;
 		host_bus_reset();
