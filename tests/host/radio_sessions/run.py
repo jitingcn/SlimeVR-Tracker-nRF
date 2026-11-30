@@ -117,6 +117,7 @@ for name in ("esb_wom_reset", "esb_wom_receive", "esb_wom_process",
 registry = block(esb, r"^static const struct esb_remote_cmd esb_remote_cmds\[\] = \{", True)
 actual_handlers = ("esb_remote_cmd_shutdown", "esb_remote_cmd_data_collect_refuse_private",
                    "esb_remote_cmd_data_collect_on", "esb_remote_cmd_data_collect_batch_on", "esb_remote_cmd_data_collect_batch_off", "esb_remote_cmd_tcal_heated_start", "esb_remote_cmd_set_channel", "esb_remote_cmd_ota_query_info", "esb_remote_cmd_ota_abort", "esb_remote_cmd_ota_suppress")
+actual_handlers += ("esb_remote_cmd_reset_bat",)
 for name in actual_handlers:
     commands.append(function(esb, name))
 for name in sorted(set(re.findall(r", (esb_remote_cmd_\w+)\}", registry)) - set(actual_handlers)):

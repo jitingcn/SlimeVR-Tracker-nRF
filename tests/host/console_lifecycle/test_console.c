@@ -88,7 +88,7 @@ static void cmd_reset_zro(void) {}
 #if CONFIG_SENSOR_USE_ACCEL_CALIBRATION
 static void cmd_reset_acc(void) {}
 #endif
-static void cmd_reset_bat(void) {}
+static int sys_reset_battery_tracker(void) { return 0; }
 static void cmd_fusion_reset(void) {}
 static void cmd_sens_reset(void) {}
 static void cmd_sens_auto(const char *axis, const char *revolutions) {}

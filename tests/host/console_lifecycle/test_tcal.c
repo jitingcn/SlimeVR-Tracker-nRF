@@ -69,8 +69,7 @@ static void strtolower(char *text)
 }
 static int SEGGER_RTT_HasKey(void) { return *input != '\0'; }
 static int SEGGER_RTT_GetKey(void) { return *input ? (unsigned char)*input++ : -1; }
-static void k_usleep(int delay) { (void)delay; longjmp(worker_idle, 1); }
-static void k_msleep(int delay) { (void)delay; }
+static void k_msleep(int delay) { if (delay == 10) longjmp(worker_idle, 1); }
 static bool sensor_tcal_backup_active(void) { return false; }
 static void sensor_tcal_backup_process(void) {}
 static int sensor_tcal_backup_input_byte(uint8_t byte) { (void)byte; return 0; }

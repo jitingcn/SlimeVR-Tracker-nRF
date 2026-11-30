@@ -30,7 +30,7 @@ parts = ["static void console_thread(void);", "static bool console_feedback_enab
 parts += [function(name, (SRC / "parse_args.c").read_text()) for name in
           ("parse_args", "parse_u64", "parse_long_bounded", "parse_float_triplet")]
 parts += [function(name) for name in ("console_reject", "console_require_args",
-          "console_reset_cancel", "console_reset_confirm", "cmd_sens_set", "cmd_shutdown",
+          "console_reset_cancel", "console_reset_confirm", "cmd_reset_bat", "cmd_sens_set", "cmd_shutdown",
           "console_cmd_sens", "console_cmd_reset", "console_cmd_channel",
           "console_cmd_radio", "console_cmd_set", "console_cmd_shutdown", "console_cmd_reboot",
           "console_cmd_scan", "console_cmd_pair", "console_cmd_clear", "console_cmd_clearchannel",
@@ -88,7 +88,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-console-lifecycle-") as directo
                source.index("\n#if USB_EXISTS || UART_CONSOLE_EXISTS", source.index("#define CONSOLE_RESET_CONFIRM_MS"))],
         function("parse_args", (SRC / "parse_args.c").read_text()),
         *[function(name) for name in ("console_reject", "console_require_args",
-                                      "console_reset_cancel", "console_reset_confirm",
+                                      "console_reset_cancel", "console_reset_confirm", "cmd_reset_bat",
                                       "console_cmd_reset")],
         console_table(source, {"console_cmd_reset"}),
         function("console_thread"),

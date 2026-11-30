@@ -61,6 +61,8 @@ def main():
     console = (ROOT / "src/console.c").read_text()
     console_parts = [console[console.index("static const struct device *const console_uart_dev"):
                              console.index("\n#endif\n\n#if !USB_EXISTS")]]
+    console_parts += [line for line in console.splitlines() if line.startswith(
+        ("enum console_reset_target ", "static enum console_reset_target console_reset_armed"))]
     console_parts += [function(console, name) for name in ("console_reject", "console_require_args")]
     console_parts += ["#if CONFIG_SENSOR_TCAL_HEATED\n" + function(console, "console_cmd_tcal_heat") + "\n#endif",
                       function(console, "console_cmd_tcal"),

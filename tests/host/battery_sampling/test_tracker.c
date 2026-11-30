@@ -318,12 +318,19 @@ int main(int argc, char **argv)
         assert(sys_get_calibrated_battery_pptt(500) == 250);
         assert(sys_get_calibrated_battery_pptt(500) == 250);
     } else if (!strcmp(argv[1], "reset") || !strcmp(argv[1], "reset_failure")) {
+        seed(0, 300000);
+        retained->max_battery_pptt = -1;
+        ticks = 1000;
+        sys_update_battery_tracker(500, false);
+        ticks += 61000;
+        sys_update_battery_tracker(500, false);
+        assert(sys_get_battery_remaining_time_estimate() == 300000);
         retained->battery_pptt_curve[0] = 250;
         assert(sys_get_calibrated_battery_pptt(500) == 250);
         write_error = !strcmp(argv[1], "reset_failure") ? -EIO : 0;
-        assert(sys_reset_battery_tracker() == 1);
         assert(sys_reset_battery_tracker() == write_error);
         assert(sys_get_calibrated_battery_pptt(500) == 500);
+        assert(sys_get_battery_remaining_time_estimate() == 0);
     } else if (!strcmp(argv[1], "migration")) {
         retained->battery_pptt_curve[5] = 3000;
         assert(sys_get_calibrated_battery_pptt(3000) == 3000);

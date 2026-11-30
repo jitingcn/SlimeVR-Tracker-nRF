@@ -75,7 +75,6 @@ static void led_request_event(int owner,int request,int event,int result){
     (void)owner;(void)request;(void)event;if(result==LED_REJECTED)console_rejected++;
 }
 #endif
-static bool console_reset_armed;
 static void console_thread(void);
 static int console_serial_start(void);
 static void console_serial_close(void);

@@ -90,7 +90,8 @@ static uint32_t console_command_led_session;
 static void console_thread(void);
 
 #define CONSOLE_RESET_CONFIRM_MS 10000
-static bool console_reset_armed;
+enum console_reset_target { CONSOLE_RESET_NONE, CONSOLE_RESET_ALL, CONSOLE_RESET_BAT };
+static enum console_reset_target console_reset_armed;
 static int64_t console_reset_deadline;
 
 #if USB_EXISTS || UART_CONSOLE_EXISTS
@@ -744,7 +745,7 @@ static void console_serial_end(bool invalidate)
 #if CONFIG_SENSOR_USE_TCAL
 	sensor_tcal_backup_input_lost();
 #endif
-	console_reset_armed = false;
+	console_reset_armed = CONSOLE_RESET_NONE;
 #if CONFIG_LED_DEBUG
 	led_debug_disconnect(console_led_session);
 	if (++console_led_session == 0) {
@@ -789,13 +790,13 @@ static void console_reset_cancel(void)
 #if USB_EXISTS || UART_CONSOLE_EXISTS
 	k_spinlock_key_t key = k_spin_lock(&console_input.lock);
 #endif
-	console_reset_armed = false;
+	console_reset_armed = CONSOLE_RESET_NONE;
 #if USB_EXISTS || UART_CONSOLE_EXISTS
 	k_spin_unlock(&console_input.lock, key);
 #endif
 }
 
-static bool console_reset_confirm(void)
+static bool console_reset_confirm(enum console_reset_target target)
 {
 #if USB_EXISTS || UART_CONSOLE_EXISTS
 	k_spinlock_key_t key = k_spin_lock(&console_input.lock);
@@ -806,18 +807,22 @@ static bool console_reset_confirm(void)
 #endif
 	int64_t now = k_uptime_get();
 #if USB_EXISTS || UART_CONSOLE_EXISTS
-	bool confirmed = console_reset_armed && now < console_reset_deadline &&
+	bool confirmed = console_reset_armed == target && now < console_reset_deadline &&
 		console_input.reset_loss_generation == console_command_loss_generation;
 	console_input.reset_loss_generation = console_command_loss_generation;
 #else
-	bool confirmed = console_reset_armed && now < console_reset_deadline;
+	bool confirmed = console_reset_armed == target && now < console_reset_deadline;
 #endif
-	console_reset_armed = !confirmed;
+	console_reset_armed = confirmed ? CONSOLE_RESET_NONE : target;
 	console_reset_deadline = now + CONSOLE_RESET_CONFIRM_MS;
 #if USB_EXISTS || UART_CONSOLE_EXISTS
 	k_spin_unlock(&console_input.lock, key);
 #endif
-	if (!confirmed) {
+	if (!confirmed && target == CONSOLE_RESET_BAT) {
+		printk("Reset clears battery calibration. Repeat 'reset bat' within 10 seconds to confirm; "
+		       "any other submitted line cancels.\n");
+		led_request_event(LED_OWNER_POWER, led_request_id(), led_event_id(), LED_INPUT_ACK);
+	} else if (!confirmed) {
 		printk("Reset clears pairing, sensor calibration, and battery calibration. "
 		       "Repeat 'reset all' within 10 seconds to confirm; any other submitted line cancels.\n");
 	}
@@ -1619,7 +1624,14 @@ static void cmd_reset_tcal(void)
 
 static void cmd_reset_bat(void)
 {
-	sys_reset_battery_tracker();
+	if (!console_reset_confirm(CONSOLE_RESET_BAT))
+		return;
+	int err = sys_reset_battery_tracker();
+	if (err) {
+		printk("Battery calibration reset failed (%d)\n", err);
+	} else {
+		printk("Battery calibration cleared\n");
+	}
 }
 
 static void cmd_fusion_reset(void)
@@ -2447,7 +2459,7 @@ static void console_cmd_reset(size_t argc, char **argv)
 	} else if (strcmp(arg, "fusion") == 0) {
 		cmd_fusion_reset();
 	} else if (strcmp(arg, "all") == 0) {
-		if (console_reset_confirm()) {
+		if (console_reset_confirm(CONSOLE_RESET_ALL)) {
 			int err = sys_clear();
 			if (err) {
 				printk("Settings reset failed (%d)\n", err);
@@ -2773,7 +2785,8 @@ static void console_thread(void)
 		for (size_t i = 0; i < argc; i++) {
 			strtolower(argv[i]);
 		}
-		if (argc != 2 || strcmp(argv[0], "reset") != 0 || strcmp(argv[1], "all") != 0) {
+		if (argc != 2 || strcmp(argv[0], "reset") != 0 ||
+		    (strcmp(argv[1], "all") != 0 && strcmp(argv[1], "bat") != 0)) {
 			console_reset_cancel();
 		}
 

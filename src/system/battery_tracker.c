@@ -819,15 +819,7 @@ void sys_battery_full_reset_end(bool cleared)
 
 int sys_reset_battery_tracker(void)
 {
-	static bool reset_confirm = false;
-	if (!reset_confirm)
-	{
-		printk("Resetting battery tracker will clear all battery calibration data. Are you sure?\n");
-		reset_confirm = true;
-		led_request_event(LED_OWNER_POWER, led_request_id(), led_event_id(), LED_INPUT_ACK);
-		return 1;
-	}
-	printk("Resetting battery tracker\n");
+	k_mutex_lock(&battery_tracker_lock, K_FOREVER);
 
 	reset_tracker(-1);
 	struct battery_tracker tracker = {0};
@@ -841,9 +833,10 @@ int sys_reset_battery_tracker(void)
 	int16_t curve[18] = {0};
 	int curve_err = sys_write(BATT_STATS_CURVE_ID, retained->battery_pptt_curve, curve, sizeof(curve));
 	if (curve_err && !result) result = curve_err;
-	valid_cache_mask = 0; // invalidate all
-	reset_confirm = false;
-	LOG_INF("Battery tracker reset");
+	invalidate_tracker_history();
+	k_mutex_unlock(&battery_tracker_lock);
+	if (!result)
+		LOG_INF("Battery tracker reset");
 	led_request_event(LED_OWNER_POWER, led_request_id(), led_event_id(), result ? LED_PARTIAL : LED_SUCCESS);
 	return result;
 }

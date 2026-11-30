@@ -691,10 +691,14 @@ static void esb_remote_cmd_reset_acc(void)
 	}
 }
 
-static void esb_remote_cmd_reset_bat(void)
+static int esb_remote_cmd_reset_bat(void)
 {
 	LOG_INF("Executing remote command: RESET_BAT");
-	sys_reset_battery_tracker();
+	int err = sys_reset_battery_tracker();
+	if (err) {
+		LOG_ERR("Remote battery calibration reset failed: %d", err);
+	}
+	return err;
 }
 
 static void esb_remote_cmd_reset_tcal(void)
@@ -884,7 +888,7 @@ static const struct esb_remote_cmd esb_remote_cmds[] = {
 	{ESB_PONG_FLAG_SENS_AUTO, "SENS_AUTO", esb_remote_cmd_sens_auto},
 	{ESB_PONG_FLAG_RESET_ZRO, "RESET_ZRO", esb_remote_cmd_reset_zro},
 	{ESB_PONG_FLAG_RESET_ACC, "RESET_ACC", esb_remote_cmd_reset_acc},
-	{ESB_PONG_FLAG_RESET_BAT, "RESET_BAT", esb_remote_cmd_reset_bat},
+	{ESB_PONG_FLAG_RESET_BAT, "RESET_BAT", NULL},
 	{ESB_PONG_FLAG_RESET_TCAL, "RESET_TCAL", esb_remote_cmd_reset_tcal},
 	{ESB_PONG_FLAG_TCAL_AUTO_ON, "TCAL_AUTO_ON", esb_remote_cmd_tcal_auto_on},
 	{ESB_PONG_FLAG_TCAL_AUTO_OFF, "TCAL_AUTO_OFF", esb_remote_cmd_tcal_auto_off},
@@ -1087,6 +1091,9 @@ static int esb_remote_command_execute(uint8_t cmd)
 	/* These requests may be refused. Do not acknowledge them until accepted. */
 	if (cmd == ESB_PONG_FLAG_SHUTDOWN) {
 		return esb_remote_cmd_shutdown();
+	}
+	if (cmd == ESB_PONG_FLAG_RESET_BAT) {
+		return esb_remote_cmd_reset_bat();
 	}
 #if CONFIG_CONNECTION_RAW_COLLECTION
 	if (cmd == ESB_PONG_FLAG_DATA_COLLECT_ON) {
@@ -2325,6 +2332,7 @@ static void esb_receive_pong(const struct esb_payload *payload)
 				wom_command.cached = false;
 			}
 			if (acked_remote_command != ESB_PONG_FLAG_NORMAL
+			    || (received_remote_command == ESB_PONG_FLAG_RESET_BAT && remote_command_rejected)
 			    || !esb_remote_command_supported(received_remote_command)) {
 				received_remote_command = ESB_PONG_FLAG_NORMAL;
 				acked_remote_command = ESB_PONG_FLAG_NORMAL;
@@ -4545,6 +4553,9 @@ uint8_t esb_get_ping_ack_flag(void)
 	if (acked_remote_command != ESB_PONG_FLAG_NORMAL) {
 		return acked_remote_command;
 	}
+	if (received_remote_command == ESB_PONG_FLAG_RESET_BAT) {
+		return ESB_PONG_FLAG_NORMAL; /* Echo only after the reset has persisted. */
+	}
 	if (received_remote_command != ESB_PONG_FLAG_NORMAL) {
 		return received_remote_command;
 	}
@@ -4756,7 +4767,8 @@ static void esb_thread(void)
 #if CONFIG_CONNECTION_RAW_COLLECTION
 			&& received_remote_command != ESB_PONG_FLAG_DATA_COLLECT_METADATA
 #endif
-			&& !(remote_command_rejected && !esb_remote_command_supported(received_remote_command))
+			&& !(remote_command_rejected && (received_remote_command == ESB_PONG_FLAG_RESET_BAT
+				|| !esb_remote_command_supported(received_remote_command)))
 			&& remote_command_receive_time > 0;
 		if (command_pending) {
 			if (received_remote_command == ESB_PONG_FLAG_TEST_MODE_ON) {

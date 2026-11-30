@@ -18,6 +18,8 @@
 #define ARG_UNUSED(x) (void)(x)
 #define LED_OWNER_SYSTEM 0
 #define LED_REJECTED 1
+#define LED_OWNER_POWER 1
+#define LED_INPUT_ACK 2
 #define FW_STRING "test"
 #define FW_GIT_REPO_URL "test"
 #define FW_GIT_BRANCH "test"
@@ -31,7 +33,7 @@ static char output[4096];
 static int64_t k_uptime_get(void) { return now_ms; }
 static int SEGGER_RTT_HasKey(void) { return *input != '\0'; }
 static int SEGGER_RTT_GetKey(void) { return *input ? (unsigned char)*input++ : -1; }
-static void k_usleep(int usec) { (void)usec; longjmp(worker_idle, 1); }
+static void k_msleep(int msec) { (void)msec; longjmp(worker_idle, 1); }
 static void test_printk(const char *format, ...)
 {
     size_t used = strlen(output);
@@ -59,7 +61,9 @@ static void led_request_event(int owner, unsigned request, unsigned event, int s
 static void console_unrelated_command(size_t argc, char **argv)
 { (void)argc; (void)argv; }
 static void cmd_reset_zro(void) {}
-static void cmd_reset_bat(void) {}
+static unsigned battery_resets;
+static int battery_reset_error;
+static int sys_reset_battery_tracker(void) { battery_resets++; return battery_reset_error; }
 static void cmd_fusion_reset(void) {}
 static int sys_clear(void) { clears++; return 0; }
 static void console_cmd_reset(size_t argc, char **argv);
@@ -97,6 +101,19 @@ int main(void)
     assert(clears == 2);
     receive("reset all\nhelp\nreset all\n");
     assert(clears == 2);
+    receive("reset all\nreset bat\nreset all\nhelp\n");
+    assert(clears == 3 && battery_resets == 0);
+    receive("reset bat\n");
+    assert(strstr(output, "Repeat 'reset bat' within 10 seconds") != NULL);
+    now_ms += CONSOLE_RESET_CONFIRM_MS;
+    receive("reset bat\n");
+    assert(battery_resets == 0);
+    battery_reset_error = -5;
+    receive("reset bat\n");
+    assert(battery_resets == 1 && strstr(output, "Battery calibration reset failed (-5)") != NULL);
+    battery_reset_error = 0;
+    receive("reset bat\nreset bat\n");
+    assert(battery_resets == 2 && strstr(output, "Battery calibration cleared") != NULL);
     receive("reset all\n");
     assert(clears == 3);
     unsigned previous = rejects;

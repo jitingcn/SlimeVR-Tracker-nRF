@@ -4,6 +4,7 @@
 
 #include <string.h>
 #include <stdint.h>
+#include <zephyr/kernel.h>
 
 #include "power_battery.h"
 

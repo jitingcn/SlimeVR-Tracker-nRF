@@ -76,6 +76,14 @@ static void connection_request_raw_metadata(uint8_t mask, uint8_t chunk, uint16_
 static unsigned irq_depth;
 static inline unsigned irq_lock(void) { return irq_depth++; }
 static inline void irq_unlock(unsigned key) { assert(irq_depth == key + 1); irq_depth = key; }
+static unsigned battery_reset_calls;
+static int battery_reset_result;
+static int sys_reset_battery_tracker(void)
+{
+    assert(!irq_depth);
+    battery_reset_calls++;
+    return battery_reset_result;
+}
 static void receive_control(uint8_t flag);
 static void receive_stop(void);
 static bool inject_stop, replaced_shutdown, batch_active = true;
@@ -723,6 +731,22 @@ int main(void)
     now_ms += 100; feeds = 0;
     if (setjmp(thread_stop) == 0) esb_thread();
     assert(abort_requests == 1);
+    receive_control(ESB_PONG_FLAG_NORMAL);
+    battery_reset_result = -EIO;
+    receive_control(ESB_PONG_FLAG_RESET_BAT);
+    assert(esb_get_ping_ack_flag() == ESB_PONG_FLAG_NORMAL && battery_reset_calls == 0);
+    run_wom_owner();
+    assert(esb_get_ping_ack_flag() == ESB_PONG_FLAG_NORMAL && battery_reset_calls == 1);
+    receive_control(ESB_PONG_FLAG_RESET_BAT);
+    run_wom_owner();
+    assert(esb_get_ping_ack_flag() == ESB_PONG_FLAG_NORMAL && battery_reset_calls == 1);
+    receive_control(ESB_PONG_FLAG_NORMAL);
+    battery_reset_result = 0;
+    receive_control(ESB_PONG_FLAG_RESET_BAT);
+    assert(esb_get_ping_ack_flag() == ESB_PONG_FLAG_NORMAL);
+    run_wom_owner();
+    assert(esb_get_ping_ack_flag() == ESB_PONG_FLAG_RESET_BAT && battery_reset_calls == 2);
+    receive_control(ESB_PONG_FLAG_NORMAL);
     test_wom_transactions();
     test_wom_enter();
     return 0;
