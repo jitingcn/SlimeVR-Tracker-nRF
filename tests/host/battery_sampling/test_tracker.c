@@ -270,6 +270,31 @@ int main(int argc, char **argv)
         retained->battery_pptt_saved = 10000;
         sys_update_battery_tracker(9500, false);
         assert(write_calls == 0 && retained->battery_pptt_saved == 9500);
+    } else if (!strncmp(argv[1], "rebound_", 8)) {
+        retained->max_battery_pptt = 6000;
+        retained->min_battery_pptt = 5555;
+        retained->battery_pptt_saved = 6000;
+        retained->battery_runtime_sum = 3600000;
+        ticks = 2500;
+        sys_update_battery_tracker(5677, false);
+        assert(retained->min_battery_pptt == 5555 && retained->battery_runtime_sum == 3602500);
+        ticks += 2500;
+        if (!strcmp(argv[1], "rebound_charge")) {
+            sys_update_battery_tracker(5677, true);
+            assert(retained->min_battery_pptt == -1);
+        } else if (!strcmp(argv[1], "rebound_transient")) {
+            sys_update_battery_tracker(5555, false);
+            ticks += 500;
+            sys_update_battery_tracker(5480, false);
+            assert(retained->min_battery_pptt == 5480 && retained->battery_runtime_sum == 3605500);
+        } else {
+            assert(!strcmp(argv[1], "rebound_persistent"));
+            sys_update_battery_tracker(5677, false);
+            assert(retained->min_battery_pptt == 5555);
+            ticks += 500;
+            sys_update_battery_tracker(5677, false);
+            assert(retained->min_battery_pptt == 5677 && retained->battery_runtime_sum == 0);
+        }
     } else if (!strcmp(argv[1], "curve") || !strcmp(argv[1], "curve_failure")) {
         seed(0, 300000);
         seed(1, 900000);

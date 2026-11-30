@@ -1005,6 +1005,11 @@ int main(int argc, char **argv)
         for (int i = 0; i < (TEST_PMIC ? 24 : 5); ++i) feed(5000);
         feed(4100);
         assert(power_battery_average_pptt() == 5000);
+    } else if (!strcmp(scenario, "startup_rebound")) {
+        for (unsigned i = 0; i < BATTERY_SAMPLES; ++i) feed(5721);
+        assert(power_battery_current_pptt() == 5677);
+        for (unsigned i = 0; i < BATTERY_SAMPLES; ++i) feed(5600);
+        assert(power_battery_current_pptt() == 5555);
     } else if (!strcmp(scenario, "dock")) {
         tick(0);
         input_dock = true; tick(100);

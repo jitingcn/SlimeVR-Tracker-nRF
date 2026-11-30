@@ -24,6 +24,7 @@ static int32_t average_pptt = -1;
 static int16_t last_pptt[BATTERY_SAMPLES - 1] = {[0 ... BATTERY_SAMPLES - 2] = -1};
 static int last_pptt_index = 0;
 static uint8_t samples = 0;
+static uint8_t startup_samples;
 static bool battery_low = false;
 
 static bool device_plugged = false;
@@ -151,7 +152,10 @@ static bool update_battery(int16_t battery_pptt)
 		average_pptt = battery_pptt;
 
 	// Store the average battery level with hysteresis (Effectively 100-10000 -> 1-100%)
-	if (average_pptt + 100 < hysteresis_pptt) // Lower bound -100pptt
+	// During startup, do not let hysteresis hold a rebound after the voltage settles.
+	if (startup_samples <= 2 * BATTERY_SAMPLES && !device_plugged)
+		hysteresis_pptt = average_pptt;
+	else if (average_pptt + 100 < hysteresis_pptt) // Lower bound -100pptt
 		hysteresis_pptt = average_pptt + 100;
 	else if (average_pptt > hysteresis_pptt) // Upper bound +0pptt
 		hysteresis_pptt = average_pptt;
@@ -216,6 +220,8 @@ void power_battery_feed_and_track(bool battery_pptt_valid, bool plug_signal_sett
 	{
 		if (samples < BATTERY_SAMPLES)
 			samples++;
+		if (startup_samples <= 2 * BATTERY_SAMPLES)
+			startup_samples++;
 		update_battery(battery_pptt);
 	}
 
@@ -223,7 +229,7 @@ void power_battery_feed_and_track(bool battery_pptt_valid, bool plug_signal_sett
 	bool current_battery_pptt_valid = power_battery_pptt_is_valid(current_battery_pptt);
 
 	sys_update_battery_tracker_voltage(battery_mV, device_plugged || plug_signal_settling);
-	if (current_battery_pptt_valid && !plug_signal_settling
+	if ((battery_pptt_valid || device_plugged) && current_battery_pptt_valid && !plug_signal_settling
 		&& (samples == BATTERY_SAMPLES || device_plugged))
 		sys_update_battery_tracker(current_battery_pptt, device_plugged);
 	if (current_battery_pptt_valid)

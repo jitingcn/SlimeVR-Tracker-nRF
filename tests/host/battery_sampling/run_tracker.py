@@ -32,5 +32,7 @@ with tempfile.TemporaryDirectory(prefix="battery-tracker-") as directory:
         "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
         "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1", f"-I{tmp}",
         str(HERE / "test_tracker.c"), "-o", str(binary)], check=True)
-    for scenario in ("retry", "short", "partial", "curve", "curve_failure", "reset", "reset_failure", "migration", "insufficient", "gaps", "console"):
+    for scenario in ("retry", "retry_crossed", "short", "short_crossed", "partial",
+                     "rebound_transient", "rebound_persistent", "rebound_charge",
+                     "curve", "curve_failure", "reset", "reset_failure", "migration", "insufficient", "gaps", "console"):
         subprocess.run([str(binary), scenario], check=True)

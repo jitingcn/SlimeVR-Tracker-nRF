@@ -440,6 +440,23 @@ static bool is_tracker_valid(void)
 	return retained->max_battery_pptt >= 0 && retained->max_battery_pptt <= 10000;
 }
 
+static bool startup_soc_rebound(int16_t pptt, bool plugged)
+{
+	static bool seen;
+	static uint64_t deadline;
+	bool elevated = !plugged && is_tracker_valid() && pptt > retained->min_battery_pptt + 100;
+	uint64_t now = k_uptime_ticks();
+	if (!seen && elevated)
+	{
+		// Give retained SOC one more full sample window under the wake load.
+		deadline = now + (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * 3;
+	}
+	seen = true;
+	if (!elevated || now >= deadline)
+		deadline = 0;
+	return deadline != 0;
+}
+
 void sys_update_battery_tracker(int16_t pptt, bool plugged)
 {
 	LOG_DBG("sys_update_battery_tracker: pptt=%.2f%%, plugged=%d, tracker_valid=%d",
@@ -457,14 +474,15 @@ void sys_update_battery_tracker(int16_t pptt, bool plugged)
 		return;
 	}
 
+	bool rebound = startup_soc_rebound(pptt, plugged);
+
 	if (!plugged)
 	{
 		if (last_unplugged_pptt != pptt)
 			valid_cache_mask &= (uint8_t)~BATTERY_CACHE_REMAINING_TIME_ESTIMATE; // invalidate remaining runtime (pptt changed)
 		last_unplugged_pptt = pptt;
 		last_unplugged_time = k_uptime_ticks();
-		last_unplugged_runtime = retained->battery_runtime_sum;
-		if (last_saved_pptt == -1)
+		if (!rebound && last_saved_pptt == -1)
 		{
 			last_saved_pptt = pptt;
 			last_saved_time = k_uptime_ticks();
@@ -489,6 +507,10 @@ void sys_update_battery_tracker(int16_t pptt, bool plugged)
 		// Unplugged with invalid/uninitialized tracker - initialize it
 		LOG_INF("Tracker initialized: %.2f%%", (double)pptt / 100.0);
 		reset_tracker(pptt);
+	}
+	else if (rebound)
+	{
+		update_runtime();
 	}
 	else
 	{
@@ -528,6 +550,8 @@ void sys_update_battery_tracker(int16_t pptt, bool plugged)
 		}
 	}
 
+	if (!plugged)
+		last_unplugged_runtime = retained->battery_runtime_sum;
 	retained_update();
 }
 
