@@ -166,7 +166,7 @@ int lsm6dso_update_odr(
 	err |= ssi_reg_write_byte(
 		SENSOR_INTERFACE_DEV_IMU,
 		LSM6DSO_FIFO_CTRL3,
-		(accel_odr_bits >> 4) | gyro_odr_bits
+		(accel_odr_bits >> 4) | (gyro_sleep_bits ? 0 : gyro_odr_bits)
 	); // set accel and gyro batch rate
 	if (err) {
 		return err;

@@ -445,7 +445,7 @@ int lsm_update_odr(float accel_period_s, float gyro_period_s, float *accel_actua
 
 	uint8_t ctrl1_config = accel_mode << 4 | accel_odr_bits;
 	uint8_t ctrl2_config = gyro_mode << 4 | gyro_odr_bits;
-	uint8_t fifo_ctrl3_config = accel_odr_bits | (gyro_odr_bits << 4);
+	uint8_t fifo_ctrl3_config = accel_odr_bits | (gyro_mode == OP_MODE_G_SLEEP ? 0 : gyro_odr_bits << 4);
 
 	LOG_INF(
 		"CTRL1 write=0x%02X (OP_MODE_XL=%d, ODR_XL=%d), CTRL2 write=0x%02X (OP_MODE_G=%d, ODR_G=%d)",
@@ -679,11 +679,16 @@ float lsm_temp_read(void)
 
 uint8_t lsm_setup_DRDY(uint16_t threshold)
 {
+	// Both drivers use HP mode for a running gyro.
+	uint8_t gyro_odr = last_gyro_mode == OP_MODE_G_HP ? last_gyro_odr : 0;
+	if (!last_accel_odr && !gyro_odr) {
+		ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_INT1_CTRL, 0);
+		return 0;
+	}
+
 	uint8_t buf[2];
-	buf[0] = ((threshold >> 8) & 0x03)
-		   | (last_gyro_odr > last_accel_odr
-				  ? 0x20
-				  : 0x00); // use gyro for BDR if gyro rate is higher // NOTE: using 0x03 for DSV, but DSO allows 0x07
+	// Use the shared 10-bit threshold; DSO also supports an 11th bit.
+	buf[0] = ((threshold >> 8) & 0x03) | (gyro_odr > last_accel_odr ? 0x20 : 0);
 	buf[1] = threshold & 0xFF;
 	ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_COUNTER_BDR_REG1, buf, 2);
 	ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_INT1_CTRL, 0x40); // COUNTER_BDR interrupt

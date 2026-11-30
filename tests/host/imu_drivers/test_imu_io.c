@@ -11,13 +11,7 @@
 #include "sensor/imu/LSM6DSM.h"
 #include "sensor/imu/LSM6DSO.h"
 
-/* DSM/DSO share these active-mode caches with the production LSM6DSV module. */
-uint8_t last_accel_mode = 0xff;
-uint8_t last_gyro_mode = 0xff;
-uint8_t last_accel_odr = 0xff;
-uint8_t last_gyro_odr = 0xff;
-float accel_sensitivity;
-float gyro_sensitivity;
+#include "sensor/imu/LSM6DSV.h"
 
 void host_bus_reset(void);
 void host_bus_fail_read(int reg);
@@ -269,6 +263,37 @@ static void test_dso_fifo_discontinuity(void)
 	assert(host_bus_gyro_discontinuities() == 0);
 }
 
+static void test_lsm_gyro_sleep(int (*update_odr)(float, float, float *, float *),
+	uint8_t ctrl2, uint8_t gyro_odr_mask, uint8_t fifo_ctrl3, bool sleep_period_is_infinite)
+{
+	float a, g;
+	host_bus_reset();
+	assert(update_odr(.01f, .0025f, &a, &g) == 0);
+	uint8_t active_batching = host_bus_register(fifo_ctrl3);
+	uint8_t gyro_odr = host_bus_register(ctrl2) & gyro_odr_mask;
+	assert(gyro_odr != 0 && (active_batching & 0xf0) && (active_batching & 0x0f));
+	assert(lsm_setup_DRDY(0x123) == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
+	assert(host_bus_register(LSM6DSV_COUNTER_BDR_REG1) == 0x21);
+
+	assert(update_odr(.01f, INFINITY, &a, &g) == 0);
+	assert(sleep_period_is_infinite ? isinf(g) : g == 0);
+	assert((host_bus_register(ctrl2) & gyro_odr_mask) == gyro_odr);
+	assert(host_bus_register(fifo_ctrl3) == (active_batching & 0x0f));
+	assert(lsm_setup_DRDY(0x123) == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
+	assert(host_bus_register(LSM6DSV_COUNTER_BDR_REG1) == 0x01);
+
+	assert(update_odr(0, INFINITY, &a, &g) == 0);
+	assert(host_bus_register(fifo_ctrl3) == 0);
+	assert(lsm_setup_DRDY(0x123) == 0);
+	assert(host_bus_register(LSM6DSV_INT1_CTRL) == 0);
+
+	assert(update_odr(.01f, .0025f, &a, &g) == 0);
+	assert(host_bus_register(fifo_ctrl3) == active_batching);
+	assert(lsm_setup_DRDY(0x123) == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
+	assert(host_bus_register(LSM6DSV_COUNTER_BDR_REG1) == 0x21);
+	assert(host_bus_register(LSM6DSV_INT1_CTRL) == 0x40);
+}
+
 int main(int argc, char **argv)
 {
 	const struct icm_case drivers[] = {
@@ -295,6 +320,8 @@ int main(int argc, char **argv)
 		host_bus_set_register(LSM6DSO_INTERNAL_FREQ_FINE, (uint8_t)-10);
 		assert(lsm6dso_init(0, .0025f, .0025f, &a, &g) == 0);
 		assert(a > 0 && g > 0);
+		test_lsm_gyro_sleep(lsm6dso_update_odr, LSM6DSO_CTRL2, 0xf0, LSM6DSO_FIFO_CTRL3, true);
+		test_lsm_gyro_sleep(lsm_update_odr, LSM6DSV_CTRL2, 0x0f, LSM6DSV_FIFO_CTRL3, false);
 	}
 	if (argc == 1 || !strcmp(argv[1], "wom")) {
 		test_icm_wom_clock(icm42686_setup_WOM, 0x51);
