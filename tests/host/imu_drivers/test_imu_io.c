@@ -66,8 +66,10 @@ static void test_icm(const struct icm_case *d)
 	assert(writes_value(d->clock_pin, 0) == 1);
 	host_bus_reset();
 	host_bus_set_register(d->count + 1, 1);
+	host_bus_set_register(ICM42688_INT_CONFIG1, 0x70);
 	assert(d->init(32768, .0025f, .0025f, &a, &g) == 0);
 	assert(writes_value(d->clock_pin, 0) == 0);
+	assert(host_bus_register(ICM42688_INT_CONFIG1) == 0x60);
 	assert(fabsf(a - .002f * 32000 / 32768) < 1e-7f);
 
 	float v[3];
@@ -182,14 +184,19 @@ static void test_wom_bus_failures(void)
 		{"LSM6DSM", lsm6dsm_setup_WOM, false},
 		{"LSM6DSO", lsm6dso_setup_WOM, false},
 	};
+	const size_t select_bank4 = 7, restore_bank0 = 11;
 	for (size_t i = 0; i < sizeof(drivers) / sizeof(drivers[0]); i++) {
 		host_bus_reset();
-		if (drivers[i].banked) host_bus_icm_banked(false);
+		if (drivers[i].banked) {
+			host_bus_icm_banked(false);
+			host_bus_set_register(ICM42688_INT_CONFIG1, 0x70);
+		}
 		assert(drivers[i].setup() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
 		size_t transactions = host_bus_transaction_count();
 		assert(transactions > 0);
 		if (drivers[i].banked) {
 			assert(host_bus_current_bank() == 0);
+			assert(host_bus_register(ICM42688_INT_CONFIG1) == 0x60);
 			for (size_t j = 0; j < host_bus_write_count(); j++) {
 				uint8_t reg = host_bus_write_reg(j);
 				if (reg >= ICM42688_ACCEL_WOM_X_THR && reg <= ICM42688_ACCEL_WOM_Z_THR)
@@ -207,14 +214,14 @@ static void test_wom_bus_failures(void)
 					if (reg >= ICM42688_ACCEL_WOM_X_THR && reg <= ICM42688_ACCEL_WOM_Z_THR)
 						assert(host_bus_write_bank(j) == 4);
 				}
-				if (failure != 10) assert(host_bus_current_bank() == 0);
+				if (failure != restore_bank0) assert(host_bus_current_bank() == 0);
 			}
 		}
 		if (drivers[i].banked) {
 			for (unsigned applied = 0; applied < 2; applied++) {
 				host_bus_reset();
 				host_bus_icm_banked(applied);
-				host_bus_fail_transaction(6);
+				host_bus_fail_transaction(select_bank4);
 				assert(drivers[i].setup() == 0xFF && host_bus_current_bank() == 0);
 				for (size_t j = 0; j < host_bus_write_count(); j++) {
 					uint8_t reg = host_bus_write_reg(j);
@@ -222,7 +229,7 @@ static void test_wom_bus_failures(void)
 				}
 				host_bus_reset();
 				host_bus_icm_banked(applied);
-				host_bus_fail_transaction(10);
+				host_bus_fail_transaction(restore_bank0);
 				assert(drivers[i].setup() == 0xFF);
 				assert(writes_value(ICM42688_INT_SOURCE1, 0x07) == 0);
 				assert(writes_value(ICM42688_SMD_CONFIG, 0x01) == 0);

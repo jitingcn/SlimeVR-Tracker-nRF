@@ -320,6 +320,7 @@ uint8_t icm42686_setup_WOM(void)
 
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42686_INT_SOURCE0,
 							  0x00); // disable default interrupt
+	err |= ssi_reg_update_byte(SENSOR_INTERFACE_DEV_IMU, ICM42686_INT_CONFIG1, ICM42686_INT_ASYNC_RESET, 0);
 
 	err |= ssi_reg_write_byte(
 		SENSOR_INTERFACE_DEV_IMU,

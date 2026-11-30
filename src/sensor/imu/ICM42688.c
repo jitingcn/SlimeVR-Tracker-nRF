@@ -22,6 +22,7 @@
 #define ICM42688_FIFO_COUNT_RECORDS 0x40
 #define ICM42688_FIFO_HIRES_EN 0x10
 #define ICM42688_FIFO_TEMP_EN 0x04
+#define ICM42688_INT_ASYNC_RESET BIT(4)
 
 static const float accel_sensitivity = 16.0f / 32768.0f;  // Always 16G
 static const float gyro_sensitivity = 2000.0f / 32768.0f; // Always 2000dps
@@ -68,6 +69,7 @@ int icm_init(
 		fifo_multiplier_factor = FIFO_MULT; // I2C mode
 	}
 	int err = 0;
+	err |= ssi_reg_update_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INT_CONFIG1, ICM42688_INT_ASYNC_RESET, 0);
 	err |= ssi_reg_update_byte(
 		SENSOR_INTERFACE_DEV_IMU,
 		ICM42688_INTF_CONFIG0,
@@ -291,6 +293,7 @@ uint8_t icm_setup_WOM(void)
 		ICM42688_INT_SOURCE0,
 		0x00
 	); // disable default interrupt (RESET_DONE)
+	err |= ssi_reg_update_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INT_CONFIG1, ICM42688_INT_ASYNC_RESET, 0);
 	err |= ssi_reg_write_byte(
 		SENSOR_INTERFACE_DEV_IMU,
 		ICM42688_ACCEL_CONFIG0,
