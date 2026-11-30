@@ -156,9 +156,8 @@ static bool update_battery(int16_t battery_pptt)
 	else if (average_pptt > hysteresis_pptt) // Upper bound +0pptt
 		hysteresis_pptt = average_pptt;
 
-	// 0% to battery tracker will reset it, as >1% to 0% is invalid change
-	// Instead, remap 1-100 to 0-100
-	current_battery_pptt = (hysteresis_pptt - 100) * 100 / 99;
+	// Remap 1–100% to 0–100%; a valid sample below 1% still reports empty.
+	current_battery_pptt = MAX(hysteresis_pptt - 100, 0) * 100 / 99;
 	return true;
 }
 

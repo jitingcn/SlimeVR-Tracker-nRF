@@ -1011,6 +1011,11 @@ int main(int argc, char **argv)
         assert(shutdowns == 1);
         assert(attempts == (TEST_PMIC ? 2 : 1));
         assert(watchdogs == 2);
+    } else if (!strcmp(scenario, "sub_percent")) {
+        input_soc = 50; input_mv = 3220;
+        tick(0);
+        assert(power_battery_calibrated_pptt() == 0 && power_battery_is_low());
+        assert(batt == 0x80 && shutdowns == 0);
     } else if (!strcmp(scenario, "low")) {
         tick(0);
         input_soc = 0; input_mv = 3000; tick(500);
