@@ -72,6 +72,7 @@ static bool esb_receiver_relay_aware(void) { return true; }
 #ifndef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #endif
+#define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 uint8_t tdma_profile_get(void) { return test_layout.profile; }
 bool tdma_layout_get(struct tdma_layout *l) { if(layout_failed) return false; *l = test_layout; return true; }
 bool tdma_window_quiet(uint32_t start,uint32_t width) { (void)start; (void)width; return false; }
@@ -246,7 +247,7 @@ static void fast_cache(void) {
  /* A later control frame can grant still-missing records again. */
  relay_on_control(&c,0);assert(relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT));
  /* A gap must not let frame 3 obsolete frame 2 held by another helper. */
- for(unsigned i=0;i<RELAY_CACHE_RECORDS;i++)
+ for(unsigned i=0;i<ARRAY_SIZE(records);i++)
   if(records[i].valid && records[i].capture_frame==2) records[i].valid=false;
  relay_on_control(&c,0);
  n=relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT);
@@ -265,7 +266,7 @@ static void fast_cache(void) {
  n=relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT);
  assert(relay_repair_decode(buf,n,&r) && r.count==1 && r.records[0].capture_frame==3);
  c.missing[0]=c.missing[1]=c.missing[2]=0;relay_on_control(&c,0);
- for(unsigned i=0;i<RELAY_CACHE_RECORDS;i++)assert(!records[i].valid);
+ for(unsigned i=0;i<ARRAY_SIZE(records);i++)assert(!records[i].valid);
  now_ticks=c.preamble_ticks+2*RELAY_FRAME_TICKS_MAX;
  struct relay_watch_assignment tr;struct tdma_layout l;
  assert(relay_assignment_get(&tr,&l,NULL));
@@ -298,15 +299,15 @@ static void d10_control_ownership(void) {
 
 static void reset_before_insert(void) { relay_reset();struct relay_control c={.session=42,.epoch=7};relay_on_control(&c,0); }
 static void failed_store(void) {
- for(unsigned i=0;i<RELAY_CACHE_RECORDS;i++) {
+ for(unsigned i=0;i<ARRAY_SIZE(records);i++) {
   memset(&records[i],0xa5,sizeof(records[i])); records[i].valid=true;
  }
  relay_reset();
- for(unsigned i=0;i<RELAY_CACHE_RECORDS;i++) assert(!records[i].valid);
+ for(unsigned i=0;i<ARRAY_SIZE(records);i++) assert(!records[i].valid);
  layout_failed=true;
  struct relay_rx_frame f={.length=17,.data={1,2}};
  test_store(2,&f,7,100);
- for(unsigned i=0;i<RELAY_CACHE_RECORDS;i++)assert(!records[i].valid);
+ for(unsigned i=0;i<ARRAY_SIZE(records);i++)assert(!records[i].valid);
  layout_failed=false;
  test_layout.profile=1;test_layout.frame_ticks=273;
  struct relay_control fresh={.epoch=7,.session=42};relay_on_control(&fresh,0);
@@ -317,14 +318,14 @@ static void failed_store(void) {
  uint32_t generation=relay_generation;
  irq_hook=reset_before_insert;
  relay_store(2,&f,7,&test_layout,3,generation);
- for(unsigned i=0;i<RELAY_CACHE_RECORDS;i++)assert(!records[i].valid);
+ for(unsigned i=0;i<ARRAY_SIZE(records);i++)assert(!records[i].valid);
  generation=relay_generation;
  struct relay_watch_assignment tr={0};struct tdma_layout l=test_layout;
  relay_reset();relay_on_control(&fresh,0);
  assert(!relay_head_window(&tr,&l,generation));
  relay_reset();relay_on_control(&fresh,0); /* same session and epoch */
  relay_store(2,&f,7,&test_layout,3,generation);
- for(unsigned i=0;i<RELAY_CACHE_RECORDS;i++)assert(!records[i].valid);
+ for(unsigned i=0;i<ARRAY_SIZE(records);i++)assert(!records[i].valid);
  relay_reset();
 }
 static void learned_reports(void) {
@@ -430,6 +431,38 @@ static void control_accounting(void) {
  assert(repair_diag[1].grants==before+4);
  puts("PASS runtime: control frame accounting follows repair construction, runs once, and flushes on reset");
 }
+static void relay_telemetry(void) {
+ reset();test_layout.profile=RELAY_PROFILE_120HZ;
+ struct relay_control c={.session=42,.epoch=7,.frame=100,.preamble_ticks=1000,
+   .members=7,.primary_valid=2,.repair_count=1,.missing={2}};
+ c.grants[0]=(struct relay_grant){.owner=0,.children=2};
+ relay_on_control(&c,0);
+ now_ticks=c.preamble_ticks;
+ assert(relay_head_active());
+ now_ticks+=RELAY_CACHE_FRAMES*RELAY_FRAME_TICKS_MAX;
+ assert(relay_head_active() && !stats.lease_expired);
+ ++now_ticks;
+ assert(!relay_head_active() && !relay_head_active() && stats.lease_expired==1);
+ c.preamble_ticks=now_ticks;relay_on_control(&c,0);
+ assert(relay_head_active());
+ for(unsigned i=0;i<RELAY_MAX_TRACKERS*RELAY_CACHE_FRAMES;i++)
+  records[i]=(struct relay_record){.valid=true,.child=2,.capture_frame=100};
+ struct relay_rx_frame f={.length=17,.data={1,1}};
+ relay_store(1,&f,7,&test_layout,100,relay_generation);
+ assert(stats.overflow==1);
+
+ reset();test_layout.profile=RELAY_PROFILE_120HZ;
+ relay_on_control(&c,0);
+ relay_store(1,&f,7,&test_layout,100,relay_generation);
+ relay_store(2,&f,7,&test_layout,100,relay_generation);
+ uint8_t buf[72];
+ assert(relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT));
+ relay_repair_result(0);
+ c.frame+=RELAY_CACHE_FRAMES;relay_on_control(&c,0);
+ assert(stats.forwarded==1 && stats.expired==1);
+ puts("PASS runtime: control lease expires once; only unsent records expire; full cache drops count");
+}
+
 static void demand_cache(void) {
  reset();test_layout.profile=RELAY_PROFILE_120HZ;
  struct relay_control full={.session=42,.epoch=7,.frame=100,.members=0xffff,.on_demand=true};relay_on_control(&full,0);
@@ -463,6 +496,7 @@ static void demand_cache(void) {
 }
 int main(int argc,char **argv) {
     demand_cache();
+    relay_telemetry();
     cache_equivalence();
     if(argc==1 || !strcmp(argv[1],"accounting")) control_accounting();
     if(argc==1 || !strcmp(argv[1],"d10")) d10_control_ownership();

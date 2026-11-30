@@ -31,9 +31,9 @@ struct relay_record {
 	uint8_t epoch;
 	uint16_t capture_frame;
 	bool valid;
+	bool forwarded;
 };
 
-#define RELAY_CACHE_RECORDS (RELAY_MAX_TRACKERS * RELAY_CACHE_FRAMES)
 static struct relay_record records[RELAY_MAX_TRACKERS * RELAY_CACHE_MAX_FRAMES];
 static struct relay_control control_plan;
 static struct {
@@ -47,6 +47,7 @@ static uint8_t repair_pending[RELAY_MAX_TRACKERS];
 static struct relay_peer_report pending_report;
 static bool control_valid;
 static bool control_account_pending;
+static bool assignment_expired;
 static uint32_t relay_generation;
 static bool maintenance_attempted;
 uint32_t relay_maintenance_granted, relay_maintenance_late, relay_maintenance_lag_max;
@@ -131,9 +132,14 @@ static bool relay_assignment_locked(struct relay_watch_assignment *out, struct t
 	}
 	if (layout->profile) {
 		uint32_t now;
-		if (!control_valid || control_plan.epoch != layout->epoch || !tdma_network_now(&now) ||
-		    (uint32_t)(now - control_plan.preamble_ticks) >
-			RELAY_CACHE_FRAMES * RELAY_FRAME_TICKS_MAX) {
+		if (!control_valid || control_plan.epoch != layout->epoch || !tdma_network_now(&now)) {
+			return false;
+		}
+		if ((uint32_t)(now - control_plan.preamble_ticks) > RELAY_CACHE_FRAMES * RELAY_FRAME_TICKS_MAX) {
+			if (!assignment_expired) {
+				assignment_expired = true;
+				stats.lease_expired++;
+			}
 			return false;
 		}
 		uint16_t children = 0;
@@ -214,8 +220,11 @@ static void relay_store(uint8_t child, const struct relay_rx_frame *frame, uint8
 		slot->child = child;
 		slot->epoch = epoch;
 		slot->capture_frame = captured;
+		slot->forwarded = false;
 		slot->valid = true;
 		repair_diag[child].stored++;
+	} else {
+		stats.overflow++;
 	}
 	irq_unlock(key);
 }
@@ -812,6 +821,7 @@ void relay_on_control(const struct relay_control *control, uint8_t helper)
 	control_plan = *control;
 	control_helper = helper;
 	control_valid = true;
+	assignment_expired = false;
 	control_account_pending = true;
 
 	maintenance_attempted = false;
@@ -829,6 +839,7 @@ void relay_on_control(const struct relay_control *control, uint8_t helper)
 			&& (age >= relay_control_cache_frames(control)
 				|| !(relay_control_missing(control, age) & (1U << r->child)))) {
 			if (age >= relay_control_cache_frames(control)) {
+				stats.expired += !r->forwarded;
 				ledger_note(control_plan.session, control->frame - age, r->child, LEDGER_EXPIRE, 0, helper, age);
 			}
 			r->valid = false;
@@ -1060,6 +1071,14 @@ void relay_repair_result(int result)
 			/* Retain the EMA when newer samples remain; it is not additive. */
 			if (!peer_counts[p->child].expected && !peer_counts[p->child].heard)
 				peer_counts[p->child].rssi_x8 = 0;
+		}
+	}
+	if (result == 0) {
+		for (uint64_t pending = repair_pending_mask; pending; pending &= pending - 1U) {
+			records[__builtin_ctzll(pending)].forwarded = true;
+		}
+		for (uint64_t pending = repair_pending_high; pending; pending &= pending - 1U) {
+			records[64U + __builtin_ctzll(pending)].forwarded = true;
 		}
 	}
 	pending_report.count = 0;
