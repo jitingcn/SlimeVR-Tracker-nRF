@@ -20,11 +20,9 @@ static char *rtt_console_getline(bool *overflow)
 			if (capture_active) {
 				sensor_tcal_backup_process();
 				capture_active = sensor_tcal_backup_active();
-				k_msleep(10);
-				continue;
 			}
 #endif
-			k_usleep(1);
+			k_msleep(10);
 		}
 		int byte = SEGGER_RTT_GetKey();
 		if (byte < 0) {
