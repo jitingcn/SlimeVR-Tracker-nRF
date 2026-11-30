@@ -77,6 +77,7 @@ static uint32_t k_uptime_get_32(void);
 #define ARRAY_SIZE(x) (sizeof(x)/sizeof((x)[0]))
 #define BIT(x) (1U << (x))
 #define CLAMP(x, lo, hi) ((x) < (lo) ? (lo) : (x) > (hi) ? (hi) : (x))
+#define MIN(a,b) ((a)<(b)?(a):(b))
 #define CONFIG_CONNECTION_OVER_HID 1
 #define SYS_STATUS_CONNECTION_ERROR 1
 #define SYS_STATUS_USB_CONNECTED 2
@@ -131,9 +132,9 @@ static int64_t k_uptime_get(void) { return now_ms; }
 static uint64_t k_uptime_ticks(void) { return clock_us; }
 static uint64_t k_ticks_to_us_near64(uint64_t x) { return x; }
 static uint64_t power_battery_runtime_us(void) { return UINT64_C(0x123456789abcdef0); }
-static int last_sleep_ms;
+static int last_sleep_ms, last_sleep_us;
 static void k_msleep(int x) { last_sleep_ms=x; sleeps++; }
-static void k_usleep(int x) { (void)x; sleeps++; }
+static void k_usleep(int x) { last_sleep_us=x; sleeps++; }
 static bool esb_ready(void) { return radio; }
 static bool esb_ota_is_active(void) { return ota; }
 /* This fixture covers the direct producer; relay scheduling is exercised in
@@ -208,18 +209,35 @@ static uint32_t ping_aligned_interval_ms=1000;
 static struct { atomic_t due, attempts, queue_ok, queue_fail, retry_deferred; } ping_sched_stats;
 static void atomic_inc(atomic_t *v) { __atomic_fetch_add(v,1,__ATOMIC_SEQ_CST); }
 static bool atomic_cas(atomic_t *v,int a,int b) { return __atomic_compare_exchange_n(v,&a,b,false,__ATOMIC_SEQ_CST,__ATOMIC_SEQ_CST); }
-static uint32_t get_ping_interval_ms(void) { return 1000; }
-bool tdma_ping_wake_delay_ms(uint32_t *p) { (void)p; return false; }
+#define HOST_PING_PERIOD_MS 1000U
+static uint32_t first_ping_window_ms, last_ping_attempt_ms;
+static uint32_t get_ping_interval_ms(void) { return HOST_PING_PERIOD_MS; }
+bool tdma_ping_wake_delay_ms(uint32_t *delay) {
+    if (!first_ping_window_ms) return false;
+    if (now_ms < first_ping_window_ms) {
+        *delay=first_ping_window_ms-now_ms;
+    } else {
+        *delay=(HOST_PING_PERIOD_MS-(now_ms-first_ping_window_ms)%HOST_PING_PERIOD_MS)%HOST_PING_PERIOD_MS;
+        if (!*delay && last_ping_attempt_ms==now_ms) *delay=HOST_PING_PERIOD_MS;
+    }
+    return true;
+}
 static bool tdma_stalled;
 bool tdma_admission_stalled(void) { return tdma_stalled; }
 static uint32_t ping_server_phase_delay_ms(uint32_t x) { (void)x; return 0; }
 static uint8_t connection_get_id(void) { return tracker_id; }
 static uint8_t esb_get_ping_ack_flag(void) { return 0; }
 static void esb_get_ping_request_data(uint8_t p[4]) { memset(p,0,4); }
-static int esb_write_ping(uint8_t *p,bool force) { (void)force; assert(p[0]==ESB_PING_TYPE); ping_calls++; return send_error; }
+static int esb_write_ping(uint8_t *p,bool force) {
+    (void)force;
+    assert(p[0]==ESB_PING_TYPE && p[1]==tracker_id);
+    last_ping_attempt_ms=now_ms; ping_calls++;
+    return send_error;
+}
 static void ping_stats_attempt(uint32_t n) { (void)n; }
 static uint32_t ping_next_periodic_deadline(uint32_t p,uint32_t n,uint32_t i) { (void)p;return n+i; }
-static void esb_ota_periodic_status(void) {}
+static unsigned ota_polls;
+static void esb_ota_periodic_status(void) { ota_polls++; }
 static bool connection_get_data_collection(void) { return raw; }
 static bool connection_get_data_collection_batch(void) { return batch; }
 static bool connection_raw_collection_active(void) { return raw || batch; }
@@ -269,8 +287,9 @@ static void reset(void) {
     memset(&ping_sched_stats,0,sizeof(ping_sched_stats));
     set_clock(10000000); target_tps=128;
     sends=mirrors=selects=completes=raw_calls=ping_calls=sleeps=0;
+    first_ping_window_ms=last_ping_attempt_ms=ota_polls=0;
     radio_rotations=hid_rotations=captures=0; completion_success=sent_noack=false;
-    send_error=last_sleep_ms=0; hid_accept_mask=63; radio_hook=hid_hook=capture_hook=NULL;
+    send_error=last_sleep_ms=last_sleep_us=0; hid_accept_mask=63; radio_hook=hid_hook=capture_hook=NULL;
     packet_sequence=19; next_ping_deadline_ms=20000; ping_resync_requested=0;
     ping_server_phase_aligned=1; ping_aligned_interval_ms=1000;
     last_mag_time=last_info_time=last_status_time=last_runtime_time=now_ms;
@@ -645,6 +664,77 @@ static void test_backoff_and_control_priority(void) {
     assert(test_rate_schedule.next_due_us==clock_us && radio_rotations==0 && packet_sequence==19);
     send_error=0; iteration(); assert(test_rate_schedule.next_due_us==10007812 && radio_rotations==1 && packet_sequence==20);
 }
+
+static void test_suppressed_data_preserves_ping(void) {
+    for (unsigned guarded=0; guarded<2; guarded++) {
+        reset(); event_due=false;
+        const uint32_t start=10000+4000*guarded, first_ping=start+6;
+        set_clock((uint64_t)start*1000);
+        connection_set_ota_suppressed(true);
+        if (guarded) first_ping_window_ms=first_ping;
+        else next_ping_deadline_ms=first_ping;
+
+        uint32_t last_data_ms=0;
+        for (unsigned i=0; now_ms<start+3000; i++) {
+            assert(i<128);
+            publish_a();
+            unsigned before_sends=sends, before_pings=ping_calls, before_sleeps=sleeps;
+            iteration();
+            if (now_ms==start) assert(sends==1 && !qa_pending());
+            if (now_ms==start+1) {
+                assert(sleeps==before_sleeps+1 && last_sleep_ms==5);
+                assert(sends==before_sends && qa_pending());
+            }
+            if (ping_calls!=before_pings) {
+                assert(ping_calls==before_pings+1);
+                assert(last_ping_attempt_ms==first_ping+before_pings*HOST_PING_PERIOD_MS);
+                assert(sends==before_sends && qa_pending());
+            }
+            if (sends!=before_sends) {
+                assert(sends==before_sends+1 && (!last_data_ms || now_ms-last_data_ms>=100));
+                last_data_ms=now_ms;
+            }
+            if (sleeps==before_sleeps) {
+                set_clock(clock_us+1000);
+            } else {
+                assert(sleeps==before_sleeps+1 && last_sleep_ms>0 && last_sleep_ms<=100);
+                set_clock(clock_us+(uint64_t)last_sleep_ms*1000);
+            }
+        }
+        assert(ping_calls==3 && ping_sched_stats.queue_ok==3);
+        assert(sends>=28 && sends<=30 && radio_rotations==sends);
+    }
+}
+
+static void test_ota_control_bypasses_data_cap(void) {
+    reset(); event_due=false;
+    set_clock(18000000);
+    connection_set_ota_suppressed(true);
+    publish_a(); iteration();
+    assert(sends==1 && !qa_pending());
+
+    set_clock(18001000);
+    publish_a(); iteration();
+    assert(sends==1 && qa_pending());
+    connection_set_ota_suppressed(false);
+    iteration();
+    assert(sends==2 && radio_rotations==2 && !qa_pending());
+
+    reset(); event_due=false;
+    set_clock(19000000);
+    connection_set_ota_suppressed(true);
+    publish_a(); iteration();
+    assert(sends==1 && !qa_pending());
+    set_clock(19001000);
+    publish_a(); ota=true;
+    for (unsigned i=0; i<3; i++) {
+        unsigned before_sleeps=sleeps;
+        iteration();
+        assert(ota_polls==i+1 && sends==1 && qa_pending());
+        assert(sleeps==before_sleeps+1 && last_sleep_us==1500);
+        set_clock(clock_us+last_sleep_us);
+    }
+}
 static void test_raw_pose_pacing(void) {
     reset(); batch=true; target_tps=3; publish_a(); iteration();
     assert(!test_enabled && target_tps==3 && radio_rotations==1);
@@ -673,6 +763,7 @@ int main(void) {
     test_hid_disconnect_after_first_acceptance();
     test_hid_partial_test_slot(); test_low_rate_fair_sharing(); test_exact_rates();
     test_in_mode_reanchors_and_mode_reset(); test_backoff_and_control_priority();
+    test_suppressed_data_preserves_ping(); test_ota_control_bypasses_data_cap();
     test_raw_pose_pacing();
     test_hid_during_radio_search();
     puts("PASS real snapshot/encoders, latest-state ownership, immutable mirrors, partial receipts, actual consumer pose pacing and fair sharing");
@@ -731,7 +822,6 @@ def legacy_parser_source():
     legacy = Path(__file__).with_name("legacy_composite.inc").read_text()
     return r'''
 #define HAVE_LEGACY_PARSER 1
-#define MIN(a,b) ((a)<(b)?(a):(b))
 #define LOG_ERR(...) ((void)0)
 static unsigned legacy_count;
 static uint8_t legacy_packets[3][16];

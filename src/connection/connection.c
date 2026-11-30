@@ -1944,7 +1944,8 @@ static void ping_build(uint8_t ping[ESB_PING_LEN])
 	esb_get_ping_request_data(&ping[8]);
 }
 
-static bool connection_service_ping(int64_t now)
+/* Zero means this iteration serviced PING; otherwise return its next wake delay. */
+static uint32_t connection_service_ping(int64_t now)
 {
 	/* Synchronized operation derives the next PING directly from server
 	 * frame time. The deterministic interval is always <=1 second and the
@@ -1986,7 +1987,7 @@ static bool connection_service_ping(int64_t now)
 			if (tdma_ping_wake_delay_ms(&retry_delay_ms)) {
 				atomic_set(&next_ping_deadline_ms, (atomic_val_t)((uint32_t)now + retry_delay_ms));
 			}
-			return true;
+			return 0;
 		}
 		atomic_inc(&ping_sched_stats.due);
 		atomic_inc(&ping_sched_stats.attempts);
@@ -2009,9 +2010,9 @@ static bool connection_service_ping(int64_t now)
 			}
 			atomic_set(&next_ping_deadline_ms, (atomic_val_t)((uint32_t)now + retry_delay_ms));
 		}
-		return true;
+		return 0;
 	}
-	return false;
+	return ping_deadline - (uint32_t)now;
 }
 
 static void connection_thread(void)
@@ -2161,8 +2162,10 @@ static void connection_thread(void)
 			relay_ledger_tick(target, tracker_id, LEDGER_TARGET, 0);
 #endif
 		}
+		bool skip_suppressed_slot = false;
 		if (radio_ready) {
-			if (!stream && connection_service_ping(now)) {
+			uint32_t ping_wait_ms = stream ? UINT32_MAX : connection_service_ping(now);
+			if (ping_wait_ms == 0) {
 				continue;
 			}
 
@@ -2177,19 +2180,25 @@ static void connection_thread(void)
 				continue;
 			}
 
-			/*
-			 * OTA suppression: when another tracker is being updated,
-			 * this tracker reduces its poll rate to free radio bandwidth.
-			 */
+			/* Suppression paces ordinary data, never PING or relay control. */
 			if (connection_ota_suppression_active(now)) {
-				k_msleep(100); /* ~10 Hz poll rate */
-				now = k_uptime_get();
+				static int64_t next_suppressed_data_ms;
+				if (now < next_suppressed_data_ms) {
+					if (!stream) {
+						uint32_t data_wait_ms = (uint32_t)(next_suppressed_data_ms - now);
+						k_msleep(MIN(data_wait_ms, ping_wait_ms));
+						continue;
+					}
+					skip_suppressed_slot = true;
+				} else {
+					next_suppressed_data_ms = now + 100;
+				}
 			}
 
 			/* Disconnected radios must not send collection or sensor data. */
 			if (get_status(SYS_STATUS_CONNECTION_ERROR)) {
 				if (!hid_ready) {
-					k_msleep(100);
+					k_msleep(MIN(100U, ping_wait_ms));
 					continue;
 				}
 				radio_ready = false;
@@ -2223,7 +2232,7 @@ static void connection_thread(void)
 			if (!tdma_layout_get(&layout)) {
 				continue;
 			}
-			if (pose_paced && !test_rate_stream_due(stream_target, layout.epoch)) {
+			if (skip_suppressed_slot || (pose_paced && !test_rate_stream_due(stream_target, layout.epoch))) {
 				/* Five ticks after the target clears source admission in
 				 * either supported slot width without skipping the control wake. */
 				if (!tdma_wait_network_tick(stream_target + 5U)) {

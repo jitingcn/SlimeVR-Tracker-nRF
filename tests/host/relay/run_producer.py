@@ -19,8 +19,7 @@ fixture_path=HERE.parent/"tracker_events/transport.py"
 spec=importlib.util.spec_from_file_location("relay_producer_transport",fixture_path)
 transport=importlib.util.module_from_spec(spec);spec.loader.exec_module(transport)
 transport.ROOT=ROOT
-prefix='''#define MIN(a,b) ((a)<(b)?(a):(b))
-#define CONFIG_RELAY_RUNTIME_LAYOUT 1
+prefix='''#define CONFIG_RELAY_RUNTIME_LAYOUT 1
 #include "connection/relay_protocol.h"
 static uint8_t relay_info_caps(void) { return RELAY_INFO_CAPS; }
 static struct relay_geometry tdma_active_geometry = {11,4,16,120,4096,15,0};
@@ -119,6 +118,33 @@ static void test_private_rate(unsigned requested, unsigned cap, unsigned expecte
  assert(sends==2U*expected && radio_rotations==sends);
  assert(types[SUB_PACKET_QUAT_MAG] && types[SUB_PACKET_INFO] && types[SUB_PACKET_STATUS] && types[SUB_PACKET_RUNTIME]);
  assert(types[SUB_PACKET_QUAT_ACCEL]+types[SUB_PACKET_COMPACT_QUAT]>0);
+}
+
+static void test_private_ota_suppression(void) {
+ reset(); event_due=false; start_stream(120);
+ connection_set_ota_suppressed(true);
+ uint32_t last_data_ms=0;
+ unsigned skips=0;
+ for (unsigned i=0;controls<36;i++) {
+  assert(i<72);
+  set_clock(10000000ULL+(uint32_t)(network_tick-network_origin)*1000000ULL/32768U);
+  publish_a();
+  unsigned before_sends=sends, before_controls=controls;
+  uint32_t before_tick=network_tick;
+  iteration();
+  if (controls!=before_controls) {
+   uint32_t control_wake=frame_start(before_controls)+RELAY_CONTROL_START-RELAY_RX_LEAD_TICKS;
+   assert((int32_t)(control_wake-before_tick)>=0 && sends==before_sends);
+  } else if (sends!=before_sends) {
+   assert(sends==before_sends+1 && (!last_data_ms || now_ms-last_data_ms>=100));
+   last_data_ms=now_ms;
+  } else {
+   assert((int32_t)(network_tick-before_tick)>0 && qa_pending());
+   skips++;
+  }
+ }
+ assert(sends==3 && radio_rotations==sends && skips>0);
+ assert(!ping_calls && !sleeps);
 }
 static void test_private_stationary_metadata(void) {
  reset(); event_due=false; sensor_ids_set=true; start_stream(120);
@@ -243,6 +269,8 @@ int main(int argc,char **argv){
   test_private_rate(20,120,20);
   test_private_rate(120,120,120);
   test_private_rate(0,100,100);
+ }else if(!strcmp(argv[1],"private-ota")){
+  test_private_ota_suppression();
  }else if(!strcmp(argv[1],"stationary-metadata")){
   test_private_stationary_metadata();
  }else if(!strcmp(argv[1],"private-fallback")){
@@ -282,5 +310,5 @@ with tempfile.TemporaryDirectory(prefix="relay-producer-",dir="/tmp") as tmp:
         "-DCONFIG_SENSOR_USE_MAGNETOMETER=1","-I",str(HERE.parent/"concurrency"),
         "-I",str(ROOT/"src"),str(path),"-lm","-o",str(binary)],check=True)
     for case in sys.argv[1:] or ("hid","fresh-wake","narrow-primary","event-prefetch","rates","private-rates",
-                                 "stationary-metadata","private-fallback","private-events","record-size","relay-size"):
+                                 "private-ota","stationary-metadata","private-fallback","private-events","record-size","relay-size"):
         subprocess.run([str(binary),case],check=True)

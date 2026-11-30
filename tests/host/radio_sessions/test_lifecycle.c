@@ -30,6 +30,7 @@ static bool tdma_layout_get(struct tdma_layout *l) { (void)l;return false; }
 
 static jmp_buf iteration_done;
 static unsigned iterations, search_calls, ping_calls, ota_calls;
+static unsigned sleep_ms;
 static bool disconnected, searching, radio_available, hid_available, test_enabled;
 static bool force_ping;
 static int ping_result;
@@ -51,7 +52,7 @@ static bool atomic_cas(atomic_t *p, int old, int value) { if (*p != old) return 
 static uint32_t k_uptime_get_32(void) { return now_ms; }
 static uint64_t k_uptime_ticks(void) { return (uint64_t)now_ms * 1000; }
 static uint64_t k_ticks_to_us_near64(uint64_t ticks) { return ticks; }
-static void k_msleep(unsigned ms) {}
+static void k_msleep(unsigned ms) { sleep_ms = ms; }
 static void k_usleep(unsigned us) {}
 static int watchdog_register_thread(int channel, int flags) { return 0; }
 #define SYS_REBOOT_COLD 0
@@ -156,6 +157,7 @@ static void tick(int64_t now)
 {
     now_ms = now;
     iterations = 0;
+    sleep_ms = 0;
     if (setjmp(iteration_done) == 0) connection_thread();
 }
 static void reset(bool batch)
@@ -250,6 +252,19 @@ int main(void)
     tick(120101);
     assert(test_enabled);
     assert(!connection_raw_collection_active());
+
+    for (unsigned path = 0; path < 3; path++) {
+        reset(false);
+        connection_set_data_collection(false);
+        searching = false;
+        disconnected = path != 0;
+        hid_available = path == 2;
+        tick(200000);
+        assert(!ping_calls && sleep_ms == (path == 1 ? 10U : 0U));
+        force_ping = true;
+        tick(200010);
+        assert(ping_calls == 1 && sleep_ms == 0);
+    }
     puts("lifecycle: collection timeout, OTA stop, recovery reset, both modes and unrelated test sessions");
     return 0;
 }

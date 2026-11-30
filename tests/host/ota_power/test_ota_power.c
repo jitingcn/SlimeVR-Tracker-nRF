@@ -275,9 +275,7 @@ bool esb_ota_is_active(void);
 static int prepare_upgrade(void);
 
 static bool connection_get_ota_suppressed(void) { return ota_suppressed; }
-#if CONFIG_CONNECTION_RAW_COLLECTION
 static void connection_set_ota_suppressed(bool enabled) { ota_suppressed = enabled; }
-#endif
 static bool configure_system_off_body(bool allow_imu_failure);
 static bool configure_system_off(bool allow_imu_failure)
 {
@@ -1558,8 +1556,14 @@ static void rejected_begin_does_not_own_hardware(void)
 	packet[63] = crc8_ccitt(0, packet, 63);
 	assert(esb_ota_handle_begin(packet, sizeof(packet)) == -EINVAL);
 	begin_packet(packet, 4);
+	connection_set_ota_suppressed(true);
 	assert(esb_ota_handle_begin(packet, sizeof(packet)) == 0);
 	assert(esb_ota_is_active() && suspend_calls == 1 && sensor_shutdown_calls == 1);
+#if !OTA_USE_RAM_ENGINE
+	int begin_statuses = status_sends;
+	esb_ota_periodic_status();
+	assert(status_sends == begin_statuses + 1 && esb_ota_get_status() == OTA_STATUS_READY);
+#endif
 }
 
 #if !OTA_USE_MCUBOOT
