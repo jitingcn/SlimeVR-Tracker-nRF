@@ -229,7 +229,9 @@ static void usb_serial_stop_locked(bool invalidate)
 	} else {
 		console_serial_close();
 	}
-	log_backend_disable(backend);
+	if (backend) {
+		log_backend_disable(backend);
+	}
 	if (get_status(SYS_STATUS_SERIAL_ACTIVE)) {
 		set_status(SYS_STATUS_SERIAL_ACTIVE, false);
 	}
@@ -573,7 +575,9 @@ static void usb_ctrl_service_step(
 	if (dtr_high) {
 		if (console_serial_start() == 0) {
 			set_status(SYS_STATUS_SERIAL_ACTIVE, true);
-			log_backend_enable(backend, backend->cb->ctx, CONFIG_LOG_MAX_LEVEL);
+			if (backend) {
+				log_backend_enable(backend, backend->cb->ctx, CONFIG_LOG_MAX_LEVEL);
+			}
 		}
 	} else {
 #if ADAFRUIT_BOOTLOADER

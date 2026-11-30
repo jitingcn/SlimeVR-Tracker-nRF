@@ -57,9 +57,13 @@ for handler in sorted(set(re.findall(r'\{"[^"]+",\s*(console_cmd_\w+)', table)))
 parts.append(table)
 parts += [function(name) for name in ("console_find_command", "console_command_mutates")]
 parts += [function(name) for name in ("console_serial_start", "console_serial_end", "console_serial_close", "console_serial_stop", "console_thread")]
+usb = (SRC / "usb.c").read_text()
+usb_parts = [extract_block(usb, r"^struct usb_ctrl_service_state \{", semicolon=True),
+             *[function(name, usb) for name in ("usb_serial_stop_locked", "usb_ctrl_service_step")]]
 with tempfile.TemporaryDirectory(prefix="tracker-console-lifecycle-") as directory:
     temporary = Path(directory)
     (temporary / "production.inc").write_text("\n\n".join(parts))
+    (temporary / "production_usb.inc").write_text("\n\n".join(usb_parts))
     for accel_enabled in (0, 1):
         for raw_enabled in (0, 1):
             for mag_enabled in (0, 1):

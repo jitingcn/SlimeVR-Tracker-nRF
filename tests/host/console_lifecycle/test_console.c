@@ -339,6 +339,102 @@ static void empty(void)
     assert(k_msgq_get(&console_line_msgq, &message, K_NO_WAIT) == -ENOMSG);
 }
 
+#ifndef CONSOLE_TEST_UART
+#define SYS_STATUS_SERIAL_ACTIVE 1
+#define UART_LINE_CTRL_DTR 1
+#define UART_LINE_CTRL_BAUD_RATE 2
+#define CONFIG_LOG_MAX_LEVEL 4
+#define ADAFRUIT_BOOTLOADER 1
+#define ADAFRUIT_DFU_MAGIC_SERIAL_ONLY_RESET 0x4E
+#define DFU_EXISTS 1
+
+static bool configured = true;
+static uint32_t usb_config_epoch, dtr, baudrate;
+static int64_t usb_start_time_ms;
+static bool usb_serial_transition_lock, serial_active, backend_active;
+static unsigned dfu_reboots;
+static struct { uint32_t GPREGRET; } power;
+#define NRF_POWER (&power)
+
+struct log_backend_control_block { void *ctx; };
+struct log_backend { struct log_backend_control_block *cb; };
+static struct log_backend_control_block uart_log_cb = {.ctx = &uart_log_cb};
+static const struct log_backend uart_log = {.cb = &uart_log_cb};
+static const struct log_backend *uart_backend;
+
+static const struct log_backend *log_backend_get_by_name(const char *name)
+{
+    assert(strcmp(name, "log_backend_uart") == 0);
+    return uart_backend;
+}
+static void log_backend_enable(const struct log_backend *backend, void *ctx, uint32_t level)
+{
+    assert(backend == &uart_log && ctx == uart_log_cb.ctx && level == CONFIG_LOG_MAX_LEVEL);
+    backend_active = true;
+}
+static void log_backend_disable(const struct log_backend *backend)
+{
+    assert(backend == &uart_log);
+    backend_active = false;
+}
+static void k_mutex_lock(bool *locked, int timeout) { assert(!*locked); *locked = true; }
+static void k_mutex_unlock(bool *locked) { assert(*locked); *locked = false; }
+static bool get_status(int status) { assert(status == SYS_STATUS_SERIAL_ACTIVE); return serial_active; }
+static void set_status(int status, bool active) { assert(status == SYS_STATUS_SERIAL_ACTIVE); serial_active = active; }
+static int uart_line_ctrl_get(const struct device *dev, int control, uint32_t *value)
+{
+    assert(dev == &uart_device);
+    assert(control == UART_LINE_CTRL_DTR || control == UART_LINE_CTRL_BAUD_RATE);
+    *value = control == UART_LINE_CTRL_DTR ? dtr : baudrate;
+    return 0;
+}
+static bool button_read(void) { return false; }
+static bool button_read_filtered(void) { return false; }
+static void sys_enter_dfu(bool force) { assert(false); }
+static void sys_request_system_reboot(void)
+{
+    assert(!usb_serial_transition_lock && !serial_active && !rx_enabled);
+    dfu_reboots++;
+}
+#include "production_usb.inc"
+
+static void usb_lifecycle(void)
+{
+    console_serial_stop();
+    const struct log_backend *backends[] = {NULL, &uart_log};
+    for (unsigned i = 0; i < ARRAY_SIZE(backends); ++i) {
+        struct usb_ctrl_service_state state = {0};
+        uart_backend = backends[i];
+        power.GPREGRET = 0;
+
+        baudrate = 115200;
+        dtr = 1;
+        usb_ctrl_service_step(&uart_device, uart_backend, &state);
+        assert(serial_active && rx_enabled && backend_active == (uart_backend != NULL));
+        receive("info\n");
+        dtr = 0;
+        usb_ctrl_service_step(&uart_device, uart_backend, &state);
+        assert(!serial_active && !rx_enabled && !backend_active);
+        accepted("info");
+        assert(dfu_reboots == i && power.GPREGRET == 0);
+
+        state = (struct usb_ctrl_service_state){0};
+        baudrate = 1200;
+        usb_ctrl_service_step(&uart_device, uart_backend, &state);
+        assert(dfu_reboots == i && power.GPREGRET == 0);
+        dtr = 1;
+        usb_ctrl_service_step(&uart_device, uart_backend, &state);
+        assert(serial_active && rx_enabled);
+        receive("help\n");
+        dtr = 0;
+        usb_ctrl_service_step(&uart_device, uart_backend, &state);
+        assert(!serial_active && !rx_enabled && !backend_active);
+        assert(dfu_reboots == i + 1 && power.GPREGRET == ADAFRUIT_DFU_MAGIC_SERIAL_ONLY_RESET);
+        empty();
+    }
+}
+#endif
+
 static void smoke_console_command(const char *input, unsigned prior_rejects)
 {
     if (!getenv("CAPABILITY_SMOKE")) return;
@@ -702,6 +798,7 @@ int main(void)
     print_connection();
     assert(strstr(printed, "Receiver address: 665544332211") != NULL);
     assert(strstr(printed, "Device address: 665544332211") != NULL);
+    usb_lifecycle();
     puts("tracker production console lifecycle: PASS");
 #endif
     return 0;
