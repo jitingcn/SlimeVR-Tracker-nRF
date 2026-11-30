@@ -722,11 +722,11 @@ static bool raw_metadata_sent = false;
  * calibration update cannot mix generations within one recording. */
 static bool raw_metadata_pending = false;
 static uint8_t raw_metadata_buf[RAW_PACKET_SIZE];
-static atomic_t raw_snapshot_ready;
+static bool raw_snapshot_ready;
+static bool raw_snapshot_capturing;
 static int64_t raw_meta_cal_last_ms;
 static uint8_t raw_cal_pending_mask;
 static uint8_t raw_cal_pending_chunk;
-static bool raw_cal_pending;
 static struct k_spinlock raw_request_lock;
 static uint8_t raw_request_mask;
 static uint8_t raw_request_chunk;
@@ -749,9 +749,8 @@ static void connection_align_mag_BAinv_body(float out[4][3], const float in[4][3
 #endif
 
 struct raw_cal_snapshot {
-	float acc_BAinv[4][3];
+	sensor_imu_calibration_t imu;
 	float mag_BAinv[4][3];
-	float gyro_bias[3];
 	float gyro_scale[3];
 	uint8_t tcal_flags;
 	uint16_t tcal_count;
@@ -786,15 +785,11 @@ static void connection_schedule_calibration(uint8_t mask, uint8_t chunk)
 		raw_cal_points_all = chunk == 255;
 		raw_cal_pending_chunk = raw_cal_points_all ? 0 : chunk;
 	}
-	raw_cal_pending = raw_cal_pending_mask != 0;
 }
 
 static void connection_capture_calibration_snapshot(struct raw_cal_snapshot *snapshot)
 {
-	sensor_imu_calibration_t calibration;
-	sensor_calibration_snapshot(&calibration);
-	memcpy(snapshot->acc_BAinv, calibration.accel_matrix, sizeof(snapshot->acc_BAinv));
-	memcpy(snapshot->gyro_bias, calibration.gyro_bias, sizeof(snapshot->gyro_bias));
+	sensor_calibration_snapshot(&snapshot->imu);
 	memcpy(snapshot->gyro_scale, retained->gyroSensScale, sizeof(snapshot->gyro_scale));
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	float mag_BAinv[4][3];
@@ -826,10 +821,16 @@ static void connection_capture_calibration_snapshot(struct raw_cal_snapshot *sna
 
 void connection_request_raw_metadata(uint8_t mask, uint8_t chunk, uint16_t token)
 {
-	if (!connection_raw_collection_active() || mask == 0 || (mask & ~RAW_META_MASK_ALL) != 0) {
+	if (mask == 0 || (mask & ~RAW_META_MASK_ALL) != 0) {
 		return;
 	}
+	uint32_t session = (uint32_t)atomic_get(&raw_collection_session);
 	k_spinlock_key_t key = k_spin_lock(&raw_request_lock);
+	if (!connection_raw_collection_active()
+	    || session != (uint32_t)atomic_get(&raw_collection_session)) {
+		k_spin_unlock(&raw_request_lock, key);
+		return;
+	}
 	if (!raw_request_token_valid || raw_request_token != token) {
 		raw_request_token = token;
 		raw_request_token_valid = true;
@@ -909,31 +910,30 @@ void connection_feedback_maintenance_update(void)
 static void connection_reset_raw_collection(bool reset_arq)
 {
 	k_msgq_purge(&raw_imu_msgq);
+	k_spinlock_key_t request_key = k_spin_lock(&raw_request_lock);
 	raw_sequence = 0;
 	raw_metadata_sent = false;
 	raw_metadata_pending = false;
 	raw_meta_cal_last_ms = 0;
 	raw_cal_pending_mask = 0;
-	raw_cal_pending = false;
-	k_spinlock_key_t request_key = k_spin_lock(&raw_request_lock);
-	atomic_clear(&raw_snapshot_ready);
+	raw_snapshot_ready = false;
 	raw_request_mask = 0;
 	raw_request_chunk = 0;
 	raw_request_token_valid = false;
-	k_spin_unlock(&raw_request_lock, request_key);
 	raw_collection_start_ms = k_uptime_get();
 	atomic_inc(&raw_collection_session);
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-	k_spinlock_key_t mag_key = k_spin_lock(&latest_mag_lock);
-	latest_mag_valid = false;
-	k_spin_unlock(&latest_mag_lock, mag_key);
-#endif
 	if (reset_arq) {
 		memset(raw_ring_valid_bits, 0, sizeof(raw_ring_valid_bits));
 		unsigned key = irq_lock();
 		raw_retx_reset(&raw_retx);
 		irq_unlock(key);
 	}
+	k_spin_unlock(&raw_request_lock, request_key);
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	k_spinlock_key_t mag_key = k_spin_lock(&latest_mag_lock);
+	latest_mag_valid = false;
+	k_spin_unlock(&latest_mag_lock, mag_key);
+#endif
 }
 uint32_t connection_get_raw_collection_session(void)
 {
@@ -1145,23 +1145,22 @@ void connection_send_raw_metadata(
 	float gyro_range, float accel_range, float gyro_odr, float accel_odr,
 	float mag_odr, uint8_t imu, uint8_t mag, float chip_gyro_hz, float fusion_gyro_hz)
 {
-	/* The sensor thread publishes one immutable snapshot per session. */
+	/* The sensor loop or its suspend owner can publish, never both at once. */
 	k_spinlock_key_t key = k_spin_lock(&raw_request_lock);
-	if (!connection_raw_collection_active() || atomic_get(&raw_snapshot_ready)) {
+	if (!connection_raw_collection_active() || raw_snapshot_ready || raw_snapshot_capturing) {
 		k_spin_unlock(&raw_request_lock, key);
 		return;
 	}
 	uint32_t session = (uint32_t)atomic_get(&raw_collection_session);
+	raw_snapshot_capturing = true;
 	k_spin_unlock(&raw_request_lock, key);
 
-	/* T-Cal may block on its mutex. Never capture with interrupts disabled;
-	 * a stop/restart while waiting must not publish into the new session. */
-	/* Sensor-owner-only staging keeps the point table off its 2 KiB stack. */
-	static struct raw_cal_snapshot snapshot;
-	connection_capture_calibration_snapshot(&snapshot);
+	/* T-Cal can block; readers cannot access the slot until it is published. */
+	connection_capture_calibration_snapshot(&raw_cal_snapshot);
 
 	key = k_spin_lock(&raw_request_lock);
-	if (!connection_raw_collection_active() || atomic_get(&raw_snapshot_ready)
+	raw_snapshot_capturing = false;
+	if (!connection_raw_collection_active()
 	    || session != (uint32_t)atomic_get(&raw_collection_session)) {
 		k_spin_unlock(&raw_request_lock, key);
 		return;
@@ -1178,109 +1177,67 @@ void connection_send_raw_metadata(
 	raw_metadata_buf[23] = mag;
 	memcpy(&raw_metadata_buf[24], &chip_gyro_hz, 4);
 	memcpy(&raw_metadata_buf[28], &fusion_gyro_hz, 4);
-	raw_cal_snapshot = snapshot;
 	raw_request_mask = RAW_META_MASK_ALL;
 	raw_request_chunk = 255;
-	atomic_set(&raw_snapshot_ready, 1);
+	raw_snapshot_ready = true;
 	k_spin_unlock(&raw_request_lock, key);
 	connection_signal_wake();
 }
 
-static bool connection_send_calibration_mask(uint8_t mask, uint8_t chunk)
+static bool connection_prepare_calibration_packet(uint8_t buf[RAW_PACKET_SIZE], uint8_t subtype, uint8_t chunk)
 {
-	uint8_t buf[RAW_PACKET_SIZE] = {0};
+	memset(buf, 0, RAW_PACKET_SIZE);
 	buf[0] = ESB_RAW_CAL_TYPE;
 	buf[1] = tracker_id;
-	uint8_t subtype_mask = mask & RAW_META_MASK_ALL;
-	if (subtype_mask & RAW_META_MASK_ACCEL) {
+	if (subtype == RAW_META_MASK_ACCEL) {
 		buf[2] = RAW_CAL_SUB_ACCEL;
-		memcpy(&buf[3], raw_cal_snapshot.acc_BAinv, sizeof(raw_cal_snapshot.acc_BAinv));
-		subtype_mask = RAW_META_MASK_ACCEL;
-	} else if (subtype_mask & RAW_META_MASK_MAG) {
+		memcpy(&buf[3], raw_cal_snapshot.imu.accel_matrix, sizeof(raw_cal_snapshot.imu.accel_matrix));
+	} else if (subtype == RAW_META_MASK_MAG) {
 		buf[2] = RAW_CAL_SUB_MAG;
 		memcpy(&buf[3], raw_cal_snapshot.mag_BAinv, sizeof(raw_cal_snapshot.mag_BAinv));
-		subtype_mask = RAW_META_MASK_MAG;
-	} else if (subtype_mask & RAW_META_MASK_GYRO) {
+	} else if (subtype == RAW_META_MASK_GYRO) {
 		buf[2] = RAW_CAL_SUB_GYRO;
-		memcpy(&buf[3], raw_cal_snapshot.gyro_bias, sizeof(raw_cal_snapshot.gyro_bias));
+		memcpy(&buf[3], raw_cal_snapshot.imu.gyro_bias, sizeof(raw_cal_snapshot.imu.gyro_bias));
 		memcpy(&buf[15], raw_cal_snapshot.gyro_scale, sizeof(raw_cal_snapshot.gyro_scale));
-		subtype_mask = RAW_META_MASK_GYRO;
-	} else if (subtype_mask & RAW_META_MASK_TCAL_STATE) {
+	} else if (subtype == RAW_META_MASK_TCAL_STATE) {
 		buf[2] = RAW_CAL_SUB_TCAL;
 		buf[3] = raw_cal_snapshot.tcal_flags;
 		memcpy(&buf[4], &raw_cal_snapshot.tcal_count, 2);
 		memcpy(&buf[6], &raw_cal_snapshot.tcal_temp_min, 4);
 		memcpy(&buf[10], &raw_cal_snapshot.tcal_temp_max, 4);
 		buf[14] = raw_cal_snapshot.tcal_apply_mode;
-		subtype_mask = RAW_META_MASK_TCAL_STATE;
-	} else if (subtype_mask & RAW_META_MASK_TCAL_POINTS) {
+	} else if (subtype == RAW_META_MASK_TCAL_POINTS) {
 #if CONFIG_SENSOR_USE_TCAL
 		uint16_t count = raw_cal_snapshot.tcal_count;
-		uint16_t start = chunk == 255 ? 0 : (uint16_t)chunk * 2U;
-		if (count == 0 || start >= count) return true;
+		uint16_t start = (uint16_t)chunk * 2U;
+		if (start >= count) return false;
 		uint8_t n = (uint8_t)((count - start) > 2 ? 2 : count - start);
 		buf[2] = RAW_CAL_SUB_TCAL_POINTS;
-		buf[3] = chunk == 255 ? 0 : chunk;
+		buf[3] = chunk;
 		memcpy(&buf[4], &count, 2);
 		buf[6] = n;
 		memcpy(&buf[7], &raw_cal_snapshot.tcal_points[start], (size_t)n * sizeof(struct TempCalPoint));
 #else
 		buf[2] = RAW_CAL_SUB_TCAL_POINTS;
-		buf[3] = 0;
-		buf[4] = 0;
-		buf[5] = 0;
-		buf[6] = 0;
 #endif
-		subtype_mask = RAW_META_MASK_TCAL_POINTS;
 	} else {
-		return true;
+		return false;
 	}
-	if (esb_write(buf, false, RAW_PACKET_SIZE) != 0) return false;
 	return true;
 }
 
-static bool connection_process_calibration_requests(void)
-{
-	if (!raw_cal_pending) {
-		return false;
-	}
-	uint8_t selected = raw_cal_pending_mask;
-	if (selected == 0) {
-		raw_cal_pending = false;
-		return false;
-	}
-	/* Ascending bits send state before its point blocks. */
-	uint8_t subtype = selected & (uint8_t)(0U - selected);
-	if (!connection_send_calibration_mask(subtype, raw_cal_pending_chunk)) {
-		return false;
-	}
-	if (subtype == RAW_META_MASK_TCAL_POINTS && raw_cal_points_all
-	    && (uint16_t)(raw_cal_pending_chunk + 1U) * 2U < raw_cal_snapshot.tcal_count) {
-		raw_cal_pending_chunk++;
-	} else {
-		raw_cal_pending_mask &= (uint8_t)~subtype;
-		if (subtype == RAW_META_MASK_TCAL_POINTS) {
-			raw_cal_points_all = false;
-		}
-	}
-	raw_cal_pending = raw_cal_pending_mask != 0;
-	return true;
-}
 
 bool connection_process_raw_data(void)
 {
-	if (!connection_raw_collection_active() || !atomic_get(&raw_snapshot_ready)) {
+	k_spinlock_key_t key = k_spin_lock(&raw_request_lock);
+	if (!connection_raw_collection_active() || !raw_snapshot_ready) {
+		k_spin_unlock(&raw_request_lock, key);
 		return false;
 	}
-	if (!raw_metadata_pending && !raw_cal_pending) {
-		k_spinlock_key_t key = k_spin_lock(&raw_request_lock);
-		uint8_t mask = raw_request_mask;
-		uint8_t chunk = raw_request_chunk;
+	uint32_t session = (uint32_t)atomic_get(&raw_collection_session);
+	if (!raw_metadata_pending && !raw_cal_pending_mask && raw_request_mask) {
+		connection_schedule_calibration(raw_request_mask, raw_request_chunk);
 		raw_request_mask = 0;
-		k_spin_unlock(&raw_request_lock, key);
-		if (mask) {
-			connection_schedule_calibration(mask, chunk);
-		}
 	}
 
 	/* Priority 1: Process retransmit requests from ARQ ACK payloads */
@@ -1293,6 +1250,7 @@ bool connection_process_raw_data(void)
 	}
 	if (have_retx) {
 		uint8_t *packet = raw_ring_get(retx_seq);
+		k_spin_unlock(&raw_request_lock, key);
 		if (packet != NULL) {
 			/* Retransmit from ring buffer */
 			int err = esb_write(packet, false, RAW_PACKET_SIZE);
@@ -1305,82 +1263,101 @@ bool connection_process_raw_data(void)
 
 	/* Priority 2: metadata and stable calibration requests. Admission failures
 	 * leave the exact packet selected and are retried after the pacing interval. */
-	if (raw_metadata_pending || raw_cal_pending) {
+	uint8_t buf[RAW_PACKET_SIZE];
+	if (raw_metadata_pending || raw_cal_pending_mask) {
 		int64_t now = k_uptime_get();
 		int64_t drip_ms = connection_raw_collection_startup_done() ? 200 : 50;
 		if (now - raw_meta_cal_last_ms >= drip_ms) {
-			bool sent;
-			if (raw_metadata_pending) {
-				sent = esb_write(raw_metadata_buf, false, RAW_PACKET_SIZE) == 0;
-				if (sent) { raw_metadata_pending = false; raw_metadata_sent = true; }
+			bool metadata = raw_metadata_pending;
+			bool send = true;
+			bool next_point = false;
+			uint8_t subtype = raw_cal_pending_mask & (uint8_t)(0U - raw_cal_pending_mask);
+			if (metadata) {
+				memcpy(buf, raw_metadata_buf, sizeof(buf));
 			} else {
-				sent = connection_process_calibration_requests();
+				send = connection_prepare_calibration_packet(buf, subtype, raw_cal_pending_chunk);
+				next_point = subtype == RAW_META_MASK_TCAL_POINTS && raw_cal_points_all
+					&& (uint16_t)(raw_cal_pending_chunk + 1U) * 2U < raw_cal_snapshot.tcal_count;
+			}
+			k_spin_unlock(&raw_request_lock, key);
+
+			bool sent = !send || esb_write(buf, false, RAW_PACKET_SIZE) == 0;
+			if (!sent) k_msleep(1);
+
+			key = k_spin_lock(&raw_request_lock);
+			/* A blocked write can outlive the snapshot used to build its packet. */
+			if (!connection_raw_collection_active()
+			    || session != (uint32_t)atomic_get(&raw_collection_session)) {
+				k_spin_unlock(&raw_request_lock, key);
+				return true;
 			}
 			raw_meta_cal_last_ms = now;
-			if (sent) return true;
-			k_msleep(1);
+			if (sent) {
+				if (metadata) {
+					raw_metadata_pending = false;
+					raw_metadata_sent = true;
+				} else if (next_point) {
+					raw_cal_pending_chunk++;
+				} else {
+					raw_cal_pending_mask &= (uint8_t)~subtype;
+				}
+				k_spin_unlock(&raw_request_lock, key);
+				return true;
+			}
 		}
 	}
 
 	/* Wait for metadata before sending data */
 	/* Metadata may be queued immediately, but raw samples are not admitted
 	 * until the complete five-second startup window has elapsed. */
-	if (!connection_raw_collection_startup_done()) return false;
-	if (!raw_metadata_sent) return false;
+	if (!connection_raw_collection_startup_done() || !raw_metadata_sent) {
+		k_spin_unlock(&raw_request_lock, key);
+		return false;
+	}
+	k_spin_unlock(&raw_request_lock, key);
 	/* Priority 3: Send new IMU sample */
 	struct raw_imu_queued sample;
 	if (k_msgq_get(&raw_imu_msgq, &sample, K_NO_WAIT) == 0) {
 		/* A collection reset purges the queue, but a producer can be
 		 * preempted between its active check and k_msgq_put(). Reject such
 		 * a stale sample instead of leaking it into the new session. */
-		if (sample.session != (uint32_t)atomic_get(&raw_collection_session)) {
+		if (sample.session != session) {
 			return true;
 		}
 
-		uint8_t buf[RAW_PACKET_SIZE];
 		memset(buf, 0, sizeof(buf));
 
 		buf[0] = ESB_RAW_IMU_QUAT_TYPE;
 		buf[1] = tracker_id;
-		uint16_t seq = raw_sequence++;
-		sys_put_be16(seq, &buf[2]);
 
 		/* GyrQuat float × 4 (w, x, y, z) */
-		memcpy(&buf[4], &sample.gyr_quat[0], 4);
-		memcpy(&buf[8], &sample.gyr_quat[1], 4);
-		memcpy(&buf[12], &sample.gyr_quat[2], 4);
-		memcpy(&buf[16], &sample.gyr_quat[3], 4);
+		memcpy(&buf[4], sample.gyr_quat, sizeof(sample.gyr_quat));
 		/* Accel float × 3 */
-		memcpy(&buf[20], &sample.accel[0], 4);
-		memcpy(&buf[24], &sample.accel[1], 4);
-		memcpy(&buf[28], &sample.accel[2], 4);
+		memcpy(&buf[20], sample.accel, sizeof(sample.accel));
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-		uint8_t flags = 0;
-		float mag_snap[3] = {0};
-		bool mag_ok = false;
-		{
-			k_spinlock_key_t key = k_spin_lock(&latest_mag_lock);
-			if (latest_mag_valid && latest_mag_session == (uint32_t)atomic_get(&raw_collection_session)) {
-				memcpy(mag_snap, latest_mag, sizeof(mag_snap));
-				mag_ok = true;
-			}
+		k_spinlock_key_t mag_key = k_spin_lock(&latest_mag_lock);
+		if (latest_mag_valid && latest_mag_session == session) {
+			memcpy(&buf[32], latest_mag, sizeof(latest_mag));
+			buf[44] = 0x01;
 			latest_mag_valid = false;
-			k_spin_unlock(&latest_mag_lock, key);
 		}
-		if (mag_ok) {
-			memcpy(&buf[32], &mag_snap[0], 4);
-			memcpy(&buf[36], &mag_snap[1], 4);
-			memcpy(&buf[40], &mag_snap[2], 4);
-			flags |= 0x01;
-		}
-		buf[44] = flags;
+		k_spin_unlock(&latest_mag_lock, mag_key);
 #endif
 		memcpy(&buf[45], &sample.temp_c, sizeof(sample.temp_c));
+
+		key = k_spin_lock(&raw_request_lock);
+		if (!connection_raw_collection_active()
+		    || session != (uint32_t)atomic_get(&raw_collection_session)) {
+			k_spin_unlock(&raw_request_lock, key);
+			return true;
+		}
+		sys_put_be16(raw_sequence++, &buf[2]);
 
 		/* Only reliable single-target collection retains ARQ history. */
 		if (!connection_get_data_collection_batch()) {
 			raw_ring_store(buf);
 		}
+		k_spin_unlock(&raw_request_lock, key);
 
 		int err = esb_write(buf, false, RAW_PACKET_SIZE);
 		if (err != 0) {

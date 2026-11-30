@@ -42,10 +42,11 @@ static unsigned irq_lock(void) { return 0; }
 static void irq_unlock(unsigned key) {}
 static int64_t now_ms;
 static int64_t k_uptime_get(void) { return now_ms; }
-static atomic_t data_collection_active, data_collection_batch_active, raw_snapshot_ready, raw_collection_session;
+static atomic_t data_collection_active, data_collection_batch_active, raw_collection_session;
 static uint16_t data_collection_batch_rate_hz, raw_sequence;
 static uint8_t tracker_id, raw_request_mask, raw_request_chunk, raw_cal_pending_mask;
-static bool raw_metadata_sent, raw_metadata_pending, raw_cal_pending, raw_request_token_valid, latest_mag_valid;
+static bool raw_metadata_sent, raw_metadata_pending, raw_snapshot_ready, raw_snapshot_capturing;
+static bool raw_request_token_valid, latest_mag_valid;
 static int64_t raw_meta_cal_last_ms, raw_collection_start_ms;
 static struct k_spinlock raw_request_lock, latest_mag_lock;
 static uint8_t raw_metadata_buf[RAW_PACKET_SIZE], raw_ring_valid_bits[16];
@@ -109,6 +110,9 @@ static void restart_during_capture(void)
     capture_hook = NULL;
     assert(batch_request(false, 0) == 0);
     assert(batch_request(true, 2) == 0);
+    unsigned captures = calibration_captures;
+    connection_send_raw_metadata(9, 8, 7, 6, 5, 4, 3, 2, 1);
+    assert(calibration_captures == captures && !raw_snapshot_ready);
 }
 static void test_single_restart_between_frames(void)
 {
@@ -123,9 +127,9 @@ static void test_single_restart_between_frames(void)
     connection_set_data_collection(false);
     connection_set_data_collection(true);
     assert(connection_get_raw_collection_session() != session_before);
-    assert(!atomic_get(&raw_snapshot_ready));
+    assert(!raw_snapshot_ready);
     frame_with_config(&settings, true);
-    assert(atomic_get(&raw_snapshot_ready));
+    assert(raw_snapshot_ready);
     assert(calibration_captures == captures_before + 1);
     connection_set_data_collection(true);
     frame_with_config(&settings, false);
@@ -231,18 +235,17 @@ int main(void)
     assert(sample_count == 1);
     near(samples[0].gyr_quat[0], cosf(0.3926990817f));
     near(samples[0].gyr_quat[3], sinf(0.3926990817f));
-    /* The mutex wait may allow stop/start. An old producer must neither
-     * mark the new session ready nor overwrite its immutable calibration. */
+    /* A stop/start during capture must not publish the old session's data. */
     assert(batch_request(false, 0) == 0);
     assert(batch_request(true, 2) == 0);
-    unsigned published = raw_cal_snapshot.generation;
+    unsigned captures_before = calibration_captures;
     capture_hook = restart_during_capture;
     connection_send_raw_metadata(1, 2, 3, 4, 5, 6, 7, 8, 9);
-    assert(!atomic_get(&raw_snapshot_ready));
-    assert(raw_cal_snapshot.generation == published);
+    assert(!raw_snapshot_ready && raw_request_mask == 0);
+    assert(calibration_captures == captures_before + 1);
     connection_send_raw_metadata(1, 2, 3, 4, 5, 6, 7, 8, 9);
-    assert(atomic_get(&raw_snapshot_ready));
-    assert(raw_cal_snapshot.generation == published + 2);
+    assert(raw_snapshot_ready && raw_request_mask == RAW_META_MASK_ALL);
+    assert(raw_cal_snapshot.generation == captures_before + 2);
     test_single_restart_between_frames();
     test_batch_publication_after_session_observation();
     assert(connection_set_data_collection(true) == 0);

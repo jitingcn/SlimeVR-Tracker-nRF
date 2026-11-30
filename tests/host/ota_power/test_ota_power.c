@@ -360,9 +360,9 @@ static void connection_feedback_maintenance_update(void) {}
 bool connection_get_data_collection(void);
 bool connection_get_data_collection_batch(void);
 #if CONFIG_CONNECTION_RAW_COLLECTION
-static atomic_t data_collection_active, data_collection_batch_active, raw_snapshot_ready, raw_collection_session;
+static atomic_t data_collection_active, data_collection_batch_active, raw_collection_session;
 static uint16_t raw_sequence, data_collection_batch_rate_hz;
-static bool raw_metadata_sent, raw_metadata_pending, raw_cal_pending, raw_request_token_valid, latest_mag_valid;
+static bool raw_metadata_sent, raw_metadata_pending, raw_snapshot_ready, raw_request_token_valid, latest_mag_valid;
 static uint8_t raw_request_mask, raw_request_chunk, raw_cal_pending_mask;
 static int64_t raw_meta_cal_last_ms, raw_collection_start_ms;
 static struct k_spinlock raw_request_lock, latest_mag_lock;

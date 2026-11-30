@@ -47,8 +47,8 @@ def raw_source():
     parts.extend(function(connection, name) for name in names)
     parts.append("#if CONFIG_SENSOR_USE_MAGNETOMETER\n" + function(connection, "connection_queue_raw_mag") + "\n#endif")
     parts.extend(function(connection, name) for name in (
-        "connection_send_raw_metadata", "connection_send_calibration_mask",
-        "connection_process_calibration_requests", "connection_process_raw_data"))
+        "connection_send_raw_metadata", "connection_prepare_calibration_packet",
+        "connection_process_raw_data"))
     parts.append(extract_block(producer, r"^struct raw_rate_plan \{", semicolon=True))
     parts.append("static struct raw_rate_plan raw_rate_plan;\nstatic atomic_t batch_collect_active, batch_collect_rate_hz;\nstatic float gyro_actual_time;")
     parts.extend(function(producer, name) for name in ("raw_rate_plan_refresh", "sensor_raw_collection_send_metadata"))
@@ -164,6 +164,11 @@ def main():
                     if name == "poses":
                         sources = ["-I", str(HERE.parent / "magneto")] + sources
                         sources += [str(SRC / "sensor/magneto/magneto1_4.c"), str(SRC / "sensor/magneto/mymathlib_matrix.c")]
+                    if name == "raw" and mag:
+                        tcal = ["-DCONFIG_SENSOR_USE_TCAL=1", "-DCONFIG_SENSOR_POLY_TEMP_MIN=10",
+                                "-DCONFIG_SENSOR_POLY_TEMP_MAX=45", "-DCONFIG_SENSOR_POLY_STEPS_PER_DEGREE=2"]
+                        subprocess.run(cc + common + flags + tcal + sources + ["-lm", "-o", str(binary)], check=True)
+                        subprocess.run([str(binary)], check=True)
                     subprocess.run(cc + common + flags + sources + ["-lm", "-o", str(binary)], check=True)
                     subprocess.run([str(binary)], check=True)
 
