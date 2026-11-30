@@ -26,8 +26,8 @@ struct led_pending_event {
 	uint32_t expires_ms;
 	uint32_t origin_ms;
 	uint32_t identity;
-	enum led_semantic semantic;
 	uint32_t button_count; /* zero for ordinary command/result events */
+	enum led_semantic semantic;
 	bool present;
 	bool playing;
 	bool illuminated;
@@ -38,13 +38,11 @@ struct led_engine {
 	/* One displayed result is separate from one pending slot per owner. Equal
 	 * class arrivals cannot destroy a currently visible finite envelope. */
 	struct led_pending_event active_event;
-	enum led_owner active_owner;
 	/* One whole count train, not one queued event per physical click. */
 	struct led_pending_event button_event;
 	uint32_t button_generation;
 	uint32_t button_submitted_generation;
 	uint32_t button_hold_retired_generation;
-	bool button_hold_active;
 	uint32_t button_hold_origin_ms;
 	uint32_t button_hold_identity;
 	uint32_t last_ack_event_id[LED_OWNER_COUNT][3];
@@ -57,6 +55,8 @@ struct led_engine {
 	enum led_semantic terminal_request[LED_OWNER_COUNT];
 	struct led_connection_facts connection;
 	enum led_power_state power;
+	enum led_owner active_owner;
+	bool button_hold_active;
 	bool low;
 	bool low_active;
 	bool quiesced;
