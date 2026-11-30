@@ -192,9 +192,9 @@ static int transfer(enum operation op, uint8_t reg, int value)
 	return 0;
 }
 
-int i2c_burst_write_dt(const struct i2c_dt_spec *spec, uint8_t reg, const uint8_t *buf, size_t len)
+static int model_write_registers(uint8_t reg, const uint8_t *buf, size_t len)
 {
-	assert(spec == &imu_i2c && len && reg + len <= 256);
+	assert(len && reg + len <= 256);
 	int err = transfer(WRITE, reg, buf[0]);
 	if (err && !hw.fault.applied_write)
 		return err;
@@ -244,17 +244,9 @@ int i2c_burst_write_dt(const struct i2c_dt_spec *spec, uint8_t reg, const uint8_
 		advance(5000); /* A committed transfer can report failure after preemption. */
 	return err;
 }
-int i2c_write_dt(const struct i2c_dt_spec *spec, const uint8_t *buf, size_t len)
+static int model_read_registers(uint8_t reg, uint8_t *buf, size_t len)
 {
-	assert(len >= 2);
-	return i2c_burst_write_dt(spec, buf[0], buf + 1, len - 1);
-}
-int i2c_write_read_dt(const struct i2c_dt_spec *spec, const void *write_buf, size_t write_len,
-	void *read_buf, size_t len)
-{
-	assert(spec == &imu_i2c && write_len == 1 && len && len <= 1023);
-	uint8_t reg = *(const uint8_t *)write_buf;
-	uint8_t *buf = read_buf;
+	assert(len);
 	if (!hw.bank && reg == LSM6DSV_FIFO_DATA_OUT_TAG) {
 		if (hw.fifo.reads < ARRAY_SIZE(hw.fifo.read_lengths))
 			hw.fifo.read_lengths[hw.fifo.reads] = len;
@@ -311,6 +303,26 @@ int i2c_write_read_dt(const struct i2c_dt_spec *spec, const void *write_buf, siz
 	}
 	return 0;
 }
+
+int i2c_burst_write_dt(const struct i2c_dt_spec *spec, uint8_t reg, const uint8_t *buf, size_t len)
+{
+	assert(spec == &imu_i2c);
+	return model_write_registers(reg, buf, len);
+}
+
+int i2c_write_dt(const struct i2c_dt_spec *spec, const uint8_t *buf, size_t len)
+{
+	assert(len >= 2);
+	return i2c_burst_write_dt(spec, buf[0], buf + 1, len - 1);
+}
+
+int i2c_write_read_dt(const struct i2c_dt_spec *spec, const void *write_buf, size_t write_len,
+	void *read_buf, size_t len)
+{
+	assert(spec == &imu_i2c && write_len == 1 && len <= 1023);
+	return model_read_registers(*(const uint8_t *)write_buf, read_buf, len);
+}
+
 int i2c_read_dt(const struct i2c_dt_spec *spec, uint8_t *out, size_t len)
 {
 	(void)spec;
@@ -319,6 +331,8 @@ int i2c_read_dt(const struct i2c_dt_spec *spec, uint8_t *out, size_t len)
 	assert(false);
 	return -ENOTSUP;
 }
+
+#if !defined(PROBE_DSV)
 int spi_transceive_dt(const struct spi_dt_spec *spec, const struct spi_buf_set *tx, const struct spi_buf_set *rx)
 {
 	(void)spec;
@@ -327,6 +341,7 @@ int spi_transceive_dt(const struct spi_dt_spec *spec, const struct spi_buf_set *
 	assert(false);
 	return -ENOTSUP;
 }
+#endif
 
 static void initialize(void)
 {

@@ -18,14 +18,14 @@
 #undef main
 static unsigned probe_gyro_losses;
 void sensor_gyro_report_discontinuity(void) { probe_gyro_losses++; }
-#else
-#if defined(PROBE_DSV)
-#include "sensor/imu/LSM6DSV.h"
+#elif defined(PROBE_DSV)
+#define main existing_driver_tests_main
+#include "../sensor_drivers/test_lsm6dsv.c"
+#undef main
 #else
 #include "sensor/imu/ICM45686.h"
-#endif
 
-/* Reuse the existing sensor model as the SPI peripheral, not as the SSI layer. */
+/* Adapt the ICM model's register handlers without replacing production SSI. */
 #define ssi_burst_read model_ssi_burst_read
 #define ssi_burst_write model_ssi_burst_write
 #define ssi_reg_read_byte model_ssi_reg_read_byte
@@ -40,11 +40,7 @@ void sensor_gyro_report_discontinuity(void) { probe_gyro_losses++; }
 #define sensor_interface_ext_configure model_sensor_interface_ext_configure
 #define sensor_interface_ext_get model_sensor_interface_ext_get
 #define main existing_driver_tests_main
-#if defined(PROBE_DSV)
-#include "../sensor_drivers/test_lsm6dsv.c"
-#else
 #include "../sensor_drivers/test_icm45686.c"
-#endif
 #undef main
 #undef sensor_interface_ext_get
 #undef sensor_interface_ext_configure
@@ -59,7 +55,9 @@ void sensor_gyro_report_discontinuity(void) { probe_gyro_losses++; }
 #undef ssi_reg_read_byte
 #undef ssi_burst_write
 #undef ssi_burst_read
+#endif
 
+#if !defined(PROBE_DSO)
 static struct spi_dt_spec imu_spi;
 
 int spi_transceive_dt(const struct spi_dt_spec *spec, const struct spi_buf_set *tx,
@@ -74,8 +72,12 @@ int spi_transceive_dt(const struct spi_dt_spec *spec, const struct spi_buf_set *
 		uint8_t *out = rx->buffers[1].buf;
 		size_t len = rx->buffers[1].len;
 		reg &= 0x7f;
+#if defined(PROBE_DSV)
+		return model_read_registers(reg, out, len);
+#else
 		return len == 1 ? model_ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, reg, out)
 			: model_ssi_burst_read(SENSOR_INTERFACE_DEV_IMU, reg, out, len);
+#endif
 	}
 	assert(!(reg & 0x80));
 	const uint8_t *data;
@@ -89,10 +91,16 @@ int spi_transceive_dt(const struct spi_dt_spec *spec, const struct spi_buf_set *
 		data = tx->buffers[1].buf;
 		len = tx->buffers[1].len;
 	}
+#if defined(PROBE_DSV)
+	return model_write_registers(reg, data, len);
+#else
 	return len == 1 ? model_ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, reg, data[0])
 		: model_ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, reg, data, len);
+#endif
 }
+#endif
 
+#if defined(PROBE_ICM)
 int i2c_write_dt(const struct i2c_dt_spec *spec, const uint8_t *buf, size_t len)
 {
 	(void)spec; (void)buf; (void)len;
