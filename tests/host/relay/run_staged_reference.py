@@ -374,7 +374,7 @@ def main():
               f"#define PING_END_AFTER_START_US {ping_end!r}")
     sync_start = r"^\t\t\tif \(!tdma_profile_get\(\) && rtt_us < rtt_threshold_us\) \{"
     sync = extract_block(pong, sync_start)
-    parts = ["#define LOG_DBG(...) ((void)0)", PREFIX, "#include \"frame_ledger.h\"\nint16_t ledger_window_detail, ledger_wait_lateness;",
+    parts = ["#define LOG_DBG(...) ((void)0)", PREFIX,
              "#define CONFIG_CONNECTION_RELAY 1\n#define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))",
              (root / "src/connection/relay_protocol.h").read_text(),
              "\n".join(re.findall(r"^#define (?:SKEW_REF_REFRESH_TICKS|SYNC_WARM_UP_COUNT)[^\n]*", esb, re.MULTILINE)),

@@ -60,7 +60,6 @@ def build_source(ref, new):
     parts = [
         f"#define NEW_VERSION {int(new)}",
         prefix,
-        '#include "frame_ledger.h"\nint16_t ledger_window_detail,ledger_wait_lateness;',
         read("src/connection/relay_protocol.h"),
         "static bool granted=true; static bool esb_layout_granted(void){return granted;} bool esb_relay_granted_at(uint32_t tick);",
     ]
@@ -158,7 +157,7 @@ def build_source(ref, new):
 """
     )
     parts.append(helper)
-    return "\n".join(parts), read("src/frame_ledger.h")
+    return "\n".join(parts)
 
 
 WINDOW_LEAVES = r"""
@@ -250,7 +249,6 @@ static void peer_count(uint8_t c, bool h, uint8_t r)
 	(void)h;
 	(void)r;
 }
-#define relay_ledger_tick(...) ((void)0)
 static bool helper_open;
 static uint32_t helper_child, helper_rx_at, helper_capture_end, helper_tail_end, helper_open_tick;
 """
@@ -681,8 +679,7 @@ for direct, ref in ((11, "e9e9a439"), (16, "730bd8a3")):
         tmp = Path(tmp)
         outputs = []
         for new in (True,):
-            code, ledger = build_source(ref, new)
-            (tmp / "frame_ledger.h").write_text(ledger)
+            code = build_source(ref, new)
             src = tmp / ("new.c" if new else "old.c")
             src.write_text(code + "\n" + CASES)
             exe = src.with_suffix("")

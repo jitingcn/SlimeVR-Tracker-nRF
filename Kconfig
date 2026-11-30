@@ -868,8 +868,7 @@ config TDMA_DIAGNOSTICS
         option; only measurement instrumentation is removed at compile
         time. Basic admission/refusal, control frame error and repair funnel counters
         remain available in production. Detailed DWT probes require
-        RELAY_CYCLE_DIAGNOSTICS; frame ledgers and detailed ledger timing
-        have their own separate options. Hardware RX END timestamps remain
+        RELAY_CYCLE_DIAGNOSTICS. Hardware RX END timestamps remain
         enabled where relay clock and capture correctness require them.
 
 endmenu

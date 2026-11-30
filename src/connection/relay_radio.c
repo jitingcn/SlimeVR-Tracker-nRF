@@ -248,16 +248,3 @@ bool relay_radio_stop(void)
 	return true;
 }
 
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-uint16_t relay_radio_observation(void)
-{
-	return (nrf_radio_state_get(NRF_RADIO) << 8)
-		| nrf_radio_event_check(NRF_RADIO, NRF_RADIO_EVENT_READY)
-		| (nrf_radio_event_check(NRF_RADIO, NRF_RADIO_EVENT_ADDRESS) << 1)
-		| (nrf_radio_event_check(NRF_RADIO, NRF_RADIO_EVENT_PAYLOAD) << 2)
-		| (nrf_radio_event_check(NRF_RADIO, RR_EVENT_END) << 3)
-		| (nrf_radio_event_check(NRF_RADIO, NRF_RADIO_EVENT_DISABLED) << 4)
-		| (nrf_radio_event_check(NRF_RADIO, NRF_RADIO_EVENT_CRCOK) << 5)
-		| (nrf_radio_event_check(NRF_RADIO, NRF_RADIO_EVENT_CRCERROR) << 6);
-}
-#endif

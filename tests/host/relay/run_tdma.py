@@ -89,7 +89,7 @@ static void set_ticks(uint32_t ticks) { virtual_us = ((uint64_t)ticks * 1000000 
 
 
 def main():
-    parts = [PREFIX, "#include \"frame_ledger.h\"\nint16_t ledger_window_detail, ledger_wait_lateness;",
+    parts = [PREFIX,
              (root / "src/connection/relay_protocol.h").read_text(),
              "static bool granted = true; static bool esb_layout_granted(void) { return granted; } bool esb_relay_granted_at(uint32_t tick);",
              function(network_ticks, "net_ticks_to_us_ceil64"),
@@ -116,12 +116,10 @@ def main():
         src.write_text("\n".join(parts))
         exe = Path(tmp) / "tdma"
         cc = shlex.split(os.environ.get("CC", "cc"))
-        for diagnostic in (0, 1):
-            flags = ["-DCONFIG_RELAY_FRAME_LEDGER=1"] if diagnostic else []
-            subprocess.run(cc + flags + ["-I", str(root / "src"), "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
-                             "-Wno-unused-variable", "-Wno-unused-parameter", "-Wno-unused-but-set-variable",
-                             "-g", "-O1", "-fsanitize=address,undefined", str(src), "-o", str(exe)], check=True)
-            subprocess.run([str(exe)], check=True)
+        subprocess.run(cc + ["-I", str(root / "src"), "-std=gnu11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                         "-Wno-unused-variable", "-Wno-unused-parameter", "-Wno-unused-but-set-variable",
+                         "-g", "-O1", "-fsanitize=address,undefined", str(src), "-o", str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
 
 
 if __name__ == "__main__":

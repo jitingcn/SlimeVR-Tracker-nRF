@@ -129,7 +129,7 @@ static void composite_prepare_event(struct composite_builder *builder) { (void)b
 struct esb_source_guard { unsigned key; bool active; };
 static bool esb_source_begin(struct esb_source_guard *g, uint32_t target) { (void)g; return tdma_wait_network_tick(target-4U); }
 static void esb_source_end(struct esb_source_guard *g) { (void)g; }
-static uint8_t send_composite_or_single(struct composite_builder *builder, const sensor_data_capture_t *capture, uint32_t ledger_tick, struct esb_source_guard *source)
+static uint8_t send_composite_or_single(struct composite_builder *builder, const sensor_data_capture_t *capture, struct esb_source_guard *source)
 {
     return composite_type_mask(builder);
 }

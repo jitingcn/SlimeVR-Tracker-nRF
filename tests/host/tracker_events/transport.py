@@ -317,7 +317,7 @@ static void assert_zero_bytes(void) {
     assert(body && memcmp(body,expected,sizeof(expected))==0);
 }
 static uint8_t send_builder(struct composite_builder *b) {
-    sensor_data_capture_t value=capture(); return send_composite_or_single(b,&value,0,NULL);
+    sensor_data_capture_t value=capture(); return send_composite_or_single(b,&value,NULL);
 }
 static void test_protocol_events(void) {
     struct composite_builder b;

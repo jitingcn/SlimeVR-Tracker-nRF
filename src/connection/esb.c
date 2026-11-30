@@ -21,20 +21,6 @@
 	THE SOFTWARE.
 */
 #include "globals.h"
-#include "frame_ledger.h"
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-uint8_t ledger_source_refusal, ledger_repair_refusal;
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-uint32_t ledger_repair_build_cycles, ledger_repair_final_cycles;
-uint32_t ledger_source_setup_cycles, ledger_source_wait_cycles, ledger_source_final_cycles, ledger_source_start_cycles;
-uint32_t ledger_source_target_tick;
-int16_t ledger_source_tx_start;
-static uint32_t ledger_source_tx_tick;
-static bool ledger_source_tx_pending;
-uint32_t ledger_source_wake_cycles, ledger_source_encode_cycles, ledger_source_write_cycles, ledger_source_admit_cycles;
-#endif
-int16_t ledger_window_detail, ledger_wait_lateness, ledger_repair_wait_lateness, ledger_source_wait_lateness;
-#endif
 #include "sensor/calibration/calibration.h"
 #include "sensor/calibration/tcal_heated.h"
 #include "sensor/sensor.h"
@@ -1170,9 +1156,6 @@ static void drop_failed_tx_payload_if_pending(void)
 static void esb_start_queued_tx(void)
 {
 	int tx_ret = esb_start_tx();
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	if (ledger_source_tx_pending) ledger_source_tx_start = tx_ret;
-#endif
 
 	if (tx_ret != 0 && tx_ret != -EBUSY && tx_ret != -ENODATA) {
 		LOG_WRN("esb_start_tx failed: %d", tx_ret);
@@ -2844,19 +2827,6 @@ static void event_handler(struct esb_evt const *event)
 	static uint32_t tx_failed_count = 0;
 	static uint32_t last_log_time = 0;
 
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	/* NoACK success is reported by ESB after radio completion, unlike a
-	 * successful queue call. Attribute only the guarded source submission. */
-	if (ledger_source_tx_pending &&
-	    (event->evt_id == ESB_EVENT_TX_SUCCESS || event->evt_id == ESB_EVENT_TX_FAILED)) {
-		ledger_source_tx_pending = false;
-		relay_ledger_tick(ledger_source_tx_tick, tracker_id, LEDGER_SOURCE_TX_COMPLETE,
-			event->evt_id == ESB_EVENT_TX_SUCCESS ? 0 : -1);
-		uint32_t end_tick;
-		relay_ledger_tick(ledger_source_tx_tick, tracker_id, LEDGER_SOURCE_TX_END_TICK,
-			tdma_network_now(&end_tick) ? (int32_t)(end_tick - ledger_source_tx_tick) : -32768);
-	}
-#endif
 	switch (event->evt_id) {
 	case ESB_EVENT_TX_SUCCESS:
 		tx_success_count++;
@@ -3610,23 +3580,14 @@ static int esb_submit_guarded(const struct esb_payload *payload, uint32_t wait_c
 		return -EBUSY;
 	}
 	int err = -EAGAIN;
-	LEDGER_SOURCE_REASON(LEDGER_REFUSAL_FINAL);
 	if (!channel_wait_normal && !layout_stale && esb_initialized && esb_is_idle()
 	    && (tdma_profile_get() || esb_layout_granted()) && tdma_slot_tx_valid((uint8_t)payload->length)) {
-		LEDGER_SOURCE_REASON(LEDGER_REFUSAL_QUEUE);
 		err = esb_write_payload(payload);
 		if (err == 0) {
 			last_tx_time = k_uptime_get();
 			esb_write_queued++;
 			consecutive_enomem_errors = 0;
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-			ledger_source_tx_tick = ledger_source_target_tick;
-			ledger_source_tx_pending = ledger_source_target_tick != 0;
-#endif
 			esb_start_queued_tx();
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-			ledger_source_start_cycles = relay_cycle_now();
-#endif
 
 #if defined(CONFIG_RELAY_CYCLE_DIAGNOSTICS)
 			if (wait_cycles) {
@@ -3637,9 +3598,6 @@ static int esb_submit_guarded(const struct esb_payload *payload, uint32_t wait_c
 			esb_write_dropped++;
 		}
 	}
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	ledger_source_final_cycles = relay_cycle_now();
-#endif
 
 	direct_fail[2] += err == -EAGAIN;
 	irq_unlock(key);
@@ -3653,18 +3611,12 @@ __attribute__((optimize("O3")))
 #endif
 static int esb_write_clocked(uint8_t *data, bool no_ack, size_t data_length, bool stream_source)
 {
-	LEDGER_SOURCE_REASON(LEDGER_REFUSAL_NONE);
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	ledger_source_admit_cycles = ledger_source_write_cycles;
-#endif
-	LEDGER_WINDOW_RESET();
 	if (!esb_initialized || esb_conn_state == ESB_ST_PAIRING) {
 		return -EACCES;
 	}
 	if (channel_wait_normal && !esb_ota_is_active()
 	    && data_length > 0 && data[0] != ESB_PING_TYPE
 	    && data[0] != ESB_OTA_FW_INFO_TYPE) {
-		LEDGER_SOURCE_REASON(LEDGER_REFUSAL_CHANNEL);
 		return -EAGAIN;
 	}
 	if (data_length < 1) {
@@ -3690,12 +3642,10 @@ static int esb_write_clocked(uint8_t *data, bool no_ack, size_t data_length, boo
 	 * irq_lock before queueing. Keep the early gate for all other traffic. */
 	bool admission_checks_grant = guarded_noack && tdma_profile_get();
 	if (stream_source && !admission_checks_grant) {
-		LEDGER_SOURCE_REASON(LEDGER_REFUSAL_LAYOUT);
 		return -EAGAIN;
 	}
 	if ((layout_stale || (!admission_checks_grant && !esb_layout_granted()))
 	    && !esb_ota_is_active() && !is_ping && data[0] != ESB_OTA_FW_INFO_TYPE) {
-		LEDGER_SOURCE_REASON(LEDGER_REFUSAL_LAYOUT);
 		return -EAGAIN;
 	}
 	if (!stream_source) drop_failed_tx_payload_if_pending();
@@ -3735,9 +3685,6 @@ static int esb_write_clocked(uint8_t *data, bool no_ack, size_t data_length, boo
 		if (stream_source || tdma_is_enabled()) {
 			do {
 				/* Payload bytes and metadata are ready before the slot wait. */
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-				ledger_source_admit_cycles = relay_cycle_now();
-#endif
 				/* The relay payload is ready and this wait only spins to the
 				 * existing slot edge. Defer IRQ work through final submission
 				 * so a preemption cannot consume its one-tick deadline margin. */
@@ -3745,13 +3692,9 @@ static int esb_write_clocked(uint8_t *data, bool no_ack, size_t data_length, boo
 				bool admitted = admission_checks_grant
 					? tdma_admit_stream_source((uint8_t)data_length)
 					: tdma_wait_for_slot((uint8_t)data_length);
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-				ledger_source_wait_cycles = relay_cycle_now();
-#endif
 				if (!admitted) {
 					if (admission_checks_grant) irq_unlock(admission_key);
 					direct_fail[0]++;
-					LEDGER_SOURCE_REASON(LEDGER_REFUSAL_ADMISSION);
 					return -EAGAIN;
 				}
 #if defined(CONFIG_RELAY_CYCLE_DIAGNOSTICS)
@@ -4003,11 +3946,6 @@ int esb_source_write(struct esb_source_guard *guard, uint8_t *data, size_t lengt
 #endif
 	/* A profile change must never enter a sleeping legacy wait under IRQ lock. */
 	int err = -EAGAIN;
-	LEDGER_SOURCE_REASON(LEDGER_REFUSAL_LAYOUT);
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	ledger_source_setup_cycles = relay_cycle_now();
-	ledger_source_wait_cycles = ledger_source_final_cycles = ledger_source_start_cycles = 0;
-#endif
 	if (tdma_profile_get() && tdma_is_enabled()) {
 		err = esb_write_clocked(data, true, length, true);
 	}
@@ -4028,10 +3966,6 @@ int esb_write(uint8_t *data, bool no_ack, size_t data_length)
 	atomic_inc(&tx_clock_users);
 	/* The reference prevents clocks_stop while the existing HFXO is used. */
 	int err = clock_status ? 0 : clocks_start();
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	ledger_source_setup_cycles = relay_cycle_now();
-	ledger_source_wait_cycles = ledger_source_final_cycles = ledger_source_start_cycles = 0;
-#endif
 
 	if (err == 0) {
 		err = esb_write_clocked(data, no_ack, data_length, false);
@@ -4121,15 +4055,6 @@ __attribute__((optimize("O3")))
 #endif
 int esb_write_relay(void)
 {
-	LEDGER_REPAIR_REASON(LEDGER_REFUSAL_GATE);
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-	ledger_repair_wait_lateness = -32768;
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	ledger_repair_build_cycles = ledger_repair_final_cycles = 0;
-	uint32_t admitted_cycles = 0;
-#endif
-#endif
-	LEDGER_WINDOW_RESET();
 	if (!esb_initialized || esb_conn_state == ESB_ST_PAIRING) {
 		return -EACCES;
 	}
@@ -4152,7 +4077,6 @@ int esb_write_relay(void)
 		uint8_t repair_slot;
 		{
 			if (!relay_next_repair(&repair_target, &repair_slot)) {
-				LEDGER_REPAIR_REASON(LEDGER_REFUSAL_NO_TARGET);
 				esb_release_tx_clock(false);
 				k_mutex_unlock(&esb_radio_lock);
 				return -EAGAIN;
@@ -4161,13 +4085,7 @@ int esb_write_relay(void)
 		struct esb_payload tx_payload = ESB_CREATE_PAYLOAD(0);
 		tx_payload.pipe = 1 + (tracker_id % 7);
 		tx_payload.noack = true;
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-		uint32_t build_cycles = relay_cycle_now();
-#endif
 		size_t length = relay_build_repair(tx_payload.data, repair_slot);
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-		ledger_repair_build_cycles = relay_cycle_now() - build_cycles;
-#endif
 		/* Repair bytes are already final. Prepare diagnostics before admission,
 		 * leaving the unchanged final deadline for validation and submission. */
 		{
@@ -4180,42 +4098,29 @@ int esb_write_relay(void)
 		/* Hand off before the target so admission's clock/config work does not
 		 * start at the TX edge. It still waits for the unchanged target offset. */
 		if (!length || !tdma_wait_network_tick(repair_target - 4U)) {
-			LEDGER_REPAIR_REASON(length ? LEDGER_REFUSAL_WAIT : LEDGER_REFUSAL_EMPTY);
 			relay_repair_result(-EAGAIN);
 			esb_release_tx_clock(false);
 			k_mutex_unlock(&esb_radio_lock);
 			return -EAGAIN;
 		}
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-		ledger_repair_wait_lateness = ledger_wait_lateness;
-#endif
 		/* Bind admission to the granting frame: a late owner must not reuse
 		 * the same R slot of a later frame that may belong to another tracker. */
 		uint32_t admit_now;
 		bool admitted = tdma_wait_for_repair_slot(repair_slot, (uint8_t)length)
 			&& tdma_network_now(&admit_now)
 			&& (int32_t)(admit_now - repair_target) < (int32_t)RELAY_SLOT_TICKS;
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-		admitted_cycles = relay_cycle_now();
-#endif
-		LEDGER_REPAIR_REASON(admitted ? LEDGER_REFUSAL_BUSY : LEDGER_REFUSAL_ADMISSION);
 		err = admitted && esb_is_idle() ? 0 : -EAGAIN;
 		if (err == 0) {
 			err = esb_air_claim();
 		}
 		if (err == 0) {
 			if (length == 0) {
-				LEDGER_REPAIR_REASON(LEDGER_REFUSAL_EMPTY);
 				err = -EAGAIN;
 			} else {
 				unsigned key = irq_lock();
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-				ledger_repair_final_cycles = relay_cycle_now() - admitted_cycles;
-#endif
 				bool valid = tdma_repair_tx_valid(repair_slot, (uint8_t)length);
 				bool ready = valid && !layout_stale &&
 					!channel_wait_normal;
-				LEDGER_REPAIR_REASON(ready ? LEDGER_REFUSAL_QUEUE : LEDGER_REFUSAL_FINAL);
 				err = ready ? esb_write_payload(&tx_payload) : -EAGAIN;
 				if (err == 0) {
 					last_tx_time = k_uptime_get();
@@ -4812,7 +4717,7 @@ static void esb_thread(void)
 	}
 }
 
-#if defined(CONFIG_RELAY_CYCLE_DIAGNOSTICS) || defined(CONFIG_RELAY_LEDGER_TIMING) || defined(CONFIG_RELAY_IRQ_DIAGNOSTICS)
+#if defined(CONFIG_RELAY_CYCLE_DIAGNOSTICS) || defined(CONFIG_RELAY_IRQ_DIAGNOSTICS)
 static int relay_cycle_init_once(void) { relay_cycle_init(); return 0; }
 SYS_INIT(relay_cycle_init_once, APPLICATION, 0);
 #endif

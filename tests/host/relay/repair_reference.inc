@@ -7,9 +7,6 @@ size_t reference_build_repair(uint8_t *buf, uint8_t slot)
 	unsigned grant = slot - RELAY_REPAIR_FIRST_SLOT;
 	repair_pending_mask = repair_pending_high = 0;
 	pending_report.count = 0;
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-	ledger_pending_count = 0;
-#endif
 	memset(repair_pending, 0, sizeof(repair_pending));
 	repair_attempted |= 1U << grant;
 	if (!control_plan.grants[grant].children) {
@@ -67,21 +64,7 @@ size_t reference_build_repair(uint8_t *buf, uint8_t slot)
 			if (i < 64) repair_pending_mask |= 1ULL << i;
 			else repair_pending_high |= 1ULL << (i - 64U);
 			repair_diag[r->child].selected++;
-			ledger_note(
-				control_plan.session,
-				control_plan.frame - age,
-				r->child,
-				LEDGER_SELECTED,
-				-(int16_t)r->rssi,
-				control_helper,
-				age
-			);
 			repair_pending[r->child]++;
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-			ledger_pending[ledger_pending_count].frame = control_plan.frame - age;
-			ledger_pending[ledger_pending_count].child = r->child;
-			ledger_pending[ledger_pending_count++].age = age;
-#endif
 		}
 		/* R2 is the last opportunity in the narrow pool. An uncaptured
 		 * age-two record cannot arrive after it within the cache deadline,

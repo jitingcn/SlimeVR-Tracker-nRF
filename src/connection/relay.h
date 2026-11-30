@@ -7,7 +7,6 @@
 #include <stdint.h>
 
 #include "relay_protocol.h"
-#include "../frame_ledger.h"
 
 /* Presence windows while degraded: enough PONGs for sync, little RX cost. */
 #define RELAY_PRESENCE_INTERVAL_MS 300U
@@ -79,10 +78,5 @@ static inline void relay_print_status(void) {}
 
 #endif
 
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-void relay_ledger_tick(uint32_t tick, uint8_t child, uint8_t event, int16_t detail);
-#else
-#define relay_ledger_tick(...) ((void)0)
-#endif
 
 #endif

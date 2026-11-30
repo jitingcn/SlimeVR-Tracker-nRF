@@ -36,7 +36,6 @@ PREFIX=r'''
 #include <stdio.h>
 #include <string.h>
 #include "relay_protocol.h"
-#include "../frame_ledger.h"
 #define K_FOREVER 0
 #define ESB_PING_LEN 13
 #define ESB_PING_TYPE 0xf0

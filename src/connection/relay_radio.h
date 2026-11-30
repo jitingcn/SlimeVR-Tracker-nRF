@@ -58,7 +58,3 @@ bool relay_radio_faulted(void);
 
 #endif
 
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-/* Low bits: READY, ADDRESS, PAYLOAD, END, DISABLED, CRCOK, CRCERROR; state in bits 8+. */
-uint16_t relay_radio_observation(void);
-#endif

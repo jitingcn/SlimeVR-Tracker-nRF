@@ -1,4 +1,3 @@
-#include "frame_ledger.h"
 /*
 	SlimeVR Code is placed under the MIT license
 	Copyright (c) 2025 SlimeVR Contributors
@@ -31,9 +30,6 @@
 #include "util.h"
 #include "esb.h"
 #include "relay.h"
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-#include "relay_timing.h"
-#endif
 #include "network_ticks.h"
 #include "sensor_data_snapshot.h"
 #include "tracker_events.h"
@@ -1611,7 +1607,7 @@ static void composite_prepare_event(struct composite_builder *builder)
 }
 
 static uint8_t send_composite_or_single(struct composite_builder *builder, const sensor_data_capture_t *capture,
-                                      uint32_t ledger_tick, struct esb_source_guard *source)
+                                      struct esb_source_guard *source)
 {
 	if (builder->n <= 0 || builder->n > ARRAY_SIZE(builder->types)) {
 		return 0;
@@ -1644,9 +1640,6 @@ static uint8_t send_composite_or_single(struct composite_builder *builder, const
 		builder->has_event = builder->event.token != 0;
 	}
 
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	ledger_source_encode_cycles = relay_cycle_now();
-#endif
 	uint8_t buf[ESB_MAX_PAYLOAD_LEN];
 	bool composite = builder->n > 1 || builder->has_event;
 	int pos;
@@ -1679,43 +1672,7 @@ static uint8_t send_composite_or_single(struct composite_builder *builder, const
 #endif
         /* Attribute the result to the selected source opportunity. Another
          * clock projection here consumes the short submission window. */
-        (void)ledger_tick;
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-		ledger_source_target_tick = ledger_tick;
-		ledger_source_tx_start = -32768;
-		ledger_source_write_cycles = relay_cycle_now();
-#endif
         int err = source ? esb_source_write(source, buf, pos) : esb_write(buf, no_ack, pos);
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-        relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE, err);
-        relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_WAIT_LATE, ledger_source_wait_lateness);
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-        if (ledger_tick) {
-            relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_TX_START, ledger_source_tx_start);
-            relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_BUILD_CYCLES,
-                MIN(ledger_source_encode_cycles - ledger_source_wake_cycles, 32767U));
-            relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_ENCODE_CYCLES,
-                MIN(ledger_source_write_cycles - ledger_source_encode_cycles, 32767U));
-            relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_ADMIT_CYCLES,
-                MIN(ledger_source_admit_cycles - ledger_source_write_cycles, 32767U));
-            relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_SETUP_CYCLES,
-                MIN(ledger_source_setup_cycles - ledger_source_write_cycles, 32767U));
-            if (ledger_source_wait_cycles)
-                relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_WAIT_CYCLES,
-                    MIN(ledger_source_wait_cycles - ledger_source_admit_cycles, 32767U));
-            if (ledger_source_final_cycles)
-                relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_FINAL_CYCLES,
-                    MIN(ledger_source_final_cycles - ledger_source_wait_cycles, 32767U));
-            if (ledger_source_start_cycles)
-                relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_START_CYCLES,
-                    MIN(ledger_source_start_cycles - ledger_source_wake_cycles, 32767U));
-        }
-#endif
-        if (err == -EAGAIN) {
-            relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_REFUSAL, ledger_source_refusal);
-            relay_ledger_tick(ledger_tick, tracker_id, LEDGER_SOURCE_WINDOW, ledger_window_detail);
-        }
-#endif
 #ifdef CONFIG_RELAY_PRODUCER_DIAGNOSTICS
 		/* Producer accounting does not belong in the slot submission budget. */
 		uint32_t age = k_uptime_get_32() - capture->qa_published_ms;
@@ -2124,9 +2081,6 @@ static void connection_thread(void)
 				continue;
 			}
 			stream_target = target;
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-			relay_ledger_tick(target, tracker_id, LEDGER_TARGET, 0);
-#endif
 		}
 		if (radio_ready) {
 			if (!stream && connection_service_ping(now)) {
@@ -2248,12 +2202,6 @@ static void connection_thread(void)
 			if (stream && !esb_source_begin(&source, stream_target)) {
 				continue;
 			}
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-            ledger_source_wait_lateness = ledger_wait_lateness;
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-            ledger_source_wake_cycles = relay_cycle_now();
-#endif
-#endif
 			if (event_only) {
 				int err = esb_source_write(&source, builder.event.packet, sizeof(builder.event.packet));
 				tracker_events_complete(builder.event.token, err == 0, k_uptime_get_32());
@@ -2331,7 +2279,7 @@ static void connection_thread(void)
 			}
 
 			uint8_t primary = builder.types[0];
-			uint8_t accepted = send_composite_or_single(&builder, &capture, stream_target, stream ? &source : NULL);
+			uint8_t accepted = send_composite_or_single(&builder, &capture, stream ? &source : NULL);
 			/* Also releases preparation if packet construction rejected the pose. */
 			if (stream) esb_source_end(&source);
 			if (in_test_mode && (accepted & (1u << primary))) {

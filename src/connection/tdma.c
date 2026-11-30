@@ -1,4 +1,3 @@
-#include "../frame_ledger.h"
 /*
 	SlimeVR Code is placed under the MIT license
 	Copyright (c) 2025 SlimeVR Contributors
@@ -370,9 +369,6 @@ static bool tdma_wait_until_network_tick(
 		}
 		uint32_t remaining = target - clock.receiver_ticks;
 		if (remaining == 0 || remaining > 0x80000000U) {
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-			ledger_wait_lateness = MIN(clock.receiver_ticks - target, 32767U);
-#endif
 			return true;
 		}
 		if (remaining == 0x80000000U || remaining > TDMA_MAX_RELATIVE_TICKS) {
@@ -641,11 +637,6 @@ static bool tdma_stream_admit(uint8_t slot, uint8_t reserve, bool consume)
 			: pos > (int32_t)(RELAY_SLOT_TICKS - reserve) ? 3 : -1;
 		bool same = tdma_last_admitted_pack == pack && tdma_last_admitted_frame == frame;
 		if (!consume) {
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-			if (reason >= 0 || !same || !(tdma_stream_slots & (1U << slot)))
-				ledger_window_detail = reason == 3 ? MIN(pos - (RELAY_SLOT_TICKS - reserve), 32767)
-					: -100 - (reason < 0 ? 5 : reason);
-#endif
 			return reason < 0 && same && (tdma_stream_slots & (1U << slot));
 		}
 		if (reason < 0 && !same) {
@@ -656,10 +647,6 @@ static bool tdma_stream_admit(uint8_t slot, uint8_t reserve, bool consume)
 		}
 		if (reason >= 0) {
 			tdma_stream_refused[reason]++;
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-			ledger_window_detail = reason == 3 ? MIN(pos - (RELAY_SLOT_TICKS - reserve), 32767)
-				: -100 - reason;
-#endif
 			return false;
 		}
 		/* A helper may own several slots in one frame (own + repairs). */
@@ -1337,9 +1324,6 @@ bool tdma_slot_ping_window(uint8_t slot, uint32_t after, uint32_t *start, uint16
 
 bool tdma_wait_network_tick(uint32_t target)
 {
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-	ledger_wait_lateness = -32768;
-#endif
 	struct tdma_config config;
 	struct esb_network_clock clock;
 	if (!tdma_config_snapshot(&config) || !tdma_clock_snapshot(&config, &clock)) {
@@ -1350,9 +1334,6 @@ bool tdma_wait_network_tick(uint32_t target)
 	 * the frame build in between, and dropped ~5 % of frames (all of them
 	 * while a staged layout slowed each clock snapshot) when it refused. */
 	if ((int32_t)(target - clock.receiver_ticks) <= 0) {
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-		ledger_wait_lateness = MIN(clock.receiver_ticks - target, 32767U);
-#endif
 		return true;
 	}
 	return tdma_wait_until_network_tick(&config, clock, target);

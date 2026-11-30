@@ -23,7 +23,6 @@ prefix = r'''
 #include <string.h>
 #define K_FOREVER 0
 #define ESB_ST_PAIRING 0
-#define LEDGER_SOURCE_REASON(x) ((void)0)
 struct esb_source_guard { unsigned key; bool active; };
 static unsigned depth, esb_radio_lock, tx_clock_users, reports, writes, pending, delivered;
 static unsigned tick, published_pose, captured_pose;

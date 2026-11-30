@@ -1,5 +1,4 @@
 /* Control feedback assigns helper watch windows and grants cached repairs. */
-#include "frame_ledger.h"
 
 #include "relay.h"
 
@@ -330,9 +329,6 @@ static bool relay_head_window(const struct relay_watch_assignment *trailer, cons
 
 	bool acquired = false, have_now;
 	unsigned rx_key;
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-	bool attempted = false;
-#endif
 	for (;;) {
 		/* Keep the acquisition clock sample, ownership and RXEN in one
 		 * guarded interval. Release between busy retries so TX can finish. */
@@ -342,9 +338,6 @@ static bool relay_head_window(const struct relay_watch_assignment *trailer, cons
 			irq_unlock(rx_key);
 			break;
 		}
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-		attempted = true;
-#endif
 		if (esb_raw_rx_begin()) {
 			acquired = true;
 			break;
@@ -357,7 +350,6 @@ static bool relay_head_window(const struct relay_watch_assignment *trailer, cons
 			stats.start_late_max = (uint16_t)MIN(now - rx_at, UINT16_MAX);
 		peer_count(best_child, false, 0);
 		stats.head_busy++;
-		relay_ledger_tick(best_start, best_child, LEDGER_MISS, !have_now ? 6 : attempted ? 1 : 5);
 		(void)tdma_wait_network_tick(capture_end);
 		return true;
 	}
@@ -376,11 +368,6 @@ static bool relay_head_window(const struct relay_watch_assignment *trailer, cons
 	/* Accounting follows RXEN; the sample is the actual acquisition check. */
 	if (have_now && (int32_t)(now - rx_at) > (int32_t)stats.start_late_max)
 		stats.start_late_max = (uint16_t)MIN(now - rx_at, UINT16_MAX);
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	/* Sample after RXEN so instrumentation cannot delay radio startup. */
-	uint32_t rx_started;
-	int16_t rx_start = tdma_network_now(&rx_started) ? (int32_t)(rx_started - best_start) : -32768;
-#endif
 	{
 		peer_count(best_child, false, 0);
 		while (!relay_radio_ended() && tdma_network_now(&now) && (int32_t)(capture_end - now) > 0) {
@@ -404,24 +391,16 @@ static bool relay_head_window(const struct relay_watch_assignment *trailer, cons
 	if (ended) {
 		relay_radio_peek(&raw_length, &crc_ok, &raw_rssi);
 	}
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	uint16_t radio_observation = relay_radio_observation();
-#endif
 	bool captured = relay_radio_take(&frame);
 	if (captured) {
 		captured = radio_capture_rx_end(&frame.end_kernel_ticks);
 	}
 	if (!relay_radio_stop()) { relay_clock(false); return true; }
 	esb_raw_rx_end();
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-	relay_ledger_tick(best_start, best_child, LEDGER_CAPTURE_START, rx_start);
-	relay_ledger_tick(best_start, best_child, LEDGER_CAPTURE_RADIO_STATE, radio_observation);
-#endif
 	stats.head_rx_any += addressed;
 	stats.head_no_end += !ended;
 	stats.head_address_timeout += addressed && !ended;
 	if (!captured) {
-		relay_ledger_tick(best_start, best_child, LEDGER_MISS, ended ? (crc_ok ? 4 : 3) : 2);
 		if (ended) {
 			if (crc_ok) {
 				stats.head_len_fail++;
@@ -452,7 +431,6 @@ static bool relay_head_window(const struct relay_watch_assignment *trailer, cons
 	{
 		peer_count(best_child, true, frame.rssi);
 	}
-	relay_ledger_tick(best_start, best_child, LEDGER_CAPTURE, -(int16_t)frame.rssi);
 	stats.head_captures++;
 	relay_store((uint8_t)best_child, &frame, layout->epoch, layout,
 		(uint16_t)relay_frame_near(control_frame, control_start, best_start), generation);
@@ -739,7 +717,7 @@ void relay_print_status(void)
 	esb_print_link_status();
 }
 
-/* Counters and ledger rows do not participate in grant or cache decisions.
+/* Counters do not participate in grant or cache decisions.
  * Keep them out of the control frame-to-R0 path. Only the connection owner publishes control frame
  * and services it; the snapshot also keeps reset/console readers harmless. */
 static void relay_control_account(void)
@@ -754,30 +732,6 @@ static void relay_control_account(void)
 	control_account_pending = false;
 	irq_unlock(key);
 	const struct relay_control *control = &snapshot;
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-	for (unsigned child = 0; child < RELAY_MAX_TRACKERS; child++) {
-		if (!ledger_child_enabled(child)) {
-			continue;
-		}
-		uint8_t grants = 0;
-		for (unsigned slot = 0; slot < control->repair_count; slot++) {
-			if (control->grants[slot].owner == helper && (control->grants[slot].children & (1U << child))) {
-				grants |= 1U << slot;
-			}
-		}
-		for (unsigned age = 0; age < relay_control_cache_frames(control); age++) {
-			ledger_note(
-				control->session,
-				control->frame - age,
-				child,
-				LEDGER_HELPER_B,
-				(grants << 1) | !!(relay_control_missing(control, age) & (1U << child)),
-				helper,
-				age
-			);
-		}
-	}
-#endif
 	for (unsigned slot = 0; slot < control->repair_count; slot++) {
 		if (control->grants[slot].owner != helper) {
 			continue;
@@ -828,9 +782,6 @@ void relay_on_control(const struct relay_control *control, uint8_t helper)
 		if (r->valid
 			&& (age >= relay_control_cache_frames(control)
 				|| !(relay_control_missing(control, age) & (1U << r->child)))) {
-			if (age >= relay_control_cache_frames(control)) {
-				ledger_note(control_plan.session, control->frame - age, r->child, LEDGER_EXPIRE, 0, helper, age);
-			}
 			r->valid = false;
 		}
 	}
@@ -900,10 +851,6 @@ static inline bool relay_final_narrow_grant(unsigned grant)
 	return control_plan.repair_count <= 3U && grant + 1U == control_plan.repair_count;
 }
 
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-static struct { uint32_t frame; uint8_t child, age; } ledger_pending[RELAY_MAX_CHILDREN];
-static unsigned ledger_pending_count;
-#endif
 #if defined(__GNUC__) && !defined(__clang__)
 /* Attribute provenance: Capture handoff (0084d3a6) and repair-speed (dc676076) cohorts retained O3 as a group. No isolated attribute-only saving; retain pending A/B. */
 __attribute__((optimize("O3")))
@@ -916,9 +863,6 @@ size_t relay_build_repair(uint8_t *buf, uint8_t slot)
 	unsigned grant = slot - RELAY_REPAIR_FIRST_SLOT;
 	repair_pending_mask = repair_pending_high = 0;
 	pending_report.count = 0;
-	#ifdef CONFIG_RELAY_FRAME_LEDGER
-	ledger_pending_count = 0;
-#endif
 	memset(repair_pending, 0, sizeof(repair_pending));
 	repair_attempted |= 1U << grant;
 	if (!control_plan.grants[grant].children) {
@@ -1004,13 +948,7 @@ size_t relay_build_repair(uint8_t *buf, uint8_t slot)
 				repair_pending_high |= 1ULL << (i - 64U);
 			}
 			repair_diag[r->child].selected++;
-			ledger_note(control_plan.session, control_plan.frame - age, r->child, LEDGER_SELECTED, -(int16_t)r->rssi, control_helper, age);
 			repair_pending[r->child]++;
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-            ledger_pending[ledger_pending_count].frame = control_plan.frame - age;
-            ledger_pending[ledger_pending_count].child = r->child;
-            ledger_pending[ledger_pending_count++].age = age;
-#endif
 		}
 		/* An uncaptured age-two record cannot arrive after the final
 		 * narrow-pool grant within the cache deadline. It must not suppress
@@ -1030,27 +968,6 @@ size_t relay_build_repair(uint8_t *buf, uint8_t slot)
 /* Submission counts records, not packets; no-ACK repair TX has no delivery ACK. */
 void relay_repair_result(int result)
 {
-#ifdef CONFIG_RELAY_FRAME_LEDGER
- for (unsigned i=0; i<ledger_pending_count; i++) {
-  ledger_note(control_plan.session, ledger_pending[i].frame, ledger_pending[i].child,
-   LEDGER_REPAIR_WAIT_LATE, ledger_repair_wait_lateness, control_helper, ledger_pending[i].age);
-#ifdef CONFIG_RELAY_LEDGER_TIMING
-  ledger_note(control_plan.session, ledger_pending[i].frame, ledger_pending[i].child,
-   LEDGER_REPAIR_BUILD_CYCLES, MIN(ledger_repair_build_cycles, 32767U), control_helper, ledger_pending[i].age);
-  ledger_note(control_plan.session, ledger_pending[i].frame, ledger_pending[i].child,
-   LEDGER_REPAIR_FINAL_CYCLES, MIN(ledger_repair_final_cycles, 32767U), control_helper, ledger_pending[i].age);
-#endif
-  if (result == -EAGAIN) {
-   ledger_note(control_plan.session, ledger_pending[i].frame, ledger_pending[i].child,
-    LEDGER_REPAIR_WINDOW, ledger_window_detail, control_helper, ledger_pending[i].age);
-   ledger_note(control_plan.session, ledger_pending[i].frame, ledger_pending[i].child,
-    LEDGER_REPAIR_REFUSAL, ledger_repair_refusal, control_helper, ledger_pending[i].age);
-  }
-  ledger_note(control_plan.session, ledger_pending[i].frame, ledger_pending[i].child,
-   LEDGER_REPAIR, result, control_helper, ledger_pending[i].age);
- }
- ledger_pending_count = 0;
-#endif
 	unsigned key = irq_lock();
 	if (result == 0) {
 		for (unsigned i = 0; i < pending_report.count; i++) {
@@ -1081,10 +998,3 @@ void relay_repair_result(int result)
 	irq_unlock(key);
 }
 
-#ifdef CONFIG_RELAY_FRAME_LEDGER
-void relay_ledger_tick(uint32_t tick, uint8_t child, uint8_t event, int16_t detail)
-{
- if (!control_valid) return;
- ledger_note(control_plan.session, relay_frame_near(control_plan.frame, relay_control_start(control_plan.preamble_ticks), tick), child, event, detail, control_helper, 0);
-}
-#endif
