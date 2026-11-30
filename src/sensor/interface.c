@@ -578,49 +578,6 @@ int ssi_reg_update_byte(enum sensor_interface_dev dev, uint8_t reg_addr, uint8_t
 	return ssi_report_error(dev, "reg_update", requested_reg, err);
 }
 
-int ssi_reg_read_interval(enum sensor_interface_dev dev, uint8_t start_addr, uint8_t *buf, uint32_t num_bytes, uint32_t interval)
-{
-	uint8_t requested_reg = start_addr;
-#if DEBUG || DEBUG_RATE
-	uint32_t start = k_cycle_get_32();
-#endif
-	#if CONFIG_SOC_NRF52832
-	uint32_t maxcnt = 255; // easyeda-maxcnt-bits = <8>
-	#elif CONFIG_SOC_NRF52810
-	uint32_t maxcnt = 1023; // easyeda-maxcnt-bits = <10>
-	#else
-	uint32_t maxcnt = 2048; // all other SOC have >11 bits
-	#endif
-	if (interval == 0 || interval > maxcnt)
-		return ssi_report_error(dev, "reg_read_interval", requested_reg, -EINVAL);
-
-	// TODO: better way to handle with spi?
-	// TODO: not working
-	uint8_t addr = ssi_read_address(dev, start_addr);
-	int err = ssi_write_unreported(dev, &addr, 1); // Start read buffer
-	if (err)
-		return ssi_report_error(dev, "reg_read_interval", requested_reg, err);
-	interval *= maxcnt / interval;
-	while (num_bytes > 0)
-	{
-#if DEBUG || DEBUG_RATE
-		LOG_DBG("ssi_reg_read_interval: num_bytes=%u", num_bytes);
-#endif
-		if (interval > num_bytes)
-			interval = num_bytes;
-		err = ssi_read_unreported(dev, buf, interval);
-		if (err)
-			return ssi_report_error(dev, "reg_read_interval", requested_reg, err);
-		buf += interval;
-		num_bytes -= interval;
-	}
-#if DEBUG || DEBUG_RATE
-	uint32_t end = k_cycle_get_32();
-	LOG_DBG("ssi_reg_read_interval: us=%u", k_cyc_to_us_near32(end - start));
-#endif
-	return err;
-}
-
 int ssi_burst_read_interval(enum sensor_interface_dev dev, uint8_t start_addr, uint8_t *buf, uint32_t num_bytes, uint32_t interval)
 {
 #if DEBUG || DEBUG_RATE

@@ -216,12 +216,6 @@ int ssi_burst_write_io(enum sensor_interface_dev dev, uint8_t reg, const uint8_t
 	return ssi_burst_write(dev, reg, buf, len);
 }
 
-int ssi_reg_read_interval(enum sensor_interface_dev dev, uint8_t reg, uint8_t *buf, uint32_t len, uint32_t interval)
-{
-	(void)interval;
-	return ssi_burst_read(dev, reg, buf, len);
-}
-
 int ssi_burst_read_interval(enum sensor_interface_dev dev, uint8_t reg, uint8_t *buf, uint32_t len, uint32_t interval)
 {
 	(void)dev; (void)reg;
