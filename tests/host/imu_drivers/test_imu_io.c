@@ -18,6 +18,7 @@ void host_bus_fail_read(int reg);
 void host_bus_set_register(uint8_t reg, uint8_t value);
 uint8_t host_bus_register(uint8_t reg);
 size_t host_bus_write_count(void);
+size_t host_bus_write_transaction(size_t index);
 uint8_t host_bus_write_reg(size_t index);
 uint8_t host_bus_write_value(size_t index);
 uint8_t host_bus_write_bank(size_t index);
@@ -166,14 +167,32 @@ static void test_lsm_wom(const struct lsm_wom_case *d)
 	}
 }
 
+/* Bank 0 reset defaults from DS-000348 and DS-000347. */
+enum { ICM42686_INTF_CONFIG1_RESET = 0x51, ICM42688_INTF_CONFIG1_RESET = 0x91 };
+
+static void reset_wom_bus(uint8_t intf_config1_reset, bool applied_on_failure)
+{
+	host_bus_reset();
+	if (!intf_config1_reset)
+		return;
+
+	host_bus_icm_banked(applied_on_failure);
+	host_bus_set_register(ICM42688_INT_STATUS, 0x10);
+	host_bus_set_register(ICM42688_INT_SOURCE0, 0x10);
+	host_bus_set_register(ICM42688_INT_CONFIG1, 0x10);
+	host_bus_set_register(ICM42688_ACCEL_CONFIG0, 0x06);
+	host_bus_set_register(ICM42688_INTF_CONFIG1, intf_config1_reset);
+}
+
 static void test_icm_wom_clock(uint8_t (*setup)(void), uint8_t reset_value)
 {
 	for (unsigned clock_bits = 0; clock_bits <= 0x0c; clock_bits += 0x0c) {
-		host_bus_reset();
-		host_bus_icm_banked(false);
+		reset_wom_bus(reset_value, false);
 		host_bus_set_register(ICM42688_INTF_CONFIG1, reset_value | clock_bits);
 		assert(setup() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
-		assert(host_bus_register(ICM42688_INTF_CONFIG1) == (reset_value | (clock_bits & 0x04)));
+		uint8_t expected = reset_value | (clock_bits & 0x04);
+		assert(host_bus_register(ICM42688_INTF_CONFIG1) == expected);
+		assert(writes_value(ICM42688_INTF_CONFIG1, expected) == (clock_bits != 0));
 	}
 }
 
@@ -182,60 +201,74 @@ static void test_wom_bus_failures(void)
 	const struct {
 		const char *name;
 		uint8_t (*setup)(void);
-		bool banked;
+		uint8_t intf_config1_reset;
 	} drivers[] = {
-		{"ICM42686", icm42686_setup_WOM, true},
-		{"ICM42688", icm_setup_WOM, true},
-		{"LSM6DSM", lsm6dsm_setup_WOM, false},
-		{"LSM6DSO", lsm6dso_setup_WOM, false},
+		{"ICM42686", icm42686_setup_WOM, ICM42686_INTF_CONFIG1_RESET},
+		{"ICM42688", icm_setup_WOM, ICM42688_INTF_CONFIG1_RESET},
+		{"LSM6DSM", lsm6dsm_setup_WOM, 0},
+		{"LSM6DSO", lsm6dso_setup_WOM, 0},
 	};
-	const size_t select_bank4 = 7, restore_bank0 = 11;
 	for (size_t i = 0; i < sizeof(drivers) / sizeof(drivers[0]); i++) {
-		host_bus_reset();
-		if (drivers[i].banked) {
-			host_bus_icm_banked(false);
-			host_bus_set_register(ICM42688_INT_CONFIG1, 0x70);
-		}
+		uint8_t intf_config1_reset = drivers[i].intf_config1_reset;
+		reset_wom_bus(intf_config1_reset, false);
 		assert(drivers[i].setup() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
 		size_t transactions = host_bus_transaction_count();
 		assert(transactions > 0);
-		if (drivers[i].banked) {
+		size_t select_bank4 = 0, restore_bank0 = 0;
+		if (intf_config1_reset) {
 			assert(host_bus_current_bank() == 0);
-			assert(host_bus_register(ICM42688_INT_CONFIG1) == 0x60);
+			assert(host_bus_register(ICM42688_INT_CONFIG1) == 0);
 			for (size_t j = 0; j < host_bus_write_count(); j++) {
 				uint8_t reg = host_bus_write_reg(j);
+				if (reg == ICM42688_REG_BANK_SEL) {
+					if (host_bus_write_value(j) == 4)
+						select_bank4 = host_bus_write_transaction(j);
+					else if (host_bus_write_value(j) == 0)
+						restore_bank0 = host_bus_write_transaction(j);
+				}
 				if (reg >= ICM42688_ACCEL_WOM_X_THR && reg <= ICM42688_ACCEL_WOM_Z_THR)
 					assert(host_bus_write_bank(j) == 4);
 			}
+			assert(select_bank4 > 0 && restore_bank0 > select_bank4);
 		}
 		for (size_t failure = 1; failure <= transactions; failure++) {
-			host_bus_reset();
-			if (drivers[i].banked) host_bus_icm_banked(false);
+			if (failure == select_bank4 || failure == restore_bank0)
+				continue;
+			reset_wom_bus(intf_config1_reset, false);
 			host_bus_fail_transaction(failure);
 			assert(drivers[i].setup() == 0xFF);
-			if (drivers[i].banked) {
+			if (intf_config1_reset) {
 				for (size_t j = 0; j < host_bus_write_count(); j++) {
 					uint8_t reg = host_bus_write_reg(j);
 					if (reg >= ICM42688_ACCEL_WOM_X_THR && reg <= ICM42688_ACCEL_WOM_Z_THR)
 						assert(host_bus_write_bank(j) == 4);
 				}
-				if (failure != restore_bank0) assert(host_bus_current_bank() == 0);
+				assert(host_bus_current_bank() == 0);
 			}
 		}
-		if (drivers[i].banked) {
+		if (intf_config1_reset) {
+			const uint8_t rmw_regs[] = {ICM42688_INT_CONFIG1, ICM42688_INTF_CONFIG1};
+			for (size_t j = 0; j < sizeof(rmw_regs) / sizeof(rmw_regs[0]); j++) {
+				reset_wom_bus(intf_config1_reset, false);
+				uint8_t reset_value = host_bus_register(rmw_regs[j]);
+				host_bus_fail_read(rmw_regs[j]);
+				assert(drivers[i].setup() == 0xFF);
+				assert(host_bus_register(rmw_regs[j]) == reset_value);
+				assert(writes_value(ICM42688_REG_BANK_SEL, 4) == 0);
+			}
 			for (unsigned applied = 0; applied < 2; applied++) {
-				host_bus_reset();
-				host_bus_icm_banked(applied);
+				reset_wom_bus(intf_config1_reset, applied);
 				host_bus_fail_transaction(select_bank4);
 				assert(drivers[i].setup() == 0xFF && host_bus_current_bank() == 0);
+				assert(writes_value(ICM42688_REG_BANK_SEL, 0) == 1);
 				for (size_t j = 0; j < host_bus_write_count(); j++) {
 					uint8_t reg = host_bus_write_reg(j);
 					assert(reg < ICM42688_ACCEL_WOM_X_THR || reg > ICM42688_ACCEL_WOM_Z_THR);
 				}
-				host_bus_reset();
-				host_bus_icm_banked(applied);
+				reset_wom_bus(intf_config1_reset, applied);
 				host_bus_fail_transaction(restore_bank0);
 				assert(drivers[i].setup() == 0xFF);
+				assert(host_bus_current_bank() == (applied ? 0 : 4));
 				assert(writes_value(ICM42688_INT_SOURCE1, 0x07) == 0);
 				assert(writes_value(ICM42688_SMD_CONFIG, 0x01) == 0);
 			}
@@ -324,8 +357,8 @@ int main(int argc, char **argv)
 		test_lsm_gyro_sleep(lsm_update_odr, LSM6DSV_CTRL2, 0x0f, LSM6DSV_FIFO_CTRL3, false);
 	}
 	if (argc == 1 || !strcmp(argv[1], "wom")) {
-		test_icm_wom_clock(icm42686_setup_WOM, 0x51);
-		test_icm_wom_clock(icm_setup_WOM, 0x91);
+		test_icm_wom_clock(icm42686_setup_WOM, ICM42686_INTF_CONFIG1_RESET);
+		test_icm_wom_clock(icm_setup_WOM, ICM42688_INTF_CONFIG1_RESET);
 		test_wom_bus_failures();
 		const struct lsm_wom_case wom_drivers[] = {
 			{"LSM6DSM", lsm6dsm_init, lsm6dsm_update_fs, lsm6dsm_setup_WOM,

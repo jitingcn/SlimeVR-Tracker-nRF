@@ -9,6 +9,7 @@
 #include "sensor/sensor.h"
 
 struct host_write {
+	size_t transaction;
 	uint8_t reg;
 	uint8_t value;
 	uint8_t bank;
@@ -81,6 +82,7 @@ void host_bus_reset(void)
 }
 
 size_t host_bus_write_count(void) { return write_count; }
+size_t host_bus_write_transaction(size_t index) { return writes[index].transaction; }
 uint8_t host_bus_write_reg(size_t index) { return writes[index].reg; }
 uint8_t host_bus_write_bank(size_t index) { return writes[index].bank; }
 uint8_t host_bus_write_value(size_t index) { return writes[index].value; }
@@ -114,7 +116,7 @@ int ssi_reg_write_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t value
 		return -1;
 	registers[reg] = value;
 	if (write_count < sizeof(writes) / sizeof(writes[0]))
-		writes[write_count++] = (struct host_write){reg, value, icm_bank};
+		writes[write_count++] = (struct host_write){transaction_count, reg, value, icm_bank};
 	if (icm_banked && reg == 0x76)
 		icm_bank = value;
 	if (failed)
@@ -134,7 +136,13 @@ int ssi_reg_read_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t *value
 
 int ssi_reg_update_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t mask, uint8_t value)
 {
-	return ssi_reg_write_byte(dev, reg, (registers[reg] & (uint8_t)~mask) | (value & mask));
+	uint8_t old_value;
+	int err = ssi_reg_read_byte(dev, reg, &old_value);
+	if (err)
+		return err;
+
+	uint8_t new_value = (old_value & ~mask) | (value & mask);
+	return new_value == old_value ? 0 : ssi_reg_write_byte(dev, reg, new_value);
 }
 
 int ssi_burst_read(enum sensor_interface_dev dev, uint8_t reg, uint8_t *buf, uint32_t len)
