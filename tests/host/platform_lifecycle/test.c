@@ -21,6 +21,7 @@ static bool host_clock_lfxo = true;
 #define CONFIG_TASK_WDT 1
 #define CONFIG_BUILD_OUTPUT_UF2 ADAFRUIT_FAULT_RECOVERY
 #define CONFIG_BOOTLOADER_MCUBOOT (!ADAFRUIT_FAULT_RECOVERY)
+#define DFU_EXISTS 1
 #define WATCHDOG_RESET_THRESHOLD 3
 #define CONFIG_SENSOR_TCAL_HEATED 0
 #include "clock_config.inc"
@@ -279,6 +280,7 @@ static const struct device bus1 = {1}, bus2 = {2};
 #define DT_NODELABEL(x) x
 #define DT_PARENT(x) x
 #define DT_NODE_HAS_STATUS_OKAY(x) 1
+#define SENSOR_BUS_HAS_FOREIGN_CHILD(x) 0
 #define DEVICE_DT_GET_EXPANDED(x) DEVICE_##x
 #define DEVICE_DT_GET(x) DEVICE_DT_GET_EXPANDED(x)
 #define DEVICE_imu_spi (&bus1)
@@ -287,10 +289,10 @@ static const struct device bus1 = {1}, bus2 = {2};
 #define DEVICE_mag (&bus2)
 #define WATCHDOG_NODE wdt
 #define DEVICE_wdt (&bus1)
-#define WATCHDOG_STATE_MAGIC 0xA5
+#define WATCHDOG_CHANNEL_UNKNOWN UINT8_MAX
 static struct {
     struct {
-        unsigned magic, reset_count, total_wdt_resets, last_failed_channel;
+        unsigned reset_count, total_wdt_resets, last_failed_channel, last_reset_uptime, fault_pending;
     } watchdog_state;
 } retained_storage, *const retained = &retained_storage;
 static struct { unsigned GPREGRET; } power;
@@ -609,15 +611,16 @@ int main(void)
         watchdog_initialized = false;
         reset_was_wdt = true;
         power.GPREGRET = count == 1 ? 0xE1 : 0xE2;
-        retained->watchdog_state.magic = WATCHDOG_STATE_MAGIC;
         retained->watchdog_state.reset_count = 250;
         retained->watchdog_state.total_wdt_resets = 17;
         retained->watchdog_state.last_failed_channel = 2;
+        retained->watchdog_state.fault_pending = 1;
         assert(watchdog_init() == 0);
         assert(power.GPREGRET == (count == 1 ? 0xE1u : 0xE2u));
         assert(retained->watchdog_state.reset_count == 250);
         assert(retained->watchdog_state.total_wdt_resets == 18);
         assert(retained->watchdog_state.last_failed_channel == 2 && !reboots);
+        assert(!retained->watchdog_state.fault_pending);
         int calls = wdt_init_calls;
         assert(watchdog_init() == 0 && wdt_init_calls == calls);
         assert(retained->watchdog_state.total_wdt_resets == 18);
@@ -625,7 +628,7 @@ int main(void)
         assert(power.GPREGRET == 0);
     }
     watchdog_initialized = false;
-    retained->watchdog_state.magic = 0;
+    memset(&retained->watchdog_state, 0, sizeof(retained->watchdog_state));
     power.GPREGRET = 0xE2;
     assert(watchdog_init() == 0 && power.GPREGRET == 0xE2);
     assert(retained->watchdog_state.total_wdt_resets == 1);
@@ -652,16 +655,22 @@ int main(void)
     reboots = 0;
     watchdog_initialized = false;
     reset_was_wdt = true;
-    retained->watchdog_state.magic = WATCHDOG_STATE_MAGIC;
     retained->watchdog_state.reset_count = 1;
     retained->watchdog_state.total_wdt_resets = 17;
+    retained->watchdog_state.last_failed_channel = WDT_CHANNEL_POWER;
+    retained->watchdog_state.last_reset_uptime = 120;
+    retained->watchdog_state.fault_pending = 1;
     assert(watchdog_init() == 0);
     assert(watchdog_get_reset_count() == 2 && !reboots);
     assert(retained->watchdog_state.total_wdt_resets == 18);
+    assert(retained->watchdog_state.last_failed_channel == WDT_CHANNEL_POWER);
+    assert(retained->watchdog_state.last_reset_uptime == 120 && !retained->watchdog_state.fault_pending);
     watchdog_initialized = false;
     assert(watchdog_init() == 1);
     assert(watchdog_get_reset_count() == 0 && reboots == 1);
     assert(retained->watchdog_state.total_wdt_resets == 19 && retained_updates == 1);
+    assert(retained->watchdog_state.last_failed_channel == WATCHDOG_CHANNEL_UNKNOWN);
+    assert(retained->watchdog_state.last_reset_uptime == 0);
     reboots = 0;
     retained->watchdog_state.reset_count = 2;
     watchdog_mark_boot_success();
@@ -670,8 +679,8 @@ int main(void)
     retained->watchdog_state.reset_count = 2;
     assert(watchdog_init() == 0 && watchdog_get_reset_count() == 0);
     watchdog_initialized = false;
-    /* Start an actual consecutive sequence from invalid retained state. */
-    retained->watchdog_state.magic = 0;
+    /* A freshly reset retained tail starts the next streak from zero. */
+    memset(&retained->watchdog_state, 0, sizeof(retained->watchdog_state));
     reset_was_wdt = true;
     reboots = 0;
     for (unsigned count = 1; count <= 3; ++count) {
@@ -679,6 +688,7 @@ int main(void)
         assert(watchdog_init() == (count == 3 ? 1 : 0));
         assert(retained->watchdog_state.total_wdt_resets == count);
         assert(watchdog_get_reset_count() == (count == 3 ? 0 : count));
+        assert(retained->watchdog_state.last_failed_channel == WATCHDOG_CHANNEL_UNKNOWN);
         assert(reboots == (count == 3 ? 1 : 0));
     }
 #if ADAFRUIT_FAULT_RECOVERY

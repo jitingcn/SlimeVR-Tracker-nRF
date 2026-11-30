@@ -32,6 +32,8 @@ def function(text, name):
 
 
 names = ["retained_defaults", "retained_reset"] if "void retained_reset(" in retained else []
+if "static void retained_watchdog_reset(" in retained:
+    names.insert(0, "retained_watchdog_reset")
 names += ["retained_init", "retained_validate", "retained_update"]
 timestamp = build[build.index("#define COMPUTE_BUILD_YEAR"):build.index("\n#define TOSTRING")]
 

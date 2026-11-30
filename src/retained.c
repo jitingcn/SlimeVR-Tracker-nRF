@@ -31,9 +31,16 @@ struct retained_data *const retained = (struct retained_data *)DT_REG_ADDR(MEMOR
 static uint64_t init_time;
 static K_MUTEX_DEFINE(retained_lock);
 
+static void retained_watchdog_reset(void)
+{
+	memset(&retained->watchdog_state, 0, sizeof(retained->watchdog_state));
+	retained->watchdog_state.last_failed_channel = WATCHDOG_CHANNEL_UNKNOWN;
+	retained->watchdog_state.build_timestamp = BUILD_TIMESTAMP;
+}
+
 static void retained_defaults(uint64_t now)
 {
-	memset(retained, 0, sizeof(*retained));
+	memset(retained, 0, offsetof(struct retained_data, watchdog_state));
 	retained->build_timestamp = BUILD_TIMESTAMP;
 	retained->gyroSensScale[0] = 1.0f;
 	retained->gyroSensScale[1] = 1.0f;
@@ -47,7 +54,6 @@ static void retained_defaults(uint64_t now)
 	#endif
 	retained->tcal_enabled = true;
 #endif
-	retained->watchdog_state.magic = WATCHDOG_STATE_MAGIC;
 	retained->rf_channel = 0xFF;
 	retained->uptime_latest = now;
 	retained->battery_uptime_latest = now;
@@ -56,6 +62,7 @@ static void retained_defaults(uint64_t now)
 void retained_reset(void)
 {
 	k_mutex_lock(&retained_lock, K_FOREVER);
+	retained_watchdog_reset();
 	retained_defaults(k_uptime_ticks());
 	k_mutex_unlock(&retained_lock);
 }
@@ -74,7 +81,6 @@ bool retained_validate(void)
 	NRF_STATIC_ASSERT((RETAINED_CHECKED_SIZE <= 3072), "Retained data size exceeds 3 KB limit");
 
 	uint64_t now = init_time;
-//	uint64_t now = k_uptime_ticks(); // Get current uptime in ticks as soon as possible
 
 	/* The residue of a CRC is what you get from the CRC over the
 	 * message catenated with its CRC.  This is the post-final-xor
@@ -96,6 +102,9 @@ bool retained_validate(void)
 	 */
 	if (!valid) {
 		retained_defaults(now);
+	}
+	if (retained->watchdog_state.build_timestamp != BUILD_TIMESTAMP) {
+		retained_watchdog_reset();
 	}
 
 	/* Reset to accrue runtime from this session. */

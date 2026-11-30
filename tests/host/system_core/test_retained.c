@@ -49,6 +49,9 @@ void test_install_old_retained(void)
     current.build_timestamp = BUILD_TIMESTAMP;
     current.gyroBias[1] = 3.25f;
     current.fusion_id = 7;
+    current.watchdog_state.reset_count = 2;
+    current.watchdog_state.fault_pending = 1;
+    current.watchdog_state.build_timestamp = BUILD_TIMESTAMP;
     current.watchdog_state.total_wdt_resets = 9;
     const uint8_t *source = (const uint8_t *)&current;
     uint8_t *image = retained_storage.bytes;
@@ -120,8 +123,12 @@ static void assert_defaults(uint64_t now)
     assert(retained->gyroSensScale[1] == 1.0f);
     assert(retained->gyroSensScale[2] == 1.0f);
     assert(retained->rf_channel == 0xFF);
-    assert(retained->watchdog_state.magic == WATCHDOG_STATE_MAGIC);
+    assert(retained->watchdog_state.build_timestamp == retained->build_timestamp);
+    assert(retained->watchdog_state.reset_count == 0);
     assert(retained->watchdog_state.total_wdt_resets == 0);
+    assert(retained->watchdog_state.last_failed_channel == WATCHDOG_CHANNEL_UNKNOWN);
+    assert(retained->watchdog_state.last_reset_uptime == 0);
+    assert(retained->watchdog_state.fault_pending == 0);
 #if CONFIG_SENSOR_USE_TCAL
     assert(retained->tcal_enabled);
 #ifdef CONFIG_SENSOR_USE_BOOT_CALIBRATION
@@ -145,6 +152,10 @@ int main(void)
     assert(retained_timestamp != BUILD_TIMESTAMP);
 
     retained->gyroBias[1] = 2.5f;
+    retained->watchdog_state.reset_count = 2;
+    retained->watchdog_state.last_failed_channel = 3;
+    retained->watchdog_state.last_reset_uptime = 9876;
+    retained->watchdog_state.fault_pending = 1;
     retained->watchdog_state.total_wdt_resets = 9;
     test_ticks = 52;
     retained_update();
@@ -155,6 +166,15 @@ int main(void)
     assert(retained->gyroBias[1] == 2.5f);
     assert(retained->watchdog_state.total_wdt_resets == 9);
     assert(retained->uptime_latest == 3 && retained->battery_uptime_latest == 3);
+
+    retained->gyroBias[1] = 8.0f;
+    assert(!retained_validate());
+    assert(retained->gyroBias[1] == 0.0f);
+    assert(retained->watchdog_state.reset_count == 2);
+    assert(retained->watchdog_state.total_wdt_resets == 9);
+    assert(retained->watchdog_state.last_failed_channel == 3);
+    assert(retained->watchdog_state.last_reset_uptime == 9876);
+    assert(retained->watchdog_state.fault_pending == 1);
 
     struct retained_data before = *retained;
     clear_result = -EIO;
@@ -176,16 +196,19 @@ int main(void)
     assert(retained_validate());
     assert(retained->uptime_sum == 37);
     retained->build_timestamp ^= 1;
+    retained->watchdog_state.build_timestamp ^= 1;
+    retained->watchdog_state.reset_count = 2;
     retained_update();
     assert(!retained_validate());
     assert_defaults(7);
     assert(retained->build_timestamp == retained_timestamp);
     retained_update();
     assert(retained->battery_uptime_latest == 7);
-    retained->gyroBias[0] = 8.0f;
-    assert(!retained_validate());
-    assert_defaults(7);
-    assert(retained->gyroBias[0] == 0.0f);
+    retained->watchdog_state.build_timestamp ^= 1;
+    retained->watchdog_state.total_wdt_resets = 9;
+    assert(retained_validate()); /* Main CRC does not cover the watchdog. */
+    assert(retained->watchdog_state.total_wdt_resets == 0);
+    assert(retained->watchdog_state.last_failed_channel == WATCHDOG_CHANNEL_UNKNOWN);
     test_install_old_retained();
     test_ticks = 19;
     test_retained_init();

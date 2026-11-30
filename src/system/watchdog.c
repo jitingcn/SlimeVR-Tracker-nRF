@@ -21,6 +21,7 @@ static bool boot_success_marked;
 #include <zephyr/logging/log.h>
 #include <zephyr/logging/log_ctrl.h>
 #include <zephyr/sys/reboot.h>
+#include <zephyr/sys/barrier.h>
 
 LOG_MODULE_REGISTER(watchdog, LOG_LEVEL_INF);
 
@@ -86,7 +87,8 @@ static void watchdog_timeout_callback(int channel_id, void *user_data)
 	/* Save fault information to retained memory (outside CRC, no update needed) */
 	retained->watchdog_state.last_failed_channel = channel;
 	retained->watchdog_state.last_reset_uptime = k_uptime_get_32();
-	retained->watchdog_state.magic = WATCHDOG_STATE_MAGIC;
+	barrier_dmem_fence_full();
+	retained->watchdog_state.fault_pending = 1;
 
 	LOG_PANIC();
 
@@ -220,49 +222,34 @@ int watchdog_init(void)
 		channel_timeouts[i] = 0;  /* Will be set when registered */
 	}
 
-	/* Process WDT reset state */
+	const bool legacy_loader = !sys_bootloader_supports_recovery();
+	const bool fault_pending = retained->watchdog_state.fault_pending == 1;
+	retained->watchdog_state.fault_pending = 0;
 	if (watchdog_caused_reset()) {
 		LOG_WRN("System was reset by watchdog!");
-
-		/* Check if watchdog_state is valid (magic number matches) */
-		bool state_valid = (retained->watchdog_state.magic == WATCHDOG_STATE_MAGIC);
-
-		if (state_valid) {
-			if (!sys_bootloader_supports_recovery()) {
-				/* Legacy loaders leave the consecutive-reset policy to us. */
-				retained->watchdog_state.reset_count++;
-			}
-			retained->watchdog_state.total_wdt_resets++;
-			LOG_WRN("WDT reset count: %d (total: %d)",
-				watchdog_get_reset_count(),
-				retained->watchdog_state.total_wdt_resets);
-
-			/* Log last failed channel */
-			if (retained->watchdog_state.last_failed_channel < WDT_CHANNEL_COUNT) {
-				LOG_WRN("Last failed channel: %s",
-					channel_names[retained->watchdog_state.last_failed_channel]);
-			}
-
-			/* New loaders already own escalation; never count it twice. */
-			if (!sys_bootloader_supports_recovery() && should_enter_dfu()) {
-				enter_dfu_mode();
-				return 1;  /* Won't reach here */
-			}
-		} else {
-			/* First WDT reset or corrupted state - initialize */
-			LOG_WRN("WDT state not valid, initializing");
-			if (!sys_bootloader_supports_recovery()) {
-				retained->watchdog_state.reset_count = 1;
-			}
-			retained->watchdog_state.total_wdt_resets = 1;
-			retained->watchdog_state.magic = WATCHDOG_STATE_MAGIC;
+		if (legacy_loader) {
+			retained->watchdog_state.reset_count++;
 		}
-	} else {
-		if (!sys_bootloader_supports_recovery()) {
-			/* Non-WDT reset ends a legacy consecutive-reset streak. */
-			retained->watchdog_state.reset_count = 0;
+		retained->watchdog_state.total_wdt_resets++;
+		LOG_WRN("WDT reset count: %u (total: %u)",
+			watchdog_get_reset_count(), retained->watchdog_state.total_wdt_resets);
+
+		uint8_t channel = retained->watchdog_state.last_failed_channel;
+		if (!fault_pending || channel >= WDT_CHANNEL_COUNT) {
+			channel = WATCHDOG_CHANNEL_UNKNOWN;
+			retained->watchdog_state.last_failed_channel = channel;
+			retained->watchdog_state.last_reset_uptime = 0;
 		}
-		retained->watchdog_state.magic = WATCHDOG_STATE_MAGIC;
+		LOG_WRN("Last failed channel: %s",
+			channel == WATCHDOG_CHANNEL_UNKNOWN ? "unknown" : channel_names[channel]);
+
+		/* New loaders already own escalation; never count it twice. */
+		if (legacy_loader && should_enter_dfu()) {
+			enter_dfu_mode();
+			return 1;
+		}
+	} else if (legacy_loader) {
+		retained->watchdog_state.reset_count = 0;
 	}
 
 	/* Get the hardware WDT device */
