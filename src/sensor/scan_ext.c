@@ -93,8 +93,8 @@ scan_loop:;
 					&& dev_id[id_ind] == ICT153XX_MANU_ID_VALUE && dev_ids[fnd_id] == MAG_ICT153XX;
 #endif
 				// Check ICT identity before a retained legacy probe can read its magnetic data.
-				if (*ext_dev_reg == 0xFF || *ext_dev_reg == reg
-					|| (ict_probe && (*ext_dev_reg == 0x0A || *ext_dev_reg == 0x0F || *ext_dev_reg == 0x4F)))
+				if (id_cnt > 0 && (*ext_dev_reg == 0xFF || *ext_dev_reg == reg
+					|| (ict_probe && (*ext_dev_reg == 0x0A || *ext_dev_reg == 0x0F || *ext_dev_reg == 0x4F))))
 				{
 					uint8_t id = 0;
 					int err;

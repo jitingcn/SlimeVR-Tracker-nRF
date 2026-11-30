@@ -121,8 +121,10 @@ static struct {
 	uint8_t reg;
 	uint8_t id;
 	unsigned spi_id_offset;
+	unsigned i2c_reads;
 	unsigned target_reads;
 	unsigned spi_calls;
+	bool nack_other_i2c_regs;
 	bool fail_spi;
 } chip;
 
@@ -131,9 +133,12 @@ int i2c_reg_read_byte(const struct device *dev, uint16_t addr, uint8_t reg, uint
 	CHECK(dev == &host_i2c_bus);
 	if (addr != chip.addr)
 		return -ENXIO;
+	chip.i2c_reads++;
 	if (reg == chip.reg) {
 		chip.target_reads++;
 		*value = chip.id;
+	} else if (reg && chip.nack_other_i2c_regs) {
+		return -ENXIO;
 	} else {
 		*value = 0;
 	}
@@ -207,8 +212,10 @@ static void set_chip(const struct scan_row *row, uint16_t addr, unsigned spi_id_
 	chip.reg = row->reg;
 	chip.id = row->chip_id;
 	chip.spi_id_offset = spi_id_offset;
+	chip.i2c_reads = 0;
 	chip.target_reads = 0;
 	chip.spi_calls = 0;
+	chip.nack_other_i2c_regs = false;
 	chip.fail_spi = false;
 	current_case = row->name;
 	current_addr = addr;
@@ -247,6 +254,23 @@ static void scan_i2c_case(const struct scan_row *row, uint16_t addr, uint16_t pr
 	 * chip ID was actually read rather than merely skipping that register. */
 	if (row->enum_id == IMU_BMI270 && !IS_ENABLED(CONFIG_SENSOR_IMU_DRIVERS_MINIMAL))
 		CHECK(chip.target_reads > 0);
+}
+
+static void check_i2c_pruned_rows(void)
+{
+	if (!IS_ENABLED(CONFIG_SENSOR_IMU_DRIVERS_MINIMAL)
+		|| !IS_ENABLED(CONFIG_SENSOR_DRV_ICM42686) || IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686))
+		return;
+
+	const struct scan_row row = {"ICM42686", 0x68, 0x75, 0x44, IMU_ICM42686, true};
+	set_chip(&row, row.first_addr, 1);
+	chip.nack_other_i2c_regs = true;
+	current_hint = "I2C pruned retained row and fallback";
+	struct i2c_dt_spec bus = {.bus = &host_i2c_bus, .addr = row.first_addr};
+	uint8_t reg = 0x72;
+	CHECK(sensor_scan_imu(&bus, &reg) == row.enum_id);
+	CHECK(bus.addr == row.first_addr && reg == row.reg);
+	CHECK(chip.i2c_reads == 3 && chip.target_reads == 1); /* Two address-level dummy reads. */
 }
 
 static void scan_spi_case(const struct scan_row *row, unsigned id_offset, uint8_t preferred_reg, const char *hint)
@@ -322,6 +346,7 @@ int main(void)
 	check_spi_group_dedup();
 	check_identities();
 	check_scans();
+	check_i2c_pruned_rows();
 	printf("scan removal: %zu identities, %zu chip rows, I2C and SPI passed\n",
 		ARRAY_SIZE(identities), ARRAY_SIZE(rows));
 	return 0;

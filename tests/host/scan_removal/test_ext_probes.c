@@ -131,6 +131,7 @@ static struct probe_call calls[8];
 static unsigned call_count;
 static const sensor_ext_ssi_t *real_ext;
 static unsigned nack_probe_call;
+static uint8_t nack_probe_reg;
 static uint8_t fail_probe_reg;
 static unsigned fail_bus_probe_call;
 static bool unstable_second_identity;
@@ -155,7 +156,7 @@ static int trace_read(uint8_t addr, const void *write_buf, size_t num_write,
 		inject_nested_failure();
 	if (unstable_second_identity && call_count == 2)
 		hw.external[call->reg] ^= 1;
-	bool nack = call_count == nack_probe_call;
+	bool nack = call_count == nack_probe_call || (nack_probe_reg && call->reg == nack_probe_reg);
 	if (nack)
 		set_nack();
 	call->result = real_ext->ext_write_read(addr, write_buf, num_write, read_buf, num_read);
@@ -200,6 +201,7 @@ static void prepare(void)
 	host_log_reset();
 	call_count = 0;
 	nack_probe_call = 0;
+	nack_probe_reg = 0;
 	fail_probe_reg = 0;
 	fail_bus_probe_call = 0;
 	unstable_second_identity = false;
@@ -418,6 +420,28 @@ static void expect_qmc_identity_pair(uint8_t target_addr, unsigned bus_starts, i
 	expect_quiescent();
 }
 
+static void test_ext_pruned_row(void)
+{
+	const uint8_t addresses[] = {1, 0x0c};
+	const uint8_t registers[] = {2, 0x01, 0x00};
+	const uint8_t identities[] = {0, 1, 0x90};
+	const int result_ids[] = {MAG_QMC6309};
+	uint16_t addr = 0x0c;
+	uint8_t reg = 0x01;
+	prepare();
+#if defined(PROBE_ICM)
+	hw.external_address = addr;
+#endif
+	hw.external[0] = 0x90;
+	nack_probe_reg = 0x01;
+	sensor_ext_ssi_t traced = *real_ext;
+	traced.ext_write_read = trace_read;
+	assert(sensor_scan_ext(&traced, &addr, &reg, 1, addresses, registers,
+		identities, result_ids) == MAG_QMC6309);
+	assert(addr == 0x0c && reg == 0);
+	expect_qmc_identity_pair(0x0c, 2, 0);
+}
+
 static void test_qmc_identity_only(uint8_t target_addr, uint8_t id, int identity)
 {
 	uint16_t addr;
@@ -597,6 +621,7 @@ static void test_qmc5883l_ff_identity(void)
 int main(void)
 {
 	test_qmc5883l_ff_identity();
+	test_ext_pruned_row();
 	test_qmc_identity_only(0x2c, 0x80, MAG_QMC5883P);
 	test_qmc_identity_only(0x0c, 0x90, MAG_QMC6309);
 	test_qmc_identity_only(0x7c, 0x90, MAG_QMC6309);

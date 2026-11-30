@@ -91,8 +91,8 @@ int sensor_scan_i2c(struct i2c_dt_spec *i2c_dev, uint8_t *i2c_dev_reg, int dev_a
 					&& dev_id[id_ind] == ICT153XX_MANU_ID_VALUE && dev_ids[fnd_id] == MAG_ICT153XX;
 #endif
 				// A retained legacy 0x1E probe must not identify ICT magnetic data as another chip.
-				if (*i2c_dev_reg == 0xFF || *i2c_dev_reg == reg
-					|| (ict_probe && (*i2c_dev_reg == 0x0A || *i2c_dev_reg == 0x0F || *i2c_dev_reg == 0x4F)))
+				if (id_cnt > 0 && (*i2c_dev_reg == 0xFF || *i2c_dev_reg == reg
+					|| (ict_probe && (*i2c_dev_reg == 0x0A || *i2c_dev_reg == 0x0F || *i2c_dev_reg == 0x4F))))
 				{
 					uint8_t id = 0;
 					int err;
