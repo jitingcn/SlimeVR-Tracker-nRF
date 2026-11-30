@@ -2183,6 +2183,7 @@ static void connection_thread(void)
 			 */
 			if (connection_ota_suppression_active(now)) {
 				k_msleep(100); /* ~10 Hz poll rate */
+				now = k_uptime_get();
 			}
 
 			/* Disconnected radios must not send collection or sensor data. */
