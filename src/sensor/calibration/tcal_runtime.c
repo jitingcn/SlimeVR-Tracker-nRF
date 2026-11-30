@@ -1272,17 +1272,7 @@ static int sensor_runtime_bias_collect(float *dest_bias, float *avg_temp)
 	return 0;
 }
 
-/**
- * Calculate D_offset and store in runtime state (not persisted)
- * Uses unified strategy: MLS -> Skip if insufficient quality
- *
- * Skip D_offset calculation if:
- * 1. No valid temperature calibration (< 5 points or current temp not covered)
- * 2. Only basic single-point zero bias calibration exists
- *
- * This prevents using unreliable bias estimates from incomplete calibration.
- * Requires more than 4 sampling points to ensure proper temperature coverage.
- */
+/* Returns 1 after applying a session offset, 0 on skip, or a negative error. */
 static int sensor_tcal_calculate_doffset_locked(const float measured_bias[3], float temp, uint16_t operation,
 	struct led_token feedback, uint32_t generation)
 {
@@ -1375,7 +1365,7 @@ static int sensor_tcal_calculate_doffset_locked(const float measured_bias[3], fl
 		(double)retained->bootCalState.doffset[2]
 	);
 
-	return 0;
+	return 1;
 }
 
 static int sensor_tcal_calculate_doffset(const float measured_bias[3], float temp, uint16_t operation,
@@ -1387,11 +1377,25 @@ static int sensor_tcal_calculate_doffset(const float measured_bias[3], float tem
 	return result;
 }
 
+static bool sensor_boot_cal_attempt_failed(void)
+{
+	sys_warm_transaction_begin();
+	bool exhausted = ++retained->bootCalState.attempt_count >= BOOT_CAL_MAX_ATTEMPTS;
+	if (exhausted) {
+		retained->bootCalState.completed = true;
+	}
+	sys_warm_transaction_end(true);
+	return exhausted;
+}
+
 static void sensor_boot_cal_abandon(uint8_t reason)
 {
+	sys_warm_transaction_begin();
+	bool changed = !retained->bootCalState.completed;
 	retained->bootCalState.completed = true;
+	sys_warm_transaction_end(changed);
 	/* An admitted attempt owns its own terminal event, including past 30s. */
-	if (sensor_calibration_request(CAL_REQUEST_QUERY, CAL_REQUEST_USER) == CAL_REQUEST_TCAL_BOOT) {
+	if (!changed || sensor_calibration_request(CAL_REQUEST_QUERY, CAL_REQUEST_USER) == CAL_REQUEST_TCAL_BOOT) {
 		return;
 	}
 	uint16_t operation = cal_event_begin(CAL_KIND_TCAL_BOOT | CAL_EVENT_ORIGIN_AUTO, CAL_PHASE_WAIT_STILL, 0);
@@ -1490,11 +1494,8 @@ int sensor_perform_boot_calibration(void)
 	// Wait for device to be stationary
 	if (!wait_for_motion(false, 6)) {
 		LOG_WRN("Boot Cal: Device not stationary");
-		retained->bootCalState.attempt_count++;
-
-		if (retained->bootCalState.attempt_count >= BOOT_CAL_MAX_ATTEMPTS) {
+		if (sensor_boot_cal_attempt_failed()) {
 			LOG_WRN("Boot Cal: Maximum attempts (%d) reached, giving up", BOOT_CAL_MAX_ATTEMPTS);
-			retained->bootCalState.completed = true;
 		}
 		cal_event_end(operation, CAL_OUTCOME_FAILED, CAL_PHASE_WAIT_STILL, CAL_REASON_MOTION);
 		tcal_result(feedback, generation, LED_FAILED);
@@ -1514,18 +1515,15 @@ int sensor_perform_boot_calibration(void)
 	int err = sensor_boot_bias_collect(measured_bias, &avg_temp);
 
 	if (err) {
+		bool exhausted = sensor_boot_cal_attempt_failed();
 		uint8_t reason = err == -1 ? CAL_REASON_MOTION :
 			err == -3 ? CAL_REASON_TEMPERATURE :
 			err == BIAS_COLLECT_INSUFFICIENT_SAMPLES ? CAL_REASON_INSUFFICIENT_SAMPLES : CAL_REASON_SAMPLE_TIMEOUT;
 		cal_event_end(operation, CAL_OUTCOME_FAILED, CAL_PHASE_COLLECT, reason);
 		tcal_result(feedback, generation, LED_FAILED);
 		tracker_events_notify();
-		// Collection failed - check if we should trigger a full calibration
-		retained->bootCalState.attempt_count++;
-
-		if (retained->bootCalState.attempt_count >= BOOT_CAL_MAX_ATTEMPTS) {
+		if (exhausted) {
 			LOG_WRN("Boot Cal: Maximum attempts (%d) reached", BOOT_CAL_MAX_ATTEMPTS);
-			retained->bootCalState.completed = true;
 			tcal_quality_t quality;
 			if (!sensor_tcal_assess_quality(current_temp, &quality)) {
 				LOG_INF("Boot Cal: T-Cal quality insufficient, requesting single-side calibration");
@@ -1550,17 +1548,16 @@ int sensor_perform_boot_calibration(void)
 		tracker_events_notify();
 		return -ECANCELED;
 	}
-	err = sensor_tcal_calculate_doffset(measured_bias, avg_temp, operation, feedback, generation);
-	if (err) {
-		LOG_ERR("Boot Cal: Failed to calculate D_offset");
-		retained->bootCalState.completed = true;
-		sys_warm_transaction_end(false);
-		return err;
-	}
-
-	// Success! Update fusion bias while preserving orientation
+	int result = sensor_tcal_calculate_doffset(measured_bias, avg_temp, operation, feedback, generation);
+	bool retained_changed = result > 0 || !retained->bootCalState.completed;
 	retained->bootCalState.completed = true;
-	sys_warm_transaction_end(false);
+	sys_warm_transaction_end(retained_changed);
+	if (result <= 0) {
+		if (result < 0) {
+			LOG_ERR("Boot Cal: Failed to calculate D_offset");
+		}
+		return result;
+	}
 
 	// Record temperature and time for runtime calibration comparison
 	runtime_cal_last_temp = avg_temp;
@@ -1575,7 +1572,10 @@ int sensor_perform_boot_calibration(void)
 // Enable/disable boot calibration
 int sensor_boot_cal_set_enabled(bool enabled)
 {
+	sys_warm_transaction_begin();
+	bool changed = retained->bootCalState.enabled != enabled;
 	retained->bootCalState.enabled = enabled;
+	sys_warm_transaction_end(changed);
 	LOG_INF("Boot Cal: %s", enabled ? "Enabled" : "Disabled");
 	return sensor_operation_result(LED_OWNER_TCAL, 0, true);
 }
@@ -1714,7 +1714,6 @@ int sensor_perform_runtime_calibration(void)
 	}
 
 	// Calculate D_offset using the unified function
-	// This works regardless of whether T-Cal data exists
 	cal_event_step(operation, CAL_PHASE_VALIDATE, 0);
 	if (feedback.session && sensor_calibration_generation_valid(generation)) {
 		sensor_calibration_result(feedback, LED_STAGE_ACK);
@@ -1729,11 +1728,13 @@ int sensor_perform_runtime_calibration(void)
 		tracker_events_notify();
 		return -ECANCELED;
 	}
-	err = sensor_tcal_calculate_doffset(measured_bias, avg_temp, operation, feedback, generation);
-	sys_warm_transaction_end(false);
-	if (err) {
-		LOG_ERR("Runtime Cal: Failed to calculate D_offset");
-		return err;
+	int result = sensor_tcal_calculate_doffset(measured_bias, avg_temp, operation, feedback, generation);
+	sys_warm_transaction_end(result > 0);
+	if (result <= 0) {
+		if (result < 0) {
+			LOG_ERR("Runtime Cal: Failed to calculate D_offset");
+		}
+		return result;
 	}
 
 	// Update runtime calibration timestamp and temperature
