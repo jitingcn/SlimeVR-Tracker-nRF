@@ -23,7 +23,7 @@ network_ticks = (root / "src/connection/network_ticks.h").read_text()
 
 
 def function(source, name):
-    return extract_block(source, rf"^(?:static )?(?:inline )?(?:enum tdma_ping_admission|void|bool|int64_t|int32_t|uint64_t|uint32_t|uint16_t|uint8_t) {re.escape(name)}\([^;{{]*\)\s*\{{")
+    return extract_block(source, rf"^(?:static )?(?:inline )?(?:enum tdma_ping_admission|void|bool|int|int64_t|int32_t|uint64_t|uint32_t|uint16_t|uint8_t) {re.escape(name)}\([^;{{]*\)\s*\{{")
 
 
 # Promotion into profile 1 moves the clock to receiver time, and out of it back
@@ -39,6 +39,7 @@ PREFIX = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <errno.h>
 #define MAX(a,b) ((a) > (b) ? (a) : (b))
 #define MIN(a,b) ((a) < (b) ? (a) : (b))
 #define LOG_WRN(...) ((void)0)
@@ -85,6 +86,12 @@ static void k_sleep(uint64_t us) { sleeps++; virtual_us += sleep_entry_delay; if
 static void k_busy_wait(uint32_t us) { virtual_us += us; }
 static uint32_t now_ticks(void) { return (uint32_t)(virtual_us * 32768 / 1000000); }
 static void set_ticks(uint32_t ticks) { virtual_us = ((uint64_t)ticks * 1000000 + 32767) / 32768; }
+static unsigned led_request_id(void) { return 0; }
+static unsigned led_event_id(void) { return 0; }
+enum { LED_OWNER_RADIO, LED_REJECTED, LED_SUCCESS };
+static void led_request_event(int owner, unsigned request, unsigned event, int result) {}
+uint8_t tdma_profile_get(void);
+bool tdma_profile_staged(void);
 '''
 
 
@@ -106,6 +113,8 @@ def main():
              re.search(r"^#define TDMA_SLOT_UNASSIGNED[^\n]*", tdma_header, re.MULTILINE)[0],
              function(tdma, "tdma_update_config"),
              function(tdma, "tdma_set_enabled"),
+             function(tdma, "tdma_user_set_enabled"),
+             function(tdma, "tdma_is_enabled"),
              function(tdma, "tdma_session_reset"),
              tdma[tdma.index("bool tdma_stage_config("):tdma.index("bool tdma_layout_get(")],
              tdma[tdma.index("bool tdma_layout_get("):]]

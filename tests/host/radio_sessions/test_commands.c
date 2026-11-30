@@ -32,13 +32,17 @@ static void tracker_events_notify(void) { event_notifications++; }
 #define CONFIG_SENSOR_TCAL_HEATED 0
 #endif
 #define CONFIG_SENSOR_TCAL_HEATED_DEFAULT_TARGET_C 44
+#define CONFIG_CONNECTION_TDMA 1
+#ifndef CONFIG_CONNECTION_OVER_HID
 #define CONFIG_CONNECTION_OVER_HID 0
+#endif
 #define IS_ENABLED(option) 0
 #define USER_SHUTDOWN_ENABLED 0
 #define ESB_ST_PAIRING 0
 #define ESB_ST_RECOVERING 2
 #define SYS_STATUS_CONNECTION_ERROR 1
 #define SYS_STATUS_CALIBRATION_RUNNING 2
+#define SYS_STATUS_USB_CONNECTED 4
 #define TX_ERROR_THRESHOLD 10
 #define WDT_CHANNEL_ESB 1
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
@@ -92,14 +96,15 @@ static uint8_t paired_addr[8];
 static struct { uint8_t paired_addr[8]; } retained_state, *const retained = &retained_state;
 static int esb_conn_state = 1;
 static uint32_t ping_failures, ping_success_streak;
-static bool ping_pending, ping_failed;
+static bool ping_pending, ping_channel_confirm_sent;
 static bool channel_wait_normal, channel_search;
-static atomic_t channel_redirect_pending, channel_found;
+static atomic_t channel_redirect_pending, channel_found, channel_heard;
 static bool channel_confirmed = true, channel_legacy_peer;
 static unsigned fw_info_requests, abort_requests;
 static void esb_ota_handle_query_info(void) { ++fw_info_requests; }
 static void esb_ota_request_abort(void) { ++abort_requests; }
 static bool radio_user_disabled;
+static uint32_t pairing_request;
 #define K_FOREVER 0
 static int esb_radio_lock;
 static void k_mutex_lock(int *lock, int timeout) {
@@ -138,10 +143,13 @@ static void k_msleep(int ms)
 static void clocks_request_start(int delay) {}
 static inline void clocks_request_start_internal(uint32_t delay, bool init_lf) {}
 static void clock_init_external_async(void) {}
-static void esb_pair(void) { assert(false); }
-static void esb_initialize(bool init) {}
+static unsigned pair_calls, init_calls;
+static int init_error;
+static bool usb_connected;
+static void esb_pair(void) { pair_calls++; esb_conn_state = 1; }
+static int esb_initialize(bool init) { init_calls++; return init_error; }
 static bool test_mode_get(void) { return false; }
-static bool get_status(int status) { return false; }
+static int get_status(int status) { return usb_connected && status == SYS_STATUS_USB_CONNECTED ? status : 0; }
 static void set_status(int status, bool value) {}
 static int get_ping_interval_ms(void) { return 997; }
 int sys_command_shutdown(void);
@@ -155,7 +163,13 @@ static int connection_set_data_collection_batch(bool enabled, uint16_t rate)
     if (!enabled) { batch_active = false; return 0; }
     return batch_result;
 }
-static void test_mode_set(bool active) { test_mode_changes++; }
+static int tdma_command_result;
+static bool tdma_command_on;
+static int tdma_user_set_enabled(bool enabled)
+{
+    tdma_command_on = enabled;
+    return tdma_command_result;
+}
 static unsigned char private_profile;
 static unsigned char tdma_profile_get(void) { return private_profile; }
 static bool private_staged;
@@ -168,23 +182,10 @@ static void connection_stop_raw_collection(void)
 {
     raw_stop_calls++;
 #ifdef HOST_CAPABILITY_MATRIX
-    bool stopped = false;
-    if (raw_enabled) {
-        connection_set_data_collection(false);
-        stopped = true;
-    }
-    if (last_batch_enabled) {
-        connection_set_data_collection_batch(false, 0);
-        stopped = true;
-    }
-    if (stopped) {
-        test_mode_set(false);
-    }
+    if (raw_enabled) connection_set_data_collection(false);
+    if (last_batch_enabled) connection_set_data_collection_batch(false, 0);
 #else
-    if (batch_active) {
-        batch_active = false;
-        test_mode_set(false);
-    }
+    batch_active = false;
 #endif
 }
 #endif
@@ -574,8 +575,51 @@ static void test_wom_enter(void)
     puts("commands: deferred WOM entry admission, terminal errors and action-only duplicate cache");
 }
 
+#if CONFIG_CONNECTION_OVER_HID
+static void test_hid_startup(void)
+{
+    usb_connected = true;
+    unsigned saved_stop_after = stop_after;
+    esb_conn_state = ESB_ST_PAIRING;
+    run_wom_owner();
+    assert(!pair_calls && !init_calls);
+
+    retained_state.paired_addr[0] = 1;
+    run_wom_owner();
+    assert(pair_calls == 1 && init_calls == 1 && paired_addr[0] == 1);
+
+    esb_conn_state = ESB_ST_PAIRING;
+    paired_addr[0] = 2; /* Explicit set must not be overwritten by startup. */
+    init_error = -EIO;
+    run_wom_owner();
+    assert(pair_calls != 1 && init_calls == pair_calls && paired_addr[0] == 2);
+    assert(esb_conn_state == ESB_ST_PAIRING);
+    init_error = 0;
+    run_wom_owner();
+    assert(esb_conn_state != ESB_ST_PAIRING);
+
+    unsigned attempts = pair_calls;
+    esb_conn_state = ESB_ST_PAIRING;
+    paired_addr[0] = 0;
+    pairing_request = 1;
+    run_wom_owner();
+    assert(pair_calls == attempts + 1 && !paired_addr[0]);
+    pairing_request = 0;
+    retained_state.paired_addr[0] = 0;
+    usb_connected = false;
+    stop_after = saved_stop_after;
+}
+#endif
+
 int main(void)
 {
+#if CONFIG_CONNECTION_OVER_HID
+    test_hid_startup();
+#endif
+    tdma_command_result = -EBUSY;
+    assert(esb_remote_command_execute(ESB_PONG_FLAG_TDMA_OFF) == -EBUSY && !tdma_command_on);
+    tdma_command_result = 0;
+    assert(esb_remote_command_execute(ESB_PONG_FLAG_TDMA_ON) == 0 && tdma_command_on);
     run_shutdown(0);
     run_shutdown(3);
     /* Terminal rate refusal is consumed, but must not prevent an explicit OFF. */
@@ -590,7 +634,7 @@ int main(void)
     receive_control(ESB_PONG_FLAG_DATA_COLLECT_BATCH_OFF);
     now_ms += 100; feeds = 0;
     if (setjmp(thread_stop) == 0) esb_thread();
-    assert(!batch_active && test_mode_changes == 1);
+    assert(!batch_active && test_mode_changes == 0);
 
 #ifndef HOST_CAPABILITY_MATRIX
     /* A collection start refused in the relay profile is consumed once
@@ -602,7 +646,7 @@ int main(void)
     assert(acked_remote_command == ESB_PONG_FLAG_DATA_COLLECT_ON && !data_collect_calls);
     private_profile = 0; now_ms += 100; feeds = 0;
     if (setjmp(thread_stop) == 0) esb_thread();
-    assert(!data_collect_calls && test_mode_changes == 1);
+    assert(!data_collect_calls && test_mode_changes == 0);
     /* A staged private layout refuses too: collection must not straddle activation. */
     receive_control(ESB_PONG_FLAG_NORMAL);
     receive_control(ESB_PONG_FLAG_DATA_COLLECT_ON);
@@ -617,7 +661,7 @@ int main(void)
     now_ms += 100; feeds = 0; data_collect_result = -EBUSY;
     if (setjmp(thread_stop) == 0) esb_thread();
     assert(acked_remote_command == ESB_PONG_FLAG_DATA_COLLECT_ON);
-    assert(data_collect_calls == 1 && test_mode_changes == 1);
+    assert(data_collect_calls == 1 && test_mode_changes == 0);
     data_collect_result = 0;
 
     receive_control(ESB_PONG_FLAG_NORMAL);
@@ -625,14 +669,14 @@ int main(void)
     now_ms += 100; feeds = 0; batch_active = true;
     if (setjmp(thread_stop) == 0) esb_thread();
     assert(acked_remote_command == ESB_PONG_FLAG_OTA_SUPPRESS);
-    assert(ota_suppressed && raw_stop_calls == 2 && !batch_active && test_mode_changes == 2);
+    assert(ota_suppressed && raw_stop_calls == 2 && !batch_active && test_mode_changes == 0);
 
     receive_control(ESB_PONG_FLAG_NORMAL);
     receive_control(ESB_PONG_FLAG_OTA_SUPPRESS);
     now_ms += 100; feeds = 0;
     if (setjmp(thread_stop) == 0) esb_thread();
     assert(acked_remote_command == ESB_PONG_FLAG_OTA_SUPPRESS);
-    assert(raw_stop_calls == 3 && test_mode_changes == 2);
+    assert(raw_stop_calls == 3 && test_mode_changes == 0);
     ota_suppressed = false;
 #endif
 

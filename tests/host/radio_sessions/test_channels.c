@@ -33,7 +33,7 @@ static struct { uint64_t DEVICEADDR[1]; } ficr = {{0x123456789abc}};
 #define NRF_FICR (&ficr)
 static uint8_t paired_addr[8], radio_channel;
 static uint32_t radio_session_generation;
-static bool pair_ack_pending, clock_status, ping_failed;
+static bool pair_ack_pending, clock_status;
 static bool own_pong_seen, pairing_search_active, radio_user_disabled;
 static uint32_t pairing_request;
 static int persistence_error, channel_error, clock_start_error;
@@ -357,7 +357,7 @@ static void reset(uint8_t home) {
     ping_interval_ms = 1497;
     ++radio_session_generation;
     esb_conn_state = ESB_ST_PAIRED; connection_error_start_time = 0;
-    ping_pending = ping_failed = false; ping_send_time = 0;
+    ping_pending = false; ping_send_time = 0;
     ping_success_streak = 0; ping_counter = 0; ping_ctr_sent = 0;
     memset(ping_history, 0, sizeof(ping_history)); ping_history_idx = 0;
     warning_count = timeout_warnings = 0; last_tx.type = ESB_PING_TYPE;
@@ -410,7 +410,7 @@ static void initial_losses(void) {
         record_ping_admission(ping_counter);
         now += get_ping_interval_ms() - 99;
         if (i == 1) maintenance_timeout(); else failed_tx();
-        assert(ping_failures == i + 1 && !ping_pending && ping_failed);
+        assert(ping_failures == i + 1 && !ping_pending);
         if (i < 2) {
             (void)esb_channel_search_poll(false);
             assert(warning_count == 0);
@@ -518,7 +518,7 @@ static void ping_timeout_races(void) {
         now += get_ping_interval_ms() - 99;
         pong_after_clock_read = true;
         if (callback_first) failed_tx(); else maintenance_timeout();
-        assert(delivered_pongs == 1 && !ping_pending && !ping_failed);
+        assert(delivered_pongs == 1 && !ping_pending);
         assert(ping_failures == 0 && !connection_error_start_time && timeout_warnings == 0);
 
         reset(84); channel_confirmed = true; ping_failures = TX_ERROR_THRESHOLD - 1;
@@ -528,7 +528,7 @@ static void ping_timeout_races(void) {
         replace_after_clock_read = true;
         if (callback_first) failed_tx(); else maintenance_timeout();
         assert(ping_pending && ping_ctr_sent == old_counter + 1 && ping_send_time == now);
-        assert(ping_failures == TX_ERROR_THRESHOLD - 1 && !ping_failed && timeout_warnings == 0);
+        assert(ping_failures == TX_ERROR_THRESHOLD - 1 && timeout_warnings == 0);
 
         reset(84); channel_confirmed = true; ping_failures = TX_ERROR_THRESHOLD - 1;
         record_ping_admission(ping_counter);
@@ -540,7 +540,7 @@ static void ping_timeout_races(void) {
             maintenance_timeout();
             failed_tx();
         }
-        assert(!ping_pending && ping_failed && ping_failures == TX_ERROR_THRESHOLD);
+        assert(!ping_pending && ping_failures == TX_ERROR_THRESHOLD);
         assert(connection_error_start_time == now && timeout_warnings == 1);
         normal_packet(0, 1);
         assert(!accept_pong() && ping_failures == TX_ERROR_THRESHOLD);
@@ -1091,7 +1091,7 @@ static void ota_status_abort(void) {
     for (unsigned pending = 0; pending < 2; ++pending) {
         for (unsigned invalid = 0; invalid < 5; ++invalid) {
             reset(85); channel_wait_normal = true; ota_active = true;
-            ping_pending = pending; ping_ctr_sent = 91; ping_failed = true;
+            ping_pending = pending; ping_ctr_sent = 91;
             ping_success_streak = 2; server_time_synced = true;
             normal_packet(0, 1); rx_payload.data[2] = 0;
             rx_payload.data[7] = ESB_PONG_FLAG_OTA_ABORT;
@@ -1104,7 +1104,7 @@ static void ota_status_abort(void) {
             int old_status = status_state;
             assert(!accept_pong());
             assert(abort_requests == (invalid == 0));
-            assert(ping_pending == pending && ping_failed && ping_failures == 3);
+            assert(ping_pending == pending && ping_failures == 3);
             assert(ping_success_streak == 2 && own_pong_time == old_time && !own_pong_seen);
             assert(server_time_synced && status_state == old_status);
             assert(channel_wait_normal && !atomic_get(&channel_found) && !atomic_get(&channel_heard));

@@ -14,7 +14,7 @@ static int status_state;
 static uint8_t tracker_id = 3;
 static uint8_t ping_counter = 10, radio_channel = 84, channel_redirect;
 static struct esb_payload { uint8_t data[13], length; } rx_payload = {.length = 13};
-static bool ping_pending, ping_failed, shutdown_requested;
+static bool ping_pending, shutdown_requested;
 static uint32_t ping_failures, ping_success_streak;
 static int esb_conn_state;
 static int64_t connection_error_start_time;
@@ -44,7 +44,6 @@ static void disconnect(int other_status)
     set_status(SYS_STATUS_CONNECTION_ERROR, true);
     esb_conn_state = ESB_ST_RECOVERING;
     ping_pending = true;
-    ping_failed = true;
     ping_failures = 317;
     ping_success_streak = 0;
     connection_error_start_time = 1000;
@@ -63,7 +62,7 @@ static void reconnect(uint8_t pong_id, int other_status)
         receive_valid_pong();
     }
     assert(esb_conn_state == ESB_ST_PAIRED);
-    assert(!ping_pending && !ping_failed && ping_failures == 0);
+    assert(!ping_pending && ping_failures == 0);
     /* This status gate stops all data in connection_thread while set. */
     assert(!get_status(SYS_STATUS_CONNECTION_ERROR));
     assert(status_state == other_status);

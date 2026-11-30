@@ -240,7 +240,7 @@ int main(void)
         for (size_t i = 0; i < ota_rx_queue[0].length; i++) printf("%02x", ota_rx_queue[0].data[i]);
         putchar('\n');
     }
-    assert(test_mode_changes == (CONFIG_CONNECTION_RAW_COLLECTION ? 4U : 0U));
+    assert(test_mode_changes == 0);
     printf("capability command admission raw=%d mag=%d: PASS\n", CONFIG_CONNECTION_RAW_COLLECTION, CONFIG_SENSOR_USE_MAGNETOMETER);
     return 0;
 }

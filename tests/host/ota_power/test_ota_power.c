@@ -357,6 +357,8 @@ static bool connection_hid_output_ready(void) { return false; }
 static bool sensor_output_ready(void) { return true; }
 static void esb_led_connection_facts(struct led_connection_facts *facts) { (void)facts; }
 static void connection_feedback_maintenance_update(void) {}
+bool connection_get_data_collection(void);
+bool connection_get_data_collection_batch(void);
 #if CONFIG_CONNECTION_RAW_COLLECTION
 static atomic_t data_collection_active, data_collection_batch_active, raw_snapshot_ready, raw_collection_session;
 static uint16_t raw_sequence, data_collection_batch_rate_hz;
@@ -366,15 +368,9 @@ static int64_t raw_meta_cal_last_ms, raw_collection_start_ms;
 static struct k_spinlock raw_request_lock, latest_mag_lock;
 static unsigned raw_imu_msgq;
 static bool batch_sensor_active;
-static unsigned batch_target_tps;
-#define DC_BATCH_FUSION_TPS 10U
 static void k_msgq_purge(unsigned *queue) { *queue = 0; }
 static void sensor_set_batch_collect(bool enabled, float rate) { batch_sensor_active = enabled; }
-static void test_mode_set_target_tps(uint16_t tps) { batch_target_tps = tps; }
-bool connection_get_data_collection(void);
-bool connection_get_data_collection_batch(void);
 void connection_stop_raw_collection(void);
-static void test_mode_set(bool enabled) { test_active = enabled; }
 #endif
 
 #define memset observe_memset
@@ -495,7 +491,6 @@ static void fixture(void)
 	atomic_clear(&data_collection_active);
 	atomic_clear(&data_collection_batch_active);
 	batch_sensor_active = false;
-	batch_target_tps = 0;
 #endif
 	crc_value = 0x12345678;
 #if OTA_USE_MCUBOOT
@@ -1125,8 +1120,8 @@ static void stale_generation_and_veto(void)
 	idle_until(resumed + 5000);
 	assert(physical_offs == 1);
 
-	/* Test/calibration/OTA can begin after the sensor's last publication. */
-	for (int veto = 0; veto < 5; veto++) {
+	/* A new activity can veto after the sensor's last publication. */
+	for (int veto = 0; veto < (CONFIG_CONNECTION_RAW_COLLECTION ? 7 : 5); veto++) {
 		fixture(); memset(&ota, 0, sizeof(ota));
 		assert(sys_plan_WOM(false, now_ms + 5000, false) == 0);
 		for (int i = 0; i < 50; i++) {
@@ -1138,6 +1133,10 @@ static void stale_generation_and_veto(void)
 		ota_suppressed = veto == 2;
 		if (veto == 3) { now_ms += WOM_ELIGIBILITY_LEASE_MS; }
 		atomic_set(&main_suspended, veto == 4);
+#if CONFIG_CONNECTION_RAW_COLLECTION
+		if (veto == 5) assert(connection_set_data_collection(true) == 0);
+		if (veto == 6) assert(connection_set_data_collection_batch(true, 25) == 0);
+#endif
 		power_iteration();
 		assert(physical_offs == 0 && notice_phase == POWER_WOM_CANCELLED);
 	}
@@ -1434,7 +1433,7 @@ static void assert_raw_history(void)
 static void assert_raw_stopped(void)
 {
 	assert(!connection_raw_collection_active());
-	assert(!batch_sensor_active && !batch_target_tps && !test_active);
+	assert(!batch_sensor_active && test_active);
 	assert(connection_set_data_collection(true) == -EBUSY);
 	assert(connection_set_data_collection_batch(true, 25) == -EBUSY);
 	assert(connection_request_raw_retransmit(0) == -EACCES);
@@ -1450,8 +1449,7 @@ static void raw_ota_suppression(void)
 		assert(!esb_ota_is_active() && connection_get_ota_suppressed());
 		assert_raw_stopped();
 		esb_remote_cmd_ota_unsuppress();
-		assert(!connection_raw_collection_active() && !test_active);
-		test_active = true;
+		assert(!connection_raw_collection_active() && test_active);
 		esb_remote_cmd_ota_suppress();
 		assert(test_active);
 		esb_remote_cmd_ota_unsuppress();
@@ -1471,7 +1469,7 @@ static void raw_ota_handoff(void)
 		flash_ready = false;
 		assert(esb_ota_handle_begin(begin, sizeof(begin)) == (OTA_SUPPORTED ? -EIO : -ENOTSUP));
 		assert(connection_raw_collection_active());
-		if (batch) assert(batch_sensor_active && batch_target_tps == DC_BATCH_FUSION_TPS);
+		if (batch) assert(batch_sensor_active && test_active);
 		else assert_raw_history();
 		if (!OTA_SUPPORTED) continue;
 		flash_ready = true;

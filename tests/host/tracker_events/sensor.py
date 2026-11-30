@@ -113,7 +113,9 @@ static float last_q[4]={1},last_lin_a[3],transmitted_q[4];
 static int64_t last_sensor_send_time,last_suspend_attempt_time;
 static float sensor_window_fused_angle_rad;
 static unsigned sensor_window_publishes,transmissions;
-static int test_mode_min_send_interval_ms(void) {return 1000;}
+static int connection_pose_min_send_interval_ms(void) {return 1000;}
+static bool connection_get_data_collection(void) { return false; }
+static bool connection_get_data_collection_batch(void) { return false; }
 static void sensor_compute_device_and_reported_quat(float *src,float *device,float *reported) {
     memcpy(device,src,4*sizeof(float));memcpy(reported,src,4*sizeof(float));
 }

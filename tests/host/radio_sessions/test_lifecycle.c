@@ -29,7 +29,7 @@ static bool tdma_wait_network_tick(uint32_t t) { (void)t;return true; }
 static bool tdma_layout_get(struct tdma_layout *l) { (void)l;return false; }
 
 static jmp_buf iteration_done;
-static unsigned iterations, test_stops, search_calls, ping_calls, ota_calls;
+static unsigned iterations, search_calls, ping_calls, ota_calls;
 static bool disconnected, searching, radio_available, hid_available, test_enabled;
 static bool force_ping;
 static int ping_result;
@@ -90,7 +90,6 @@ static void esb_ota_service(void)
     ota_calls++;
 }
 static void esb_ota_periodic_status(void) {}
-static void test_mode_set(bool enabled) { test_enabled = enabled; if (!enabled) test_stops++; }
 static bool test_mode_get(void) { return test_enabled; }
 static bool connection_send_tracker_event(void) { return false; }
 bool connection_process_raw_data(void) { return false; }
@@ -128,7 +127,7 @@ static void composite_prepare_event(struct composite_builder *builder) { (void)b
 struct esb_source_guard { unsigned key; bool active; };
 static bool esb_source_begin(struct esb_source_guard *g, uint32_t target) { (void)g; return tdma_wait_network_tick(target-4U); }
 static void esb_source_end(struct esb_source_guard *g) { (void)g; }
-static uint8_t send_composite_or_single(struct composite_builder *builder, const sensor_data_capture_t *capture, uint32_t ledger_tick, struct esb_source_guard *source)
+static uint8_t send_composite_or_single(struct composite_builder *builder, const sensor_data_capture_t *capture, uint32_t ledger_tick, struct esb_source_guard *source, bool radio_ready)
 {
     return composite_type_mask(builder);
 }
@@ -175,19 +174,19 @@ static void reset(bool batch)
     ping_resync_requested = ping_server_phase_aligned = 0;
     ping_aligned_interval_ms = 0;
     memset(&ping_sched_stats, 0, sizeof(ping_sched_stats));
-    test_stops = search_calls = ping_calls = ota_calls = 0;
+    search_calls = ping_calls = ota_calls = 0;
 }
 static void active(bool batch)
 {
     assert(connection_raw_collection_active());
     assert(connection_get_data_collection_batch() == batch);
-    assert(test_enabled && test_stops == 0);
+    assert(test_enabled);
 }
 static void stopped(void)
 {
     assert(!connection_get_data_collection());
     assert(!connection_get_data_collection_batch());
-    assert(!test_enabled && test_stops == 1);
+    assert(test_enabled);
 }
 int main(void)
 {
@@ -227,9 +226,9 @@ int main(void)
             tick(100);
             tick(60100);
             if (path == 3 || path == 4) {
-                assert(!connection_raw_collection_active() && test_enabled && !test_stops);
+                assert(!connection_raw_collection_active() && test_enabled);
                 tick(60101);
-                assert(!connection_raw_collection_active() && test_enabled && !test_stops);
+                assert(!connection_raw_collection_active() && test_enabled);
             } else {
                 active(batch);
                 tick(60101); stopped();
@@ -249,7 +248,7 @@ int main(void)
     connection_set_data_collection(false);
     tick(100);
     tick(120101);
-    assert(test_enabled && test_stops == 0);
+    assert(test_enabled);
     assert(!connection_raw_collection_active());
     puts("lifecycle: collection timeout, OTA stop, recovery reset, both modes and unrelated test sessions");
     return 0;

@@ -13,7 +13,7 @@ struct esb_evt { int evt_id; unsigned tx_attempts; };
 static int esb_conn_state;
 static uint32_t ping_failures, ping_success_streak;
 static int consecutive_enomem_errors;
-static bool ping_pending, ping_failed, collecting, idle;
+static bool ping_pending, collecting, idle;
 static int64_t now_ms, ping_send_time, connection_error_start_time;
 static struct {
     uint8_t type, length;
@@ -71,7 +71,7 @@ static void reset(void)
 {
     esb_conn_state = ESB_ST_PAIRED;
     ping_failures = ping_success_streak = consecutive_enomem_errors = 0;
-    ping_pending = ping_failed = collecting = false;
+    ping_pending = collecting = false;
     idle = true;
     now_ms = ping_send_time = connection_error_start_time = 0;
     memset(&last_tx, 0, sizeof(last_tx));
@@ -101,7 +101,7 @@ static void callback_accounting(void)
         reset();
         overdue(count - 1);
         fail();
-        assert(ping_failures == count && ping_failed && !ping_pending);
+        assert(ping_failures == count && !ping_pending);
         assert(ping_success_streak == 0 && milestone_logs == 0);
         for (unsigned i = 0; i < 30; ++i) {
             now_ms += 100;
@@ -119,10 +119,10 @@ static void age_boundary(void)
     ping_pending = true;
     ping_success_streak = 2;
     for (now_ms = 0; now_ms <= get_ping_interval_ms() - 100; ++now_ms) fail();
-    assert(ping_failures == 10 && ping_pending && !ping_failed);
+    assert(ping_failures == 10 && ping_pending);
     assert(ping_success_streak == 2 && milestone_logs == 0);
     fail();
-    assert(ping_failures == 11 && !ping_pending && ping_failed);
+    assert(ping_failures == 11 && !ping_pending);
     assert(ping_success_streak == 0 && milestone_logs == 0);
 
     reset();
@@ -164,7 +164,7 @@ static void non_ping_failure(void)
     last_tx.type = 0x03;
     overdue(9);
     fail();
-    assert(ping_failures == 10 && ping_failed && !ping_pending);
+    assert(ping_failures == 10 && !ping_pending);
     assert(ping_success_streak == 0 && milestone_logs == 0);
     overdue(TX_ERROR_THRESHOLD - 1);
     fail();

@@ -98,6 +98,7 @@ static inline void sys_put_le32(uint32_t value, uint8_t dst[4]) {
     sys_put_le16(value,dst); sys_put_le16(value>>16,&dst[2]);
 }
 static bool radio=true, usb=true, test_enabled, ota, error, event_due=true, raw, raw_pending;
+static bool batch;
 static bool sensor_ids_set;
 static sensor_data_snapshot_t sensor_data_snapshot;
 static float sensor_last_q[4];
@@ -219,8 +220,12 @@ static int esb_write_ping(uint8_t *p,bool force) { (void)force; assert(p[0]==ESB
 static void ping_stats_attempt(uint32_t n) { (void)n; }
 static uint32_t ping_next_periodic_deadline(uint32_t p,uint32_t n,uint32_t i) { (void)p;return n+i; }
 static void esb_ota_periodic_status(void) {}
-static bool connection_raw_collection_active(void) { return raw; }
+static bool connection_get_data_collection(void) { return raw; }
+static bool connection_get_data_collection_batch(void) { return batch; }
+static bool connection_raw_collection_active(void) { return raw || batch; }
 static bool connection_process_raw_data(void) { raw_calls++; return raw_pending; }
+static bool searching;
+static bool esb_channel_search_poll(bool blocked) { (void)blocked; return searching; }
 uint16_t test_mode_get_target_tps(void) { return target_tps; }
 static void connection_idle_wait(int64_t x) { (void)x; }
 '''
@@ -248,7 +253,8 @@ static sensor_data_capture_t capture(void) {
 static bool qa_pending(void) { return sensor_data_snapshot_qa_pending(&sensor_data_snapshot); }
 static bool m_pending(void) { return sensor_data_snapshot_m_pending(&sensor_data_snapshot); }
 static void reset(void) {
-    radio=usb=event_due=true; test_enabled=ota=error=raw=raw_pending=false;
+    radio=usb=event_due=true; test_enabled=ota=error=raw=batch=raw_pending=false;
+    searching=false;
     stream_enabled=stream_clock_held=stream_lost=false; stream_granted=true;
     stream_slot=0; stream_target=stream_wait_target=0;
     stream_next_hook=NULL; stream_control_hook=NULL; stream_wait_hook=NULL; stream_send_hook=NULL;
@@ -316,7 +322,7 @@ static void assert_zero_bytes(void) {
     assert(body && memcmp(body,expected,sizeof(expected))==0);
 }
 static uint8_t send_builder(struct composite_builder *b) {
-    sensor_data_capture_t value=capture(); return send_composite_or_single(b,&value,0,NULL);
+    sensor_data_capture_t value=capture(); return send_composite_or_single(b,&value,0,NULL,esb_ready());
 }
 static void test_runtime_packet(void) {
     struct composite_builder b;
@@ -628,7 +634,7 @@ static void test_backoff_and_control_priority(void) {
     reset(); last_status_time=0; event_due=false; send_error=-EAGAIN; tdma_stalled=true;
     iteration(); assert(sends==1 && sleeps==1 && last_sleep_ms==SEND_RETRY_STALLED_MS && last_status_time==0);
     tdma_stalled=false; iteration(); assert(sends==2 && sleeps==2 && last_sleep_ms==SEND_RETRY_MS);
-    reset(); raw=raw_pending=true; iteration(); assert(sends==1 && raw_calls==0 && packet_sequence==19);
+    reset(); raw=raw_pending=true; iteration(); assert(sends==0 && raw_calls==1 && packet_sequence==19);
     reset(); raw=raw_pending=true; next_ping_deadline_ms=now_ms; iteration();
     assert(ping_calls==1 && sends==0 && selects==0 && raw_calls==0 && radio_rotations==0);
     assert(ping_sched_stats.due==1 && ping_sched_stats.attempts==1 && ping_sched_stats.queue_ok==1);
@@ -639,6 +645,25 @@ static void test_backoff_and_control_priority(void) {
     assert(test_rate_schedule.next_due_us==clock_us && radio_rotations==0 && packet_sequence==19);
     send_error=0; iteration(); assert(test_rate_schedule.next_due_us==10007812 && radio_rotations==1 && packet_sequence==20);
 }
+static void test_raw_pose_pacing(void) {
+    reset(); batch=true; target_tps=3; publish_a(); iteration();
+    assert(!test_enabled && target_tps==3 && radio_rotations==1);
+    assert(test_rate_schedule.tps==10 && test_rate_schedule.next_due_us==10100000);
+    set_clock(10050000); test_enabled=true; publish_a(); iteration();
+    assert(radio_rotations==1 && test_rate_schedule.tps==10);
+    batch=false; iteration();
+    assert(test_enabled && target_tps==3 && radio_rotations==2 && test_rate_schedule.tps==3);
+    reset(); set_clock(11000000); raw=true; target_tps=3; publish_a(); iteration();
+    assert(!test_enabled && target_tps==3 && test_rate_schedule.tps==100);
+}
+
+static void test_hid_during_radio_search(void) {
+    reset(); searching=true; publish_a(); iteration();
+    assert(hid_rotations==1 && !sends && !qa_pending() && packet_sequence==19);
+    searching=false; publish_a(); iteration();
+    assert(hid_rotations==2 && sends==1 && packet_sequence==20);
+}
+
 int main(void) {
     test_sensor_update_generation();
     test_runtime_packet();
@@ -648,6 +673,8 @@ int main(void) {
     test_hid_disconnect_after_first_acceptance();
     test_hid_partial_test_slot(); test_low_rate_fair_sharing(); test_exact_rates();
     test_in_mode_reanchors_and_mode_reset(); test_backoff_and_control_priority();
+    test_raw_pose_pacing();
+    test_hid_during_radio_search();
     puts("PASS real snapshot/encoders, latest-state ownership, immutable mirrors, partial receipts, actual consumer pose pacing and fair sharing");
     return 0;
 }
@@ -661,6 +688,7 @@ def build_source(source=None):
     header = (ROOT / "src/connection/esb.h").read_text()
     constants = "\n".join(re.findall(r"^#define (?:ESB_|SUB_PACKET_)[^\n]*", header, re.MULTILINE))
     constants += "\n" + "\n".join(re.findall(r"^#define SEND_RETRY_[^\n]*", source, re.MULTILINE))
+    constants += "\n" + re.search(r"^#define DC_BATCH_FUSION_TPS [^\n]*", source, re.MULTILINE)[0]
     utility = (ROOT / "src/util.c").read_text()
     test_mode = (ROOT / "src/system/test_mode.c").read_text()
     parts = [constants, PREFIX, function(utility, "q_fem"), function(utility, "q_epsilon"),
@@ -669,9 +697,11 @@ def build_source(source=None):
     end = source.index("\nstatic uint8_t get_server_constant_imu_id(", start)
     parts.append(source[start:end])
     parts.append(re.search(r"^#define TEST_MODE_RATE_QUANTUM_TPS [^\n]*", test_mode, re.MULTILINE)[0])
+    parts.append(function(test_mode, "test_mode_clamp_tps"))
     parts.append(function(test_mode, "test_mode_effective_tps"))
     parts.append(block(source, r"^static struct \{(?=\n\s*uint64_t next_due_us;)") + " test_rate_schedule;")
-    for name in ("test_rate_select_transport", "test_rate_schedule_sync", "test_rate_due", "test_rate_step",
+    parts.append(function(source, "connection_pose_rate_tps"))
+    for name in ("connection_pose_paced", "test_rate_select_transport", "test_rate_schedule_sync", "test_rate_due", "test_rate_step",
                  "test_rate_advance", "test_rate_stream_due", "test_rate_stream_advance"):
         parts.append(function(source, name))
     parts.append("#if defined(CONFIG_CONNECTION_RELAY)\n" + function(source, "connection_update_native_test_request") + "\n#endif")
@@ -689,10 +719,10 @@ def build_source(source=None):
     parts.append(function(source, "ping_build"))
     parts.append(function(source, "connection_service_ping"))
     thread = function(source, "connection_thread")
-    start = thread.index("\t\tbool in_test_mode =")
+    start = thread.index("\t\tbool channel_searching =")
     end = thread.rindex("\n\t}")
     parts.append("#define sensor_data_snapshot_capture capture_with_hook\n"
-                 + "static void iteration(void) { int64_t now=now_ms; bool radio_ready=esb_ready(); do {\n"
+                 + "static void iteration(void) { int64_t now=now_ms; bool radio_ready=esb_ready(), hid_ready=connection_hid_output_ready(); do {\n"
                  + thread[start:end] + "\n} while (0); }\n#undef sensor_data_snapshot_capture")
     return "\n\n".join(parts)
 

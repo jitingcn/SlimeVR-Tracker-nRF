@@ -105,6 +105,7 @@ void tdma_note_radio_busy(void);
 
 /** Print cumulative payload-admission counters for a field canary. */
 void tdma_print_stats(void);
+void tdma_print_stream_refusals(void);
 
 /**
  * Enable or disable TDMA at runtime.
@@ -172,7 +173,7 @@ bool tdma_window_quiet(uint32_t start, uint32_t width);
 bool tdma_layout_withdrawn(void);
 
 /** Receiver-assigned relay profile. It outlives transient TDMA disables
- * (re-sync, user TDMA off), but not a radio/network session reset. */
+ * for re-sync, but not a radio/network session reset. */
 uint8_t tdma_profile_get(void);
 /** A private (relay) layout is staged but not yet active. */
 bool tdma_profile_staged(void);

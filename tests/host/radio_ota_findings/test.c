@@ -99,6 +99,8 @@ static uint64_t test_wake_delay_us;
 static bool esb_ready(void) { return ready; }
 static bool tdma_ping_wake_delay_ms(uint32_t *delay) { *delay = window_delay; return guarded; }
 static bool test_mode_get(void) { return test_enabled; }
+static bool connection_get_data_collection(void) { return false; }
+static bool connection_get_data_collection_batch(void) { return false; }
 static uint64_t k_uptime_ticks(void) { return now_ms * 1000; }
 static uint64_t k_ticks_to_us_near64(uint64_t ticks) { return ticks; }
 static uint64_t test_rate_delay_us(uint64_t now) { return 1000000; }

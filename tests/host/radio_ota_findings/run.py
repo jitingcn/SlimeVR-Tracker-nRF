@@ -16,7 +16,7 @@ SRC = Path(os.environ.get("RADIO_OTA_SOURCE_ROOT", HERE.parents[2] / "src"))
 
 
 def function(source, name):
-    return block(source, rf"^(?:static )?(?:int64_t|uint16_t|int|void) {re.escape(name)}\([^;{{]*\)\s*\{{")
+    return block(source, rf"^(?:static )?(?:bool|int64_t|uint16_t|int|void) {re.escape(name)}\([^;{{]*\)\s*\{{")
 
 
 esb = (SRC / "connection/esb.c").read_text()
@@ -27,6 +27,7 @@ parts = [block(esb, r"^static struct \{(?=\n\tuint16_t minutes, token;)") + " wo
          function(esb, "esb_wom_reset"),
          function(esb, "esb_presence_reset"),
          function(esb, "esb_deinitialize"), function(esb, "esb_initialize"),
+         function(connection, "connection_pose_paced"),
          function(connection, "connection_next_deadline_ms"),
          function(connection, "connection_idle_wait"),
          block(header, r"^struct bootloader_settings \{") + ";",

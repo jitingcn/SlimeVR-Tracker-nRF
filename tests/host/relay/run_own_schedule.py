@@ -26,6 +26,7 @@ PREFIX=r'''
 #define TDMA_MAX_TRACKERS 16
 struct esb_payload {uint8_t data[23];};
 static uint8_t epoch=7;
+static const uint8_t tracker_id=2;
 static bool profile;
 static uint8_t tdma_profile_get(void){return profile;}
 static bool layout_stale,enabled=true,channel_wait_normal,server_time_synced=true;
@@ -68,6 +69,7 @@ int main(int argc,char **argv){
    p.data[9]=11;p.data[10]=cases[row].slot_ticks;
    own_trailer.pending=true;own_trailer.pending_total=relay_geometry_code(cases[row].direct,cases[row].repairs);
    own_trailer.pending_slot_ticks=cases[row].slot_ticks;own_trailer.pending_epoch=7;
+   own_trailer.pending_member_mask=1U<<tracker_id;
    layout_confirm_time=0;layout_confirm_seen=false;
    receive_schedule(&p,ESB_PONG_FLAG_NORMAL);
    assert(channel_found && stage_calls && updates==0 && resync==0);
@@ -84,6 +86,13 @@ int main(int argc,char **argv){
   p.data[8]=255;p.data[11]=8;receive_schedule(&p,ESB_PONG_FLAG_NORMAL);
   assert(layout_stale && !enabled && resync==1);
   assert(!control_seen && !control_member_history && !relayed_confirm_seen);
+ }else if(!strcmp(argv[1],"not-a-private-member")){
+  channel_wait_normal=true;channel_found=1;
+  p.data[8]=255;p.data[9]=0;
+  own_trailer.pending=true;own_trailer.pending_total=relay_geometry_code(11,5);
+  own_trailer.pending_slot_ticks=16;own_trailer.pending_member_mask=1;
+  receive_schedule(&p,ESB_PONG_FLAG_NORMAL);
+  assert(!channel_found && !enabled && resync==1 && stage_calls==1);
  }else if(!strcmp(argv[1],"same-epoch-recovery")){
   enabled=false;layout_stale=true;receive_schedule(&p,ESB_PONG_FLAG_NORMAL);
   assert(enabled && !layout_stale && updates==1);
@@ -106,5 +115,5 @@ with tempfile.TemporaryDirectory(prefix="relay-own-schedule-",dir="/tmp") as tmp
     subprocess.run(shlex.split(os.environ.get("CC","cc"))+[
         "-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-function",
         "-I"+str(ROOT/"src/connection"),"-g","-O1","-fsanitize=address,undefined",str(c),"-o",str(exe)],check=True)
-    for case in sys.argv[1:] or ("profile","private-bootstrap","private-width","unassigned","same-epoch-recovery","stage-before-withdraw","no-trailer-no-grant"):
+    for case in sys.argv[1:] or ("profile","private-bootstrap","private-width","unassigned","not-a-private-member","same-epoch-recovery","stage-before-withdraw","no-trailer-no-grant"):
         subprocess.run([str(exe),case],check=True)

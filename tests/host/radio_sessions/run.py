@@ -117,7 +117,7 @@ for name in ("esb_wom_reset", "esb_wom_receive", "esb_wom_process",
 registry = block(esb, r"^static const struct esb_remote_cmd esb_remote_cmds\[\] = \{", True)
 actual_handlers = ("esb_remote_cmd_shutdown", "esb_remote_cmd_data_collect_refuse_private",
                    "esb_remote_cmd_data_collect_on", "esb_remote_cmd_data_collect_batch_on", "esb_remote_cmd_data_collect_batch_off", "esb_remote_cmd_tcal_heated_start", "esb_remote_cmd_set_channel", "esb_remote_cmd_ota_query_info", "esb_remote_cmd_ota_abort", "esb_remote_cmd_ota_suppress")
-actual_handlers += ("esb_remote_cmd_reset_bat",)
+actual_handlers += ("esb_remote_cmd_reset_bat", "esb_remote_cmd_tdma_on", "esb_remote_cmd_tdma_off")
 for name in actual_handlers:
     commands.append(function(esb, name))
 for name in sorted(set(re.findall(r", (esb_remote_cmd_\w+)\}", registry)) - set(actual_handlers)):
@@ -237,6 +237,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-radio-sessions-") as directory:
     lifecycle += "\n" + "\n".join(function(connection, name) for name in (
         "connection_set_ota_suppressed", "connection_get_ota_suppressed",
         "connection_ota_suppression_active", "ping_build", "connection_service_ping", "connection_thread"))
+    lifecycle = function(connection, "connection_pose_paced") + "\n" + lifecycle
     suppression = connection[suppression_start:suppression_end]
     suppression += "\n" + "\n".join(function(connection, name) for name in (
         "connection_set_ota_suppressed", "connection_get_ota_suppressed",
@@ -302,10 +303,14 @@ int main(void) {
             "-I", str(temporary), "-I", str(SRC), "-I", str(HERE / "../raw_collection"),
             str(event_payload if name == "payload" else HERE / f"test_{name}.c"), "-lm", "-o", str(binary),
         ]
+        if name == "channels":
+            command.append("-Wno-unused-variable")  # Partial production state extraction.
         subprocess.run(command, check=True)
         subprocess.run([str(binary)], check=True)
         if name == "commands":
             subprocess.run(command + ["-DCONFIG_SENSOR_TCAL_HEATED=1"], check=True)
+            subprocess.run([str(binary)], check=True)
+            subprocess.run(command + ["-DCONFIG_CONNECTION_OVER_HID=1"], check=True)
             subprocess.run([str(binary)], check=True)
     if os.environ.get("RADIO_CASE") in (None, "ota_sync"):
         for name in ("ota_suppression", "ota_queue"):

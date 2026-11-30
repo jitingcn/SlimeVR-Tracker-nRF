@@ -662,9 +662,7 @@ static atomic_t data_collection_active;
 static atomic_t data_collection_batch_active;
 static uint16_t data_collection_batch_rate_hz;
 static int64_t dc_conn_error_start;
-/* While batch collection runs, fusion data only needs to keep the server
- * side minimally alive; 10 TPS leaves the radio almost fully to raw+TDMA.
- * 0 restores the built-in 100 TPS default on every batch exit path. */
+/* Leave most of the batch airtime to raw data. */
 #define DC_BATCH_FUSION_TPS 10U
 
 /*
@@ -957,7 +955,6 @@ int connection_set_data_collection(bool enable)
 		atomic_set(&data_collection_batch_active, 0);
 		data_collection_batch_rate_hz = 0;
 		sensor_set_batch_collect(false, 0.0f);
-		test_mode_set_target_tps(0);
 	}
 	if (!enable) atomic_set(&data_collection_active, 0);
 	if (enable && !was_active) connection_reset_raw_collection(true);
@@ -1011,7 +1008,6 @@ int connection_set_data_collection_batch(bool enable, uint16_t rate_hz)
 		atomic_set(&data_collection_batch_active, 0);
 		data_collection_batch_rate_hz = 0;
 		sensor_set_batch_collect(false, 0.0f);
-		test_mode_set_target_tps(0);
 	} else {
 		data_collection_batch_rate_hz = rate_hz;
 		if (!was_active) {
@@ -1019,7 +1015,6 @@ int connection_set_data_collection_batch(bool enable, uint16_t rate_hz)
 		}
 		atomic_set(&data_collection_batch_active, 1);
 		sensor_set_batch_collect(true, (float)rate_hz);
-		test_mode_set_target_tps(DC_BATCH_FUSION_TPS);
 		if (rate_hz == 0) LOG_INF("Batch data collection STARTED at accelerometer ODR");
 		else LOG_INF("Batch data collection STARTED at %u Hz", rate_hz);
 	}
@@ -1033,20 +1028,14 @@ int connection_set_data_collection_batch(bool enable, uint16_t rate_hz)
 
 void connection_stop_raw_collection(void)
 {
-	bool stopped = false;
 	k_mutex_lock(&raw_collection_lock, K_FOREVER);
 	if (connection_get_data_collection()) {
 		connection_set_data_collection(false);
-		stopped = true;
 	}
 	if (connection_get_data_collection_batch()) {
 		connection_set_data_collection_batch(false, 0);
-		stopped = true;
 	}
 	k_mutex_unlock(&raw_collection_lock);
-	if (stopped) {
-		test_mode_set(false);
-	}
 }
 #endif
 
@@ -1457,9 +1446,37 @@ static void connection_update_native_test_request(bool active, int64_t now)
 }
 #endif
 
+static bool connection_pose_paced(void)
+{
+	return test_mode_get() || connection_get_data_collection()
+		|| connection_get_data_collection_batch();
+}
+
+static uint16_t connection_pose_rate_tps(void)
+{
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	if (connection_get_data_collection_batch()) {
+		return test_mode_clamp_tps(DC_BATCH_FUSION_TPS);
+	}
+#endif
+	uint16_t test_tps = test_mode_effective_tps();
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	if (!test_tps && connection_get_data_collection()) {
+		return test_mode_clamp_tps(0);
+	}
+#endif
+	return test_tps;
+}
+
+int connection_pose_min_send_interval_ms(void)
+{
+	uint16_t tps = connection_pose_rate_tps();
+	return tps ? (1000U + tps / 2U) / tps : 1000U;
+}
+
 static void test_rate_schedule_sync(uint64_t now_us)
 {
-	uint16_t tps = test_mode_effective_tps();
+	uint16_t tps = connection_pose_rate_tps();
 	if (tps == 0) {
 		test_rate_schedule.tps = 0;
 		return;
@@ -1646,7 +1663,8 @@ static void composite_prepare_event(struct composite_builder *builder)
 }
 
 static uint8_t send_composite_or_single(struct composite_builder *builder, const sensor_data_capture_t *capture,
-                                      uint32_t ledger_tick, struct esb_source_guard *source)
+                                      uint32_t ledger_tick, struct esb_source_guard *source,
+                                      bool radio_ready)
 {
 	if (builder->n <= 0 || builder->n > ARRAY_SIZE(builder->types)) {
 		return 0;
@@ -1663,7 +1681,7 @@ static uint8_t send_composite_or_single(struct composite_builder *builder, const
 		return 0;
 	}
 
-	bool radio_selected = esb_ready();
+	bool radio_selected = radio_ready && esb_ready();
 	if (source && !radio_selected) {
 		esb_source_end(source);
 		return 0;
@@ -1825,7 +1843,7 @@ void connection_tracker_event_wake(void)
 static bool connection_send_tracker_event(void)
 {
 	struct tracker_event_tx event;
-	if (!esb_ready() || test_mode_get() || esb_ota_is_active()
+	if (!esb_ready() || connection_pose_paced() || esb_ota_is_active()
 		|| get_status(SYS_STATUS_CONNECTION_ERROR)
 		|| !tracker_events_select(k_uptime_get_32(), tracker_id, &event)) {
 		return false;
@@ -1871,7 +1889,8 @@ static int64_t connection_next_deadline_ms(int64_t now)
 		}
 	}
 	test_wake_delay_valid = false;
-	if (test_mode_get()) {
+	bool paced = connection_pose_paced();
+	if (paced) {
 		uint64_t now_us = k_ticks_to_us_near64(k_uptime_ticks());
 		test_wake_delay_us = test_rate_delay_us(now_us);
 		test_wake_delay_valid = true;
@@ -1880,7 +1899,7 @@ static int64_t connection_next_deadline_ms(int64_t now)
 			deadline = t_dl;
 		}
 	}
-	if (!test_mode_get()) {
+	if (!paced) {
 		/* Test mode only piggybacks events on scheduled poses. An already-due
 		 * event cannot shorten that wait or it would keep this thread spinning. */
 		if (esb_ready() && !esb_ota_is_active() && !get_status(SYS_STATUS_CONNECTION_ERROR)) {
@@ -2086,23 +2105,27 @@ static void connection_thread(void)
 		}
 
 		esb_process_ota_rx_queue();
-		if (esb_channel_search_poll(connection_get_ota_suppressed())) {
-			k_msleep(5);
-			continue;
+		bool channel_searching = esb_channel_search_poll(connection_get_ota_suppressed());
+		if (channel_searching) {
+			if (!hid_ready) {
+				k_msleep(5);
+				continue;
+			}
+			radio_ready = false;
 		}
 #if defined(CONFIG_TDMA_DIAGNOSTICS)
 		radio_capture_process();
 #endif
 
-		bool in_test_mode = test_mode_get();
 #if defined(CONFIG_CONNECTION_RELAY)
-		connection_update_native_test_request(in_test_mode, now);
+		connection_update_native_test_request(test_mode_get(), now);
 #endif
 		if (radio_ready && esb_relay_profile_lost()) {
 			tdma_profile_drop();
 		}
 		bool stream = radio_ready && tdma_profile_get();
-		test_rate_select_transport(stream, in_test_mode);
+		bool pose_paced = connection_pose_paced();
+		test_rate_select_transport(stream, pose_paced);
 		uint32_t stream_target = 0;
 		if (stream && !stream_clock_held) {
 			if (esb_relay_clock(true) != 0) {
@@ -2188,19 +2211,16 @@ static void connection_thread(void)
 
 			/* Disconnected radios must not send collection or sensor data. */
 			if (get_status(SYS_STATUS_CONNECTION_ERROR)) {
-				k_msleep(100);
-				continue;
+				if (!hid_ready) {
+					k_msleep(100);
+					continue;
+				}
+				radio_ready = false;
 			}
 
 
 #if CONFIG_CONNECTION_RAW_COLLECTION
-			/* Raw streams yield one admission to a due event; test mode may
-			 * only carry events on its scheduled real pose packet. */
-			if (connection_raw_collection_active() && connection_send_tracker_event()) {
-				continue;
-			}
-			/* Otherwise raw data retains its existing priority. */
-			if (connection_process_raw_data()) {
+			if (radio_ready && connection_process_raw_data()) {
 				continue;
 			}
 #endif
@@ -2226,7 +2246,7 @@ static void connection_thread(void)
 			if (!tdma_layout_get(&layout)) {
 				continue;
 			}
-			if (in_test_mode && !test_rate_stream_due(stream_target, layout.epoch)) {
+			if (pose_paced && !test_rate_stream_due(stream_target, layout.epoch)) {
 				/* Five ticks after the target clears source admission in
 				 * either supported slot width without skipping the control wake. */
 				if (!tdma_wait_network_tick(stream_target + 5U)) {
@@ -2235,19 +2255,18 @@ static void connection_thread(void)
 				continue;
 			}
 		}
-		bool test_send_due = !stream && in_test_mode
+		bool paced_send_due = !stream && pose_paced
 			&& test_rate_due(k_ticks_to_us_near64(k_uptime_ticks()));
-		bool quat_ready = stream || (in_test_mode ? test_send_due
+		bool quat_ready = stream || (pose_paced ? paced_send_due
 			: sensor_data_snapshot_qa_pending(&sensor_data_snapshot));
-		/* In test mode all low-frequency data rides the next target-rate
-		 * packet. Standalone sends would violate the configured ceiling. */
+		/* Put low-frequency fields on the next paced pose instead of a separate send. */
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-		bool mag_due = !in_test_mode && sensor_data_snapshot_m_pending(&sensor_data_snapshot)
+		bool mag_due = !pose_paced && sensor_data_snapshot_m_pending(&sensor_data_snapshot)
 			&& (now - last_mag_time >= 100);
 #endif
-		bool info_due = !in_test_mode && sensor_ids_set && (now - last_info_time >= 100);
-		bool status_due = !in_test_mode && (now - last_status_time >= 1000);
-		bool runtime_due = !in_test_mode && (now - last_runtime_time >= 1000);
+		bool info_due = !pose_paced && sensor_ids_set && now - last_info_time >= 100;
+		bool status_due = !pose_paced && now - last_status_time >= 1000;
+		bool runtime_due = !pose_paced && now - last_runtime_time >= 1000;
 
 		/* Low-frequency fields may always piggyback on a quat/test packet. */
 		bool info_soon = sensor_ids_set && (now - last_info_time > 100 - COMPOSITE_LOOKAHEAD_MS);
@@ -2292,7 +2311,7 @@ static void connection_thread(void)
 				int err = esb_source_write(&source, builder.event.packet, sizeof(builder.event.packet));
 				tracker_events_complete(builder.event.token, err == 0, k_uptime_get_32());
 				esb_source_end(&source);
-				if (err == 0 && in_test_mode) {
+				if (err == 0 && pose_paced) {
 					test_rate_schedule.pose_after_event = true;
 					test_rate_stream_advance(stream_target);
 				}
@@ -2301,9 +2320,9 @@ static void connection_thread(void)
 			}
 			sensor_data_capture_t capture;
 			sensor_data_snapshot_capture(&sensor_data_snapshot, &capture);
-			quat_ready = stream || (in_test_mode ? test_send_due : (capture.pending & SENSOR_STREAM_QA) != 0);
+			quat_ready = stream || (pose_paced ? paced_send_due : (capture.pending & SENSOR_STREAM_QA) != 0);
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-			mag_due = !in_test_mode && (capture.pending & SENSOR_STREAM_M)
+			mag_due = !pose_paced && (capture.pending & SENSOR_STREAM_M)
 				&& (now - last_mag_time >= 100);
 			bool mag_soon = (capture.pending & SENSOR_STREAM_M)
 				&& (now - last_mag_time > 100 - COMPOSITE_LOOKAHEAD_MS);
@@ -2313,7 +2332,7 @@ static void connection_thread(void)
 			bool info_wanted = info_due || info_soon;
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 			bool mag_wanted = mag_due || mag_soon;
-			bool pose_conflict = in_test_mode && (capture.pending & SENSOR_STREAM_QA) && mag_wanted;
+			bool pose_conflict = pose_paced && (capture.pending & SENSOR_STREAM_QA) && mag_wanted;
 #endif
 
 			if (quat_ready) {
@@ -2327,7 +2346,7 @@ static void connection_thread(void)
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 				bool mag_primary = (stream && mag_due
 					&& builder.sub_max < 2U + SUB_DATA_LEN_COMPACT + SUB_DATA_LEN_MAG)
-					|| (in_test_mode && mag_wanted
+					|| (pose_paced && mag_wanted
 					&& (!(capture.pending & SENSOR_STREAM_QA) || test_rate_schedule.mag_turn));
 				if (mag_primary && last_mag_time < last_info_time) {
 					info_first = false;
@@ -2344,7 +2363,7 @@ static void connection_thread(void)
 					composite_try_add_due(&builder, SUB_PACKET_INFO, true, &last_info_time, now);
 				}
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-				if (!in_test_mode) {
+				if (!pose_paced) {
 					composite_try_add_due(&builder, SUB_PACKET_QUAT_MAG, mag_wanted, &last_mag_time, now);
 				}
 #endif
@@ -2365,10 +2384,11 @@ static void connection_thread(void)
 			}
 
 			uint8_t primary = builder.types[0];
-			uint8_t accepted = send_composite_or_single(&builder, &capture, stream_target, stream ? &source : NULL);
+			uint8_t accepted = send_composite_or_single(&builder, &capture, stream_target,
+				stream ? &source : NULL, radio_ready);
 			/* Also releases preparation if packet construction rejected the pose. */
 			if (stream) esb_source_end(&source);
-			if (in_test_mode && (accepted & (1u << primary))) {
+			if (pose_paced && (accepted & (1u << primary))) {
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 				test_rate_schedule.mag_turn = pose_conflict && primary != SUB_PACKET_QUAT_MAG;
 #endif
@@ -2384,7 +2404,7 @@ static void connection_thread(void)
 			}
 			continue;
 		}
-		if (connection_send_tracker_event()) {
+		if (radio_ready && connection_send_tracker_event()) {
 			continue;
 		}
 		if (radio_ready) {
@@ -2396,6 +2416,10 @@ static void connection_thread(void)
 			}
 		}
 
+		if (channel_searching) {
+			k_msleep(5);
+			continue;
+		}
 		connection_idle_wait(now);
 	}
 }

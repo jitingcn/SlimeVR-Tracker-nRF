@@ -2112,7 +2112,8 @@ static void sensor_update_sensor_state(bool resting)
 #if CONFIG_SENSOR_TCAL_HEATED
 	calibrating = calibrating || sensor_tcal_heated_busy();
 #endif
-	bool in_test_mode = test_mode_get();
+	bool keep_awake = test_mode_get() || connection_get_data_collection()
+		|| connection_get_data_collection_batch();
 	bool ota_suppressed_now = esb_ota_is_active() || connection_get_ota_suppressed();
 	bool suspended = atomic_get(&main_suspended);
 	int64_t now_ms = k_uptime_get();
@@ -2134,7 +2135,7 @@ static void sensor_update_sensor_state(bool resting)
 		return;
 	}
 
-	if (!in_test_mode && !calibrating && !ota_suppressed_now && !suspended && resting) {
+	if (!keep_awake && !calibrating && !ota_suppressed_now && !suspended && resting) {
 		int64_t last_data_delta = now_ms - last_data_time;
 		bool wom_eligible = false;
 		if (sensor_mode < SENSOR_SENSOR_MODE_LOW_POWER
@@ -3434,7 +3435,7 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 
 	// Check if we need to force send based on time to maintain minimum packet rate
 	now = k_uptime_get();
-	int64_t min_interval = test_mode_min_send_interval_ms();
+	int64_t min_interval = connection_pose_min_send_interval_ms();
 	bool force_send_by_time = (now - last_sensor_send_time) >= min_interval;
 
 	bool relay_publication = tdma_profile_get() != 0;
@@ -3632,8 +3633,6 @@ static void sensor_loop_wait(int64_t time_begin)
 	}
 	sensor_window_wait_us += k_ticks_to_us_near64(k_uptime_ticks() - wait_begin_ticks);
 #else
-	// TODO: old behavior
-	//		led_clock_offset += time_delta;
 	if (time_delta > sensor_update_time_ms) {
 		k_yield();
 	} else {

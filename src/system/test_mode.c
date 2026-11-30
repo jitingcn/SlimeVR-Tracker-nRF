@@ -21,18 +21,13 @@ bool test_mode_get(void)
 	return atomic_get(&test_mode_active) != 0;
 }
 
-void test_mode_set(bool enable)
+void test_mode_user_set(bool enable)
 {
 	bool was_enabled = atomic_set(&test_mode_active, enable ? 1 : 0) != 0;
 	led_maintenance_publish(LED_OWNER_SYSTEM, enable);
 	if (was_enabled != enable) {
 		LOG_INF("Test mode %s", enable ? "ENABLED" : "DISABLED");
 	}
-}
-
-void test_mode_user_set(bool enable)
-{
-	test_mode_set(enable);
 	led_request_event(LED_OWNER_SYSTEM, led_request_id(), led_event_id(), LED_SUCCESS);
 }
 
@@ -49,12 +44,8 @@ uint16_t test_mode_get_target_tps(void)
 
 #define TEST_MODE_RATE_QUANTUM_TPS 10U
 
-uint16_t test_mode_effective_tps(void)
+uint16_t test_mode_clamp_tps(uint16_t tps)
 {
-	if (!test_mode_get()) {
-		return 0;
-	}
-	uint16_t tps = test_mode_get_target_tps();
 	if (tps == 0) {
 		tps = 1000U / TEST_MODE_MIN_SEND_INTERVAL_MS;
 	}
@@ -80,13 +71,7 @@ uint16_t test_mode_effective_tps(void)
 	return CLAMP(tps, 1U, max_tps);
 }
 
-int test_mode_min_send_interval_ms(void)
+uint16_t test_mode_effective_tps(void)
 {
-	uint16_t tps = test_mode_effective_tps();
-	if (tps == 0) {
-		return 1000; /* normal mode heartbeat */
-	}
-	/* Sensor-side heartbeat view only. Connection uses exact rational
-	 * scheduling, so this rounded value does not set the radio rate. */
-	return (int)((1000U + tps / 2U) / tps);
+	return test_mode_get() ? test_mode_clamp_tps(test_mode_get_target_tps()) : 0;
 }

@@ -70,11 +70,6 @@ int16_t ledger_window_detail, ledger_wait_lateness, ledger_repair_wait_lateness,
 #include "relay.h"
 #include "relay_radio.h"
 
-uint8_t last_reset = 0;
-bool esb_state = false;
-uint16_t led_clock = 0;
-uint32_t led_clock_offset = 0;
-
 int64_t connection_error_start_time = 0;
 static bool shutdown_requested = false;
 static bool pair_ack_pending = false; // True once step 1 is sent and we expect a receiver response
@@ -265,7 +260,6 @@ static int64_t last_tx_time = 0;
 static uint32_t ping_success_streak = 0; // consecutive success counter
 static bool ping_pending = false;
 static uint32_t maintenance_sent, maintenance_pong;
-static bool ping_failed = false;
 
 static uint32_t ping_failures = 0;
 static uint32_t ping_ctr_sent = 0;
@@ -547,16 +541,16 @@ static void esb_remote_cmd_tcal_heated_start(void)
 #endif
 }
 
-static void esb_remote_cmd_tdma_on(void)
+static int esb_remote_cmd_tdma_on(void)
 {
 	LOG_INF("Executing remote command: TDMA_ON");
-	tdma_user_set_enabled(true);
+	return tdma_user_set_enabled(true);
 }
 
-static void esb_remote_cmd_tdma_off(void)
+static int esb_remote_cmd_tdma_off(void)
 {
 	LOG_INF("Executing remote command: TDMA_OFF");
-	tdma_user_set_enabled(false);
+	return tdma_user_set_enabled(false);
 }
 
 static void esb_remote_cmd_test_mode_on(void)
@@ -797,7 +791,6 @@ static int esb_remote_cmd_data_collect_on(void)
 		led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_REJECTED);
 		return err;
 	}
-	test_mode_set(true);  // Prevent sleep during data collection
 	led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_SUCCESS);
 	return 0;
 }
@@ -821,7 +814,6 @@ static int esb_remote_cmd_data_collect_batch_on(void)
 		led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_REJECTED);
 		return err;
 	}
-	test_mode_set(true);  // Prevent sleep during data collection
 	led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_SUCCESS);
 	return 0;
 }
@@ -899,8 +891,8 @@ static const struct esb_remote_cmd esb_remote_cmds[] = {
 	{ESB_PONG_FLAG_TCAL_BOOT_OFF, "TCAL_BOOT_OFF", esb_remote_cmd_tcal_boot_off},
 	{ESB_PONG_FLAG_TCAL_ON, "TCAL_ON", esb_remote_cmd_tcal_on},
 	{ESB_PONG_FLAG_TCAL_OFF, "TCAL_OFF", esb_remote_cmd_tcal_off},
-	{ESB_PONG_FLAG_TDMA_ON, "TDMA_ON", esb_remote_cmd_tdma_on},
-	{ESB_PONG_FLAG_TDMA_OFF, "TDMA_OFF", esb_remote_cmd_tdma_off},
+	{ESB_PONG_FLAG_TDMA_ON, "TDMA_ON", NULL},
+	{ESB_PONG_FLAG_TDMA_OFF, "TDMA_OFF", NULL},
 	{ESB_PONG_FLAG_TEST_MODE_ON, "TEST_MODE_ON", esb_remote_cmd_test_mode_on},
 	{ESB_PONG_FLAG_TEST_MODE_OFF, "TEST_MODE_OFF", esb_remote_cmd_test_mode_off},
 #if CONFIG_CONNECTION_RAW_COLLECTION
@@ -1050,6 +1042,10 @@ static bool esb_remote_command_supported(uint8_t cmd)
 	case ESB_PONG_FLAG_DATA_COLLECT_BATCH_OFF:
 	case ESB_PONG_FLAG_DATA_COLLECT_METADATA:
 #endif
+#if !CONFIG_CONNECTION_TDMA
+	case ESB_PONG_FLAG_TDMA_ON:
+	case ESB_PONG_FLAG_TDMA_OFF:
+#endif
 #if !CONFIG_SENSOR_USE_MAGNETOMETER
 	case ESB_PONG_FLAG_MAG_ON:
 	case ESB_PONG_FLAG_MAG_OFF:
@@ -1058,7 +1054,7 @@ static bool esb_remote_command_supported(uint8_t cmd)
 	case ESB_PONG_FLAG_MAG_AUTO_ON:
 	case ESB_PONG_FLAG_MAG_AUTO_OFF:
 #endif
-#if !DFU_EXISTS || !CONFIG_CONNECTION_RAW_COLLECTION || !CONFIG_SENSOR_USE_MAGNETOMETER
+#if !DFU_EXISTS || !CONFIG_CONNECTION_RAW_COLLECTION || !CONFIG_SENSOR_USE_MAGNETOMETER || !CONFIG_CONNECTION_TDMA
 		return false;
 #endif
 	default:
@@ -1094,6 +1090,12 @@ static int esb_remote_command_execute(uint8_t cmd)
 	}
 	if (cmd == ESB_PONG_FLAG_RESET_BAT) {
 		return esb_remote_cmd_reset_bat();
+	}
+	if (cmd == ESB_PONG_FLAG_TDMA_ON) {
+		return esb_remote_cmd_tdma_on();
+	}
+	if (cmd == ESB_PONG_FLAG_TDMA_OFF) {
+		return esb_remote_cmd_tdma_off();
 	}
 #if CONFIG_CONNECTION_RAW_COLLECTION
 	if (cmd == ESB_PONG_FLAG_DATA_COLLECT_ON) {
@@ -1277,8 +1279,11 @@ static void esb_reset_receiver(void)
 {
 	channel_wait_normal = true;
 	atomic_set(&channel_found, false);
+	atomic_set(&channel_heard, false);
+	atomic_set(&channel_redirect_pending, false);
 	channel_confirmed = false;
 	channel_legacy_peer = false;
+	ping_channel_confirm_sent = false;
 	ping_pending = false;
 	esb_presence_reset();
 	esb_clear_time_sync_state();
@@ -1774,9 +1779,7 @@ void esb_print_link_status(void)
 		control_window_fail[0], control_window_fail[1], control_window_fail[2],
 		control_window_fail[3], control_window_fail[4], control_window_fail[5]);
 	printk("link: control_err ticks last=%d min=%d max=%d\n", control_err_last, control_err_min, control_err_max);
-	extern uint32_t tdma_stream_refused[5];
-	printk("link: TX_refused grant=%u quiet=%u early=%u late=%u dup=%u\n", tdma_stream_refused[0],
-		tdma_stream_refused[1], tdma_stream_refused[2], tdma_stream_refused[3], tdma_stream_refused[4]);
+	tdma_print_stream_refusals();
 	static const char *const states[] = {"healthy", "degraded", "lost"};
 	printk("link: state=%s own_age=%u heard_age=%d relayed_age=%d ping_failures=%u layout_stale=%u\n",
 		states[esb_link_state()], in.own_pong_age_ms,
@@ -1833,7 +1836,6 @@ static void esb_ping_timeout(int64_t now)
 	if (ping_pending && now >= ping_send_time
 	    && now - ping_send_time > (get_ping_interval_ms() - 100)) {
 		ping_pending = false;
-		ping_failed = true;
 		ping_success_streak = 0;
 		/* While peers relay our data and the receiver is audible, a lost own
 		 * PING is not a lost connection: never escalate toward shutdown. */
@@ -1937,7 +1939,6 @@ static void esb_receive_pong(const struct esb_payload *payload)
 			maintenance_pong++;
 		}
 		ping_pending = false;
-		ping_failed = false;
 		ping_failures = 0;
 		esb_conn_state = ESB_ST_PAIRED;
 		if (get_status(SYS_STATUS_CONNECTION_ERROR)) {
@@ -2213,7 +2214,9 @@ static void esb_receive_pong(const struct esb_payload *payload)
 			/* A running private receiver advertises its legacy member tuple too.
 			 * That tuple cannot enable acquisition at a private width. The
 			 * validated announcement staged above is the joiner's schedule. */
-			if (private_geometry && server_time_synced && channel_wait_normal) {
+			bool private_member = private_geometry
+				&& relay_member_slot(own_trailer.pending_member_mask, tracker_id) >= 0;
+			if (private_member && server_time_synced && channel_wait_normal) {
 				atomic_set(&channel_found, true);
 			}
 			bool private_width = (tdma_profile_get() && tdma_sticks == RELAY_SLOT_TICKS)
@@ -2221,6 +2224,9 @@ static void esb_receive_pong(const struct esb_payload *payload)
 								  && tdma_epoch == own_trailer.pending_epoch);
 			if (tdma_total == 0 || tdma_total > TDMA_MAX_TRACKERS || tdma_slot >= tdma_total
 				|| (tdma_sticks < 16 && !private_width)) {
+				if (!private_member) {
+					atomic_set(&channel_found, false);
+				}
 				layout_stale = true;
 				control_seen = false;
 				control_member_history = 0;
@@ -3168,6 +3174,7 @@ int esb_initialize(bool tx)
 	}
 	LOG_INF("ESB initialized, %sX mode", tx ? "T" : "R");
 	esb_initialized = true;
+	channel_search = false;
 	channel_wait_normal = true;
 	atomic_set(&channel_redirect_pending, false);
 	channel_confirmed = false;
@@ -3305,11 +3312,13 @@ int esb_set_pair(uint64_t addr)
 		led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(), LED_REJECTED);
 		return -EINVAL;
 	}
+	k_mutex_lock(&esb_radio_lock, K_FOREVER);
 	esb_reset_pair();
 	memcpy(paired_addr, &addr, sizeof(paired_addr));
 	tracker_events_session_changed();
 	LOG_INF("Paired");
 	int err = sys_write(PAIRED_ID, retained->paired_addr, paired_addr, sizeof(paired_addr));
+	k_mutex_unlock(&esb_radio_lock);
 	led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(),
 		err ? LED_PARTIAL : LED_SUCCESS);
 	return err;
@@ -3322,7 +3331,6 @@ void esb_pair(void)
 	set_status(SYS_STATUS_CONNECTION_ERROR, false);
 	connection_error_start_time = 0;
 	shutdown_requested = false;
-	ping_failed = false;
 	ping_pending = false;
 	// Reset time sync state
 	esb_clear_time_sync_state();
@@ -3386,6 +3394,9 @@ void esb_pair(void)
 #if USER_SHUTDOWN_ENABLED
 			// During pairing, only use connection timeout to decide shutdown
 			if (!shutdown_requested
+#if CONFIG_CONNECTION_OVER_HID
+				&& !get_status(SYS_STATUS_USB_CONNECTED)
+#endif
 #if CONFIG_SENSOR_USE_TCAL
 				&& !sensor_tcal_get_auto_calibration()
 #endif
@@ -3504,9 +3515,11 @@ int esb_clear_pair(void)
 
 int esb_user_pair(void)
 {
+	k_mutex_lock(&esb_radio_lock, K_FOREVER);
 	pairing_request = led_request_id();
 	esb_reset_pair();
 	led_request_event(LED_OWNER_RADIO, pairing_request, led_event_id(), LED_ACCEPTED);
+	k_mutex_unlock(&esb_radio_lock);
 	return 0;
 }
 
@@ -3574,7 +3587,6 @@ static int esb_queue_ping(const struct esb_payload *payload)
 			 || payload->data[7] == ESB_PING_FLAG_WOM_ERROR)
 			? ((uint16_t)payload->data[10] << 8) | payload->data[11] : 0;
 		ping_counter++;
-		ping_failed = false;
 		ping_pending = true;
 	}
 	irq_unlock(key);
@@ -4218,25 +4230,19 @@ int esb_write_relay(void)
 			err = esb_air_claim();
 		}
 		if (err == 0) {
-			if (length == 0) {
-				LEDGER_REPAIR_REASON(LEDGER_REFUSAL_EMPTY);
-				err = -EAGAIN;
-			} else {
-				unsigned key = irq_lock();
+			unsigned key = irq_lock();
 #ifdef CONFIG_RELAY_LEDGER_TIMING
-				ledger_repair_final_cycles = relay_cycle_now() - admitted_cycles;
+			ledger_repair_final_cycles = relay_cycle_now() - admitted_cycles;
 #endif
-				bool valid = tdma_repair_tx_valid(repair_slot, (uint8_t)length);
-				bool ready = valid && !layout_stale &&
-					!channel_wait_normal;
-				LEDGER_REPAIR_REASON(ready ? LEDGER_REFUSAL_QUEUE : LEDGER_REFUSAL_FINAL);
-				err = ready ? esb_write_payload(&tx_payload) : -EAGAIN;
-				if (err == 0) {
-					last_tx_time = k_uptime_get();
-					esb_start_queued_tx();
-				}
-				irq_unlock(key);
+			bool valid = tdma_repair_tx_valid(repair_slot, (uint8_t)length);
+			bool ready = valid && !layout_stale && !channel_wait_normal;
+			LEDGER_REPAIR_REASON(ready ? LEDGER_REFUSAL_QUEUE : LEDGER_REFUSAL_FINAL);
+			err = ready ? esb_write_payload(&tx_payload) : -EAGAIN;
+			if (err == 0) {
+				last_tx_time = k_uptime_get();
+				esb_start_queued_tx();
 			}
+			irq_unlock(key);
 			esb_air_release();
 		}
 		relay_repair_result(err);
@@ -4691,8 +4697,11 @@ static void esb_thread(void)
 		return;
 	}
 
-	// Read paired address from retained
-	memcpy(paired_addr, retained->paired_addr, sizeof(paired_addr));
+	k_mutex_lock(&esb_radio_lock, K_FOREVER);
+	if (!pairing_request && !paired_addr[0]) {
+		memcpy(paired_addr, retained->paired_addr, sizeof(paired_addr));
+	}
+	k_mutex_unlock(&esb_radio_lock);
 
 	if (IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH) && !IS_ENABLED(CONFIG_CLOCK_USE_LFXO)) {
 		/* LF_SYNTH must not be selected before the HFXO request succeeds. */
@@ -4711,18 +4720,19 @@ static void esb_thread(void)
 	}
 
 	while (1) {
+		if (!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING
 #if CONFIG_CONNECTION_OVER_HID
-		if (!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING && get_status(SYS_STATUS_USB_CONNECTED) == false
-			&& k_uptime_get() - 750 > start_time) // only automatically enter pairing while not
-												  // potentially communicating by usb
-#else
-		if (!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING)
+		    && (paired_addr[0] || pairing_request ||
+			(!get_status(SYS_STATUS_USB_CONNECTED) && k_uptime_get() - start_time > 750))
 #endif
+		)
 		{
 			esb_pair();
 			k_mutex_lock(&esb_radio_lock, K_FOREVER);
 			if (!radio_user_disabled && paired_addr[0] && esb_conn_state != ESB_ST_PAIRING) {
-				esb_initialize(true);
+				if (esb_initialize(true)) {
+					esb_conn_state = ESB_ST_PAIRING;
+				}
 			}
 			k_mutex_unlock(&esb_radio_lock);
 		}
@@ -4751,6 +4761,10 @@ static void esb_thread(void)
 #if USER_SHUTDOWN_ENABLED
 			if (!shutdown_requested && connection_error_start_time > 0
 				&& !connection_get_ota_suppressed()
+#if CONFIG_CONNECTION_OVER_HID
+				&& !get_status(SYS_STATUS_USB_CONNECTED)
+#endif
+				&& !connection_get_data_collection() && !connection_get_data_collection_batch()
 #if CONFIG_SENSOR_USE_TCAL
 				&& !sensor_tcal_get_auto_calibration()
 #endif
@@ -4803,13 +4817,12 @@ static void esb_thread(void)
 				int err = esb_remote_command_execute(executing_command);
 				key = irq_lock();
 				if (executing_generation == remote_command_generation) {
-					/* A batch rate refusal is final for this request. The PING
-					 * still echoes the actual rate, never the rejected rate.
-					 * A collection start refused during OTA or in the
-					 * relay profile cannot start later on its own. */
+					/* A refused collection start or TDMA off is final for this request.
+					 * The echo confirms delivery and carries the actual batch rate. */
 					bool consumed = err == 0 || (err == -EBUSY
 						&& (executing_command == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON
-						    || executing_command == ESB_PONG_FLAG_DATA_COLLECT_ON));
+						    || executing_command == ESB_PONG_FLAG_DATA_COLLECT_ON
+						    || executing_command == ESB_PONG_FLAG_TDMA_OFF));
 					remote_command_rejected = !consumed;
 					if (consumed) {
 						acked_remote_command = executing_command;

@@ -25,13 +25,6 @@
 
 #include <esb.h>
 
-#define LAST_RESET_LIMIT 10
-extern uint8_t last_reset;
-extern bool esb_state;
-
-extern uint16_t led_clock;
-extern uint32_t led_clock_offset;
-
 /* ---------------------------------------------------------------------------
  * RF channel storage encoding (retained/NVS byte).
  *
@@ -61,7 +54,6 @@ static inline uint8_t esb_rf_channel_decode(uint8_t stored)
 	}
 	return stored;
 }
-void esb_write_ack(uint8_t type);
 int clocks_start(void);
 void clocks_stop(void);
 void clocks_request_start(uint32_t delay_us);

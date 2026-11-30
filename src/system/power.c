@@ -449,6 +449,7 @@ bool sys_WOM_manual_pending(void)
 static bool sys_wom_vetoed(void)
 {
 	bool veto = esb_ota_is_active() || connection_get_ota_suppressed() ||
+		connection_get_data_collection() || connection_get_data_collection_batch() ||
 		test_mode_get() || get_status(SYS_STATUS_CALIBRATION_RUNNING) || main_imu_is_suspended();
 #if CONFIG_SENSOR_USE_TCAL
 	veto = veto || sensor_tcal_get_auto_calibration();

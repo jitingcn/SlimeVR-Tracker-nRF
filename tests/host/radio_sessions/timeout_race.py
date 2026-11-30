@@ -34,16 +34,16 @@ fixture = r'''
 #include <string.h>
 #define TX_ERROR_THRESHOLD 3
 #define ESB_ST_RECOVERING 2
-static bool ping_pending, ping_failed, accepted;
+static bool ping_pending, accepted;
 static uint32_t ping_failures, ping_success_streak, ping_counter;
 static int64_t ping_send_time, connection_error_start_time;
 static int esb_conn_state;
 static unsigned locked, deferred, action, logs;
 static void deliver(unsigned which) {
     if (which == 1 && ping_pending) {
-        ping_pending = false; ping_failed = false; ping_failures = 0; accepted = true;
+        ping_pending = false; ping_failures = 0; accepted = true;
     } else if (which == 2) {
-        ping_counter++; ping_send_time = 1000; ping_pending = true; ping_failed = false;
+        ping_counter++; ping_send_time = 1000; ping_pending = true;
     }
 }
 static void probe_interleaving(void) {
@@ -63,7 +63,7 @@ static void warning(const char *fmt, ...) { (void)fmt; assert(!locked); ++logs; 
 fixture += '#include "' + str(Path(__file__).resolve().parent / 'relay_off.h') + '"\n'
 fixture += '\n' + timeout + r'''
 static void reset(unsigned which) {
-    ping_pending = true; ping_failed = accepted = false;
+    ping_pending = true; accepted = false;
     ping_failures = ping_success_streak = ping_counter = 0;
     ping_send_time = connection_error_start_time = 0;
     esb_conn_state = 1; action = which; deferred = locked = logs = 0;
@@ -72,16 +72,16 @@ int main(int argc, char **argv) {
     bool all = argc == 1;
     if (all || strcmp(argv[1], "pong") == 0) {
         reset(1); esb_ping_timeout(1000);
-        assert((accepted && !ping_failed && ping_failures == 0)
-            || (!accepted && ping_failed && ping_failures == 1));
+        assert((accepted && ping_failures == 0)
+            || (!accepted && ping_failures == 1));
     }
     if (all || strcmp(argv[1], "replacement") == 0) {
         reset(2); esb_ping_timeout(1000);
-        assert(ping_counter == 1 && ping_send_time == 1000 && ping_pending && !ping_failed);
+        assert(ping_counter == 1 && ping_send_time == 1000 && ping_pending);
     }
     if (all || strcmp(argv[1], "timeout") == 0) {
         reset(0); ping_failures = 2; esb_ping_timeout(1000);
-        assert(!ping_pending && ping_failed && ping_failures == 3);
+        assert(!ping_pending && ping_failures == 3);
         assert(connection_error_start_time == 1000 && esb_conn_state == ESB_ST_RECOVERING && logs == 1);
         esb_ping_timeout(1000); assert(ping_failures == 3 && logs == 1);
     }

@@ -49,6 +49,8 @@ static uint8_t tdma_slot_index_init; /* used only before first dyn config */
 #define TDMA_UNPACK_TOTAL(p) ((uint8_t)(((p) >> 16) & 0x7Fu))
 #define TDMA_UNPACK_EPOCH(p) ((uint8_t)((p) >> 24))
 #define TDMA_UNPACK_FRAME(p) ((uint16_t)(TDMA_UNPACK_STICKS(p) * TDMA_UNPACK_TOTAL(p)))
+/* The private relay profile requires slots; this preference governs native TDMA. */
+static bool tdma_user_disabled;
 
 /* Staged layout (relay_protocol.h, "Staged layout activation"): announced
  * ahead, promoted by the first configuration snapshot at or after its
@@ -227,7 +229,7 @@ static void tdma_promote_staged(void)
 				tdma_active_geometry = tdma_staged_geometry;
 			}
 			atomic_set(&tdma_cfg_pack, (atomic_val_t)((staged & ~(TDMA_STAGED_BIT | TDMA_STAGED_UNASSIGNED))
-				| TDMA_ENABLED_BIT));
+				| ((!tdma_user_disabled || (staged & TDMA_PROFILE_BIT)) ? TDMA_ENABLED_BIT : 0U)));
 			atomic_set(&tdma_withdrawn, 0);
 		}
 		tdma_reset_admission_locked();
@@ -600,7 +602,7 @@ bool tdma_stream_next(uint32_t *target, bool *control_frame)
 }
 
 /* Stream refusals: no grant, quiet window, early, late, slot already sent. */
-uint32_t tdma_stream_refused[5];
+static uint32_t tdma_stream_refused[5];
 
 #if defined(__GNUC__) && !defined(__clang__)
 /* Attribute provenance: Round 1 scheduling and round 10 final-validation cohorts measured this group, not this attribute alone. Retain pending isolated A/B. */
@@ -993,6 +995,12 @@ void tdma_print_stats(void)
 	);
 }
 
+void tdma_print_stream_refusals(void)
+{
+	printk("link: TX_refused grant=%u quiet=%u early=%u late=%u dup=%u\n", tdma_stream_refused[0],
+		tdma_stream_refused[1], tdma_stream_refused[2], tdma_stream_refused[3], tdma_stream_refused[4]);
+}
+
 void tdma_set_enabled(bool enabled)
 {
 #if CONFIG_CONNECTION_TDMA
@@ -1057,7 +1065,15 @@ void tdma_session_reset(void)
 int tdma_user_set_enabled(bool enabled)
 {
 #if CONFIG_CONNECTION_TDMA
+	unsigned key = irq_lock();
+	if (!enabled && (tdma_profile_get() || tdma_profile_staged())) {
+		irq_unlock(key);
+		led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(), LED_REJECTED);
+		return -EBUSY;
+	}
+	tdma_user_disabled = !enabled;
 	tdma_set_enabled(enabled);
+	irq_unlock(key);
 	led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(), LED_SUCCESS);
 	return 0;
 #else
@@ -1134,9 +1150,11 @@ bool tdma_update_config(uint8_t slot_index, uint8_t total_slots, uint8_t slot_ti
 #if CONFIG_CONNECTION_TDMA
 	uint16_t frame_ticks = (uint16_t)slot_ticks * total_slots;
 	unsigned key = irq_lock();
-	bool newly_enabled = !(atomic_get(&tdma_cfg_pack) & TDMA_ENABLED_BIT);
-	atomic_set(&tdma_cfg_pack, (atomic_val_t)(TDMA_PACK(slot_index, slot_ticks, total_slots, epoch)
-		| TDMA_ENABLED_BIT));
+	uint32_t old = (uint32_t)atomic_get(&tdma_cfg_pack);
+	uint32_t next = TDMA_PACK(slot_index, slot_ticks, total_slots, epoch)
+		| (tdma_user_disabled ? 0U : TDMA_ENABLED_BIT);
+	bool newly_enabled = (next & TDMA_ENABLED_BIT) && !(old & TDMA_ENABLED_BIT);
+	atomic_set(&tdma_cfg_pack, (atomic_val_t)next);
 	atomic_set(&tdma_withdrawn, 0);
 	/* The legacy tuple cannot supersede a profile-1 join announcement,
 	 * even when both describe the same epoch. */
@@ -1146,20 +1164,19 @@ bool tdma_update_config(uint8_t slot_index, uint8_t total_slots, uint8_t slot_ti
 		atomic_set(&tdma_staged_pack, 0);
 	}
 
-	tdma_last_admitted_frame = UINT32_MAX;
-	tdma_repair_admitted_frame = UINT32_MAX;
-	tdma_last_admitted_pack = 0;
-	tdma_last_ping_frame = UINT32_MAX;
-	tdma_last_ping_pack = 0;
+	if (old != next) {
+		tdma_reset_admission_locked();
+	}
 	irq_unlock(key);
 	if (newly_enabled) {
 		LOG_INF("TDMA auto-enabled by receiver config");
 	}
 
-	LOG_INF("TDMA config: mode=ping_guard_v2 slot=%u/%u base_slot=%u frame=%u opportunity=%u TPS epoch=%u",
-		slot_index, total_slots, slot_ticks, frame_ticks,
-		frame_ticks > 0 ? 32768 / frame_ticks : 0,
-		epoch);
+	if (old != next) {
+		LOG_INF("TDMA config: mode=ping_guard_v2 slot=%u/%u base_slot=%u frame=%u opportunity=%u TPS epoch=%u",
+			slot_index, total_slots, slot_ticks, frame_ticks,
+			frame_ticks > 0 ? 32768 / frame_ticks : 0, epoch);
+	}
 #else
 	ARG_UNUSED(slot_index);
 	ARG_UNUSED(total_slots);
@@ -1198,8 +1215,9 @@ bool tdma_stage_config(uint8_t slot_index, uint8_t total_slots, uint8_t slot_tic
 				  | (profile ? TDMA_PROFILE_BIT : 0U) | TDMA_STAGED_BIT | (unassigned ? TDMA_STAGED_UNASSIGNED : 0U);
 	unsigned key = irq_lock();
 	/* The receiver keeps announcing a running profile for joiners. */
-	if ((uint32_t)atomic_get(&tdma_cfg_pack)
-	    == ((pack & ~(TDMA_STAGED_BIT | TDMA_STAGED_UNASSIGNED)) | TDMA_ENABLED_BIT)) {
+	if (!unassigned && (uint32_t)atomic_get(&tdma_cfg_pack)
+	    == ((pack & ~TDMA_STAGED_BIT)
+		| ((!tdma_user_disabled || profile) ? TDMA_ENABLED_BIT : 0U))) {
 		irq_unlock(key);
 		return true;
 	}

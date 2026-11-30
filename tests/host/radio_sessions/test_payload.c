@@ -34,7 +34,7 @@ static int esb_radio_lock;
 static void k_mutex_lock(int *lock, int timeout) { ++*lock; }
 static void k_mutex_unlock(int *lock) { assert(*lock > 0); --*lock; }
 static bool channel_wait_normal, channel_search;
-static atomic_t channel_redirect_pending, channel_found;
+static atomic_t channel_redirect_pending, channel_found, channel_heard;
 static bool channel_confirmed = true, channel_legacy_peer, ping_channel_confirm_sent;
 static bool esb_ota_is_active(void) { return false; }
 static inline int atomic_inc(atomic_t *value) { return __atomic_fetch_add(value, 1, __ATOMIC_SEQ_CST); }
@@ -66,7 +66,7 @@ static bool esb_initialized = true, server_time_synced, radio_user_disabled;
 extern bool clock_status;
 static int esb_conn_state = 1;
 static uint8_t tracker_id = 2, ping_counter = 7, ping_ctr_sent;
-static bool ping_pending, ping_failed;
+static bool ping_pending;
 static struct {
 	uint8_t type;
 	bool noack;
@@ -645,14 +645,13 @@ static void ping_publication(void)
 	reset();
 	hook_site = 0;
 	ping_pending = true;
-	ping_failed = false;
 	ping_ctr_sent = 41;
 	ping_send_time = now_ms - 200;
 	counter = ping_counter;
 	unsigned index = ping_history_idx;
 	queue_failures = 2;
 	assert(esb_write(ping, false, sizeof(ping)) == -ENOMEM);
-	assert(ping_pending && !ping_failed && ping_ctr_sent == 41);
+	assert(ping_pending && ping_ctr_sent == 41);
 	assert(ping_send_time == now_ms - 200 && ping_counter == counter && ping_history_idx == index);
 	puts("payload: PONG sees one complete PING and failed replacement preserves the pending PING");
 }

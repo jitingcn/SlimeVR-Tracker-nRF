@@ -110,6 +110,8 @@ static bool esb_ota_is_active(void) { return false; }
 static bool get_status(int status) { (void)status; return false; }
 static uint32_t tracker_events_deadline(uint32_t now) { return event_pending ? now : UINT32_MAX; }
 static bool test_mode_get(void) { return test_enabled; }
+static bool connection_get_data_collection(void) { return false; }
+static bool connection_get_data_collection_batch(void) { return false; }
 static bool sensor_data_snapshot_m_pending(const int *unused) { (void)unused; return m_pending; }
 /* The modeled kernel uses microsecond ticks; the network conversion is real. */
 static uint64_t k_ticks_to_us_near64(uint64_t ticks) { return ticks; }
@@ -156,10 +158,10 @@ static bool tdma_config_get(uint8_t *slot, uint8_t *width, uint16_t *frame) {
 ''']
 parts += [function(capture, name) for name in
           ("metric_index", "duration_bucket", "phase_bucket", "radio_capture_process")]
-parts += [function(connection, name) for name in ("connection_next_deadline_ms", "connection_idle_wait")]
+parts += [function(connection, name) for name in ("connection_pose_paced", "connection_next_deadline_ms", "connection_idle_wait")]
 start = connection.index("#if CONFIG_SENSOR_USE_MAGNETOMETER\n\t\tbool mag_due =")
 end = connection.index("\n\n", start)
-parts += ["static unsigned due_mask(int64_t now) {\n bool in_test_mode = test_mode_get();\n" + connection[start:end] + "\nreturn mag_due | (info_due << 1) | (status_due << 2) | (runtime_due << 3);\n}"]
+parts += ["static unsigned due_mask(int64_t now) {\n bool pose_paced = connection_pose_paced();\n" + connection[start:end] + "\nreturn mag_due | (info_due << 1) | (status_due << 2) | (runtime_due << 3);\n}"]
 parts += [r'''
 static void deadlines(void) {
     for (unsigned field = 0; field < 4; ++field) {

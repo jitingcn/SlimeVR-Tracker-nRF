@@ -435,6 +435,28 @@ static void session_retirement(void)
 	puts("PASS terminal session retirement clears private geometry, pending activation and grants");
 }
 
+static void manual_native_tdma(void)
+{
+	tdma_session_reset();
+	set_ticks(1000);
+	assert(tdma_update_config(2, 8, 16, 19) && tdma_is_enabled());
+	assert(tdma_user_set_enabled(false) == 0);
+	assert(tdma_update_config(3, 8, 16, 20) && !tdma_is_enabled());
+	assert(tdma_stage_config(3, 8, 16, 21, 1100));
+	set_ticks(1100);
+	assert(!tdma_profile_get() && tdma_get_config_epoch() == 21 && !tdma_is_enabled());
+
+	tdma_session_reset();
+	assert(tdma_update_config(2, 8, 16, 22) && !tdma_is_enabled());
+	assert(tdma_user_set_enabled(true) == 0 && tdma_is_enabled());
+	assert(tdma_stage_config(2, relay_geometry_code(11, 5), 16, 23, 1300));
+	assert(tdma_user_set_enabled(false) == -EBUSY && tdma_is_enabled());
+	set_ticks(1300);
+	assert(tdma_profile_get() && tdma_user_set_enabled(false) == -EBUSY && tdma_is_enabled());
+	tdma_session_reset();
+	puts("PASS manual native TDMA off persists through PONG, activation and session reset");
+}
+
 int main(void)
 {
 	(void)relay_geometry_make(&tdma_active_geometry, 11, 5, 16, 120);
@@ -453,5 +475,6 @@ int main(void)
 	staged_activation();
 	staged_no_mixed_layouts();
 	session_retirement();
+	manual_native_tdma();
 	return 0;
 }

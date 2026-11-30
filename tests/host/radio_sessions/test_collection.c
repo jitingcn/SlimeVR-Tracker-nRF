@@ -13,7 +13,6 @@ static bool sensor_diagnostics_maintenance_active(void) { return false; }
 #define atomic_clear(value) atomic_set(value, 0)
 #define LOG_INF(...) ((void)0)
 #define LOG_WRN(...) ((void)0)
-#define DC_BATCH_FUSION_TPS 10U
 #define RAW_META_MASK_ALL 0x3f
 #define ESB_RAW_META_TYPE 0x12
 #define RAW_PACKET_SIZE 52
@@ -55,18 +54,6 @@ static struct raw_imu_sample samples[16];
 static unsigned sample_count, calibration_captures;
 static void raw_retx_reset(int *requests) { *requests = 0; }
 static void k_msgq_purge(int *queue) { sample_count = 0; }
-static void test_mode_set_target_tps(unsigned tps) {}
-#ifndef main
-static bool test_mode_enabled;
-static unsigned test_mode_stops;
-static void test_mode_set(bool enable)
-{
-    test_mode_enabled = enable;
-    if (!enable) test_mode_stops++;
-}
-#else
-static void test_mode_set(bool enable);
-#endif
 struct raw_cal_snapshot { unsigned generation; };
 static struct raw_cal_snapshot raw_cal_snapshot;
 static void (*capture_hook)(void);
@@ -258,22 +245,12 @@ int main(void)
     assert(raw_cal_snapshot.generation == published + 2);
     test_single_restart_between_frames();
     test_batch_publication_after_session_observation();
-#ifndef main
     assert(connection_set_data_collection(true) == 0);
-    test_mode_enabled = true;
-    test_mode_stops = 0;
     connection_stop_raw_collection();
-    assert(!connection_raw_collection_active() && !test_mode_enabled && test_mode_stops == 1);
-
+    assert(!connection_raw_collection_active());
     assert(batch_request(true, 5) == 0);
-    test_mode_enabled = true;
     connection_stop_raw_collection();
-    assert(!connection_raw_collection_active() && !test_mode_enabled && test_mode_stops == 2);
-
-    test_mode_enabled = true;
-    connection_stop_raw_collection();
-    assert(test_mode_enabled && test_mode_stops == 2);
-#endif
+    assert(!connection_raw_collection_active());
     puts("collection: rejected/same-rate starts preserve metadata, queued data and partial integration");
     return 0;
 }

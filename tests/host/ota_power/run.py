@@ -107,7 +107,9 @@ parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION\n" + connection[raw_start:raw
                  "connection_set_data_collection", "connection_set_data_collection_batch",
                  "connection_stop_raw_collection")) +
              "\n#else\n" +
-             re.search(r"^union raw_ota_scratch raw_ota_scratch;", ota, re.MULTILINE).group() +
+             re.search(r"^union raw_ota_scratch raw_ota_scratch;", ota, re.MULTILINE).group() + "\n" +
+             "\n".join(function(connection, name) for name in (
+                 "connection_get_data_collection", "connection_get_data_collection_batch")) +
              "\n#endif")
 thread = function(connection, "connection_thread")
 loop = thread[thread.index("\twhile (1) {"):thread.index("\t\tesb_process_ota_rx_queue();")]

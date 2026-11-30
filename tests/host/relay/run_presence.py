@@ -60,10 +60,12 @@ static unsigned irq_lock(void){return 0;}
 static void irq_unlock(unsigned k){(void)k;}
 static bool esb_initialized=true,channel_search,channel_wait_normal,server_time_synced=true,layout_stale;
 static bool channel_confirmed=true,channel_legacy_peer,receiver_heard_seen,relayed_confirm_seen,ping_pending;
+static bool ping_channel_confirm_sent;
 static bool control_seen, stream_profile;
 static bool own_trailer_valid;
 static uint8_t control_member_history, control_epoch;
 static unsigned esb_conn_state=1,channel_redirect_pending,tracker_id=2,channel_found;
+static unsigned channel_heard;
 static unsigned presence_epoch=7,own_pong_length=23,receiver_heard_time,g_last_rx_raw_ticks=100000;
 static unsigned g_last_sync_timestamp,receiver_restart_detections,recovery_requests;
 static bool tdma_enabled=true;
@@ -136,7 +138,7 @@ PREFIX += r'''
 #define LOG_WRN(...) ((void)0)
 #define TX_ERROR_THRESHOLD 300
 static uint32_t own_pong_time;
-static bool own_pong_seen,ping_failed;
+static bool own_pong_seen;
 static int64_t ping_send_time;
 static unsigned get_ping_interval_ms(void){return 997;}
 static uint32_t esb_age_ms(uint32_t now,uint32_t then,bool seen){return seen?now-then:LINK_AGE_NEVER;}

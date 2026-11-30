@@ -19,7 +19,6 @@
 #define TEST_MODE_MIN_SEND_INTERVAL_MS 10
 
 bool test_mode_get(void);
-void test_mode_set(bool enable);
 void test_mode_user_set(bool enable); /* Explicit applied user result. */
 
 /* Target test packet rate in packets per second. Test mode treats this as
@@ -27,9 +26,9 @@ void test_mode_user_set(bool enable); /* Explicit applied user result. */
  * restores the built-in 100 TPS default. */
 void test_mode_set_target_tps(uint16_t tps);
 uint16_t test_mode_get_target_tps(void);
+/* Apply frame capacity; 0 requests the built-in rate. */
+uint16_t test_mode_clamp_tps(uint16_t tps);
 /* Capacity-clamped target TPS; 0 outside test mode. */
 uint16_t test_mode_effective_tps(void);
-/* Rounded sensor-side heartbeat interval; radio scheduling uses exact TPS. */
-int test_mode_min_send_interval_ms(void);
 
 #endif
