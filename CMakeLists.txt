@@ -177,11 +177,8 @@ set_source_files_properties(src/system/ota_ram_engine.c PROPERTIES
 target_sources(app PRIVATE ${app_sources})
 
 # IMU drivers
-if(CONFIG_SENSOR_DRV_ICM42688)
-  target_sources(app PRIVATE src/sensor/imu/ICM42688.c)
-endif()
-if(CONFIG_SENSOR_DRV_ICM42686)
-  target_sources(app PRIVATE src/sensor/imu/ICM42686.c)
+if(CONFIG_SENSOR_DRV_ICM42688 OR CONFIG_SENSOR_DRV_ICM42686)
+  target_sources(app PRIVATE src/sensor/imu/icm426xx.c)
 endif()
 if(CONFIG_SENSOR_DRV_ICM45686)
   target_sources(app PRIVATE src/sensor/imu/ICM45686.c)
@@ -192,11 +189,7 @@ endif()
 if(CONFIG_SENSOR_DRV_LSM6DSO)
   target_sources(app PRIVATE src/sensor/imu/LSM6DSO.c)
 endif()
-# LSM6DSM/DSO vtables call shared helpers defined in LSM6DSV.c (lsm_shutdown,
-# lsm_accel_read, …). Compile that TU whenever any LSM6 family DRV is on, even
-# if SENSOR_DRV_LSM6DSV=n — keep the Kconfig off so scan/vtable stay trimmed and
-# SENSOR_IMU_DRV_COUNT is not inflated.
-if(CONFIG_SENSOR_DRV_LSM6DSV OR CONFIG_SENSOR_DRV_LSM6DSM OR CONFIG_SENSOR_DRV_LSM6DSO)
+if(CONFIG_SENSOR_DRV_LSM6DSV)
   target_sources(app PRIVATE src/sensor/imu/LSM6DSV.c)
 endif()
 
@@ -234,6 +227,9 @@ if(CONFIG_SENSOR_DRV_MMC5603NJ)
 endif()
 if(CONFIG_SENSOR_DRV_MMC5983MA)
   target_sources(app PRIVATE src/sensor/mag/MMC5983MA.c)
+endif()
+if(CONFIG_SENSOR_DRV_QMC5883L OR CONFIG_SENSOR_DRV_QMC6309 OR CONFIG_SENSOR_DRV_QMC5883P)
+  target_sources(app PRIVATE src/sensor/mag/qmc_ext_filter.c)
 endif()
 if(CONFIG_SENSOR_DRV_QMC5883L)
   target_sources(app PRIVATE src/sensor/mag/QMC5883L.c)

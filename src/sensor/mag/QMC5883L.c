@@ -1,9 +1,9 @@
 #include <math.h>
-#include <string.h>
 
 #include <zephyr/logging/log.h>
 
 #include "QMC5883L.h"
+#include "qmc_ext_filter.h"
 #include "sensor/sensor_none.h"
 
 // QMC5883L 3-Axis Magnetic Sensor
@@ -50,10 +50,7 @@ static bool last_overflow = false;
 static int64_t oneshot_trigger_ms = 0;
 static bool oneshot_pending;
 static bool oneshot_failed;
-static uint8_t last_raw_sample[6];
-static bool last_raw_sample_valid = false;
-static int64_t last_mag_time_ms;
-static int32_t mag_period_ms = 50; // initial duplicate-suppression period until configured
+static struct qmc_ext_filter ext_filter = {.period_ms = 50};
 
 LOG_MODULE_REGISTER(QMC5883L, LOG_LEVEL_INF);
 
@@ -64,8 +61,7 @@ int qmc5883l_init(float period_s, float *actual_period_s)
 	oneshot_trigger_ms = 0;
 	oneshot_pending = false;
 	oneshot_failed = false;
-	last_raw_sample_valid = false;
-	last_mag_time_ms = 0;
+	ext_filter.valid = false;
 
 	int err = ssi_reg_write_byte(SENSOR_INTERFACE_DEV_MAG, QMC5883L_SET_RST, 0x01);
 	if (err) {
@@ -86,7 +82,7 @@ void qmc5883l_shutdown(void)
 	oneshot_trigger_ms = 0;
 	oneshot_pending = false;
 	oneshot_failed = false;
-	last_raw_sample_valid = false;
+	ext_filter.valid = false;
 	ssi_reg_write_byte(SENSOR_INTERFACE_DEV_MAG, QMC5883L_CTRL_1, QMC5883L_MODE_STANDBY);
 }
 
@@ -142,10 +138,10 @@ int qmc5883l_update_odr(float period_s, float *actual_period_s)
 	oneshot_trigger_ms = 0;
 	oneshot_pending = false;
 	oneshot_failed = false;
-	last_raw_sample_valid = false;
+	ext_filter.valid = false;
 
 	if (mode_code != QMC5883L_MODE_STANDBY) {
-		mag_period_ms = (int32_t)(period_s * 1000);
+		ext_filter.period_ms = (int32_t)(period_s * 1000);
 	}
 
 	*actual_period_s = period_s;
@@ -168,6 +164,7 @@ void qmc5883l_mag_oneshot(void)
 bool qmc5883l_mag_read(float m[3])
 {
 	bool was_oneshot = oneshot_pending;
+	bool ext_periodic = !was_oneshot && sensor_interface_get_spec(SENSOR_INTERFACE_DEV_MAG) == SENSOR_INTERFACE_SPEC_EXT;
 	if (oneshot_pending) {
 		if (oneshot_failed) {
 			oneshot_pending = false;
@@ -201,7 +198,7 @@ bool qmc5883l_mag_read(float m[3])
 		}
 		last_overflow = false;
 	}
-	if (!was_oneshot && sensor_interface_get_spec(SENSOR_INTERFACE_DEV_MAG) != SENSOR_INTERFACE_SPEC_EXT) {
+	if (!was_oneshot && !ext_periodic) {
 		uint8_t status = 0;
 		int err = ssi_reg_read_byte(SENSOR_INTERFACE_DEV_MAG, QMC5883L_STATUS, &status);
 		if (err) {
@@ -221,21 +218,9 @@ bool qmc5883l_mag_read(float m[3])
 		return false;
 	}
 
-	int64_t now = k_uptime_get();
-	if (!was_oneshot && sensor_interface_get_spec(SENSOR_INTERFACE_DEV_MAG) == SENSOR_INTERFACE_SPEC_EXT &&
-	    last_raw_sample_valid && memcmp(rawData, last_raw_sample, 6) == 0) {
-		if ((now - last_mag_time_ms) < (mag_period_ms + mag_period_ms / 10)) {
-			return false;
-		}
-		last_mag_time_ms += mag_period_ms;
-		if (now - last_mag_time_ms > mag_period_ms * 2) {
-			last_mag_time_ms = now;
-		}
-	} else {
-		last_mag_time_ms = now;
+	if (!qmc_ext_filter_accept(&ext_filter, rawData, ext_periodic, false)) {
+		return false;
 	}
-	memcpy(last_raw_sample, rawData, 6);
-	last_raw_sample_valid = true;
 	qmc5883l_mag_process(rawData, m);
 	return true;
 

@@ -6,8 +6,7 @@
 #include "sensor/imu/ICM42686.h"
 #include "sensor/imu/ICM42688.h"
 
-/* Link both complete production translation units. The direct-read fixture
- * supplies raw sense registers; section GC discards unused hardware paths. */
+/* Direct reads use modeled sense registers; the linked driver decodes both variants. */
 struct decoder {
 	int (*process)(uint16_t index, uint8_t *data, float a[3], float g[3]);
 	float accel_range;

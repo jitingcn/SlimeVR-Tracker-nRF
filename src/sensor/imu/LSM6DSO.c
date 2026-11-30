@@ -5,7 +5,7 @@
 #include <hal/nrf_gpio.h>
 
 #include "LSM6DSO.h"
-#include "LSM6DSV.h" // Common functions
+#include "lsm6dsx_io.h"
 #include "lsm6dsx_select.h"
 #include "../interface_internal.h"
 #include "sensor/sensor_none.h"
@@ -18,8 +18,17 @@
 
 static uint8_t accel_fs = DSO_FS_XL_16G;
 static uint8_t gyro_fs = DSO_FS_G_2000DPS;
+static float accel_sensitivity = 16.0f / 32768.0f;
+static float gyro_sensitivity = 0.070f;
+static uint8_t last_accel_mode = 0xff;
+static uint8_t last_gyro_mode = 0xff;
+static uint8_t last_accel_odr = 0xff;
+static uint8_t last_gyro_odr = DSO_ODR_OFF;
+static uint8_t unknown_tag_count;
 
 static float freq_scale = 1; // ODR is scaled by INTERNAL_FREQ_FINE
+
+#define LSM6DSO_UNKNOWN_TAG_RESYNC_THRESHOLD 4
 
 #define LSM6DSO_SHUB_XLDA_TIMEOUT_MS 80
 #define LSM6DSO_SHUB_OP_TIMEOUT_MS 20
@@ -43,8 +52,9 @@ int lsm6dso_init(
 		0x74
 	); // freeze register until done reading, increment register address during multi-byte access (BDU, IF_INC), INT
 	   // H_LACTIVE active low, PP_OD open-drain
-	last_accel_odr = 0xff; // reset last odr
-	last_gyro_odr = 0xff;  // reset last odr
+	last_accel_odr = 0xff;
+	last_gyro_odr = DSO_ODR_OFF;
+	unknown_tag_count = 0;
 	uint8_t internal_freq_fine;
 	int freq_err = ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_INTERNAL_FREQ_FINE, &internal_freq_fine);
 	if (freq_err) {
@@ -446,24 +456,78 @@ fail:
 }
 #endif
 
+static int lsm6dso_shutdown(void)
+{
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	lsm6dso_stop_and_restore(0, false);
+#endif
+	last_accel_odr = 0xff;
+	last_gyro_odr = DSO_ODR_OFF;
+	last_accel_mode = 0xff;
+	last_gyro_mode = 0xff;
+	unknown_tag_count = 0;
+	return lsm6dsx_reset();
+}
+
+static void lsm6dso_accel_read(float a[3])
+{
+	lsm6dsx_read_vector(LSM6DSX_OUTX_L_A, accel_sensitivity, false, a);
+}
+
+static void lsm6dso_gyro_read(float g[3])
+{
+	lsm6dsx_read_vector(LSM6DSX_OUTX_L_G, gyro_sensitivity, false, g);
+}
+
+static uint8_t lsm6dso_setup_DRDY(uint16_t threshold)
+{
+	uint8_t gyro_odr = last_gyro_mode == DSO_OP_MODE_G_HP ? last_gyro_odr : 0;
+	return lsm6dsx_setup_drdy(threshold, last_accel_odr, gyro_odr)
+		? NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW : 0;
+}
+
+static int lsm6dso_fifo_process(uint16_t index, uint8_t *data, float a[3], float g[3])
+{
+	const uint8_t *packet = data + index * PACKET_SIZE;
+	int result = lsm6dsx_decode_tagged_fifo(packet, accel_sensitivity, gyro_sensitivity, false, a, g);
+	if (result >= 0) {
+		unknown_tag_count = 0;
+		return result;
+	}
+
+	unknown_tag_count++;
+	LOG_DBG("Skipping FIFO packet with tag 0x%02X (unknown_count=%u)", packet[0] >> 3, unknown_tag_count);
+	if (unknown_tag_count >= LSM6DSO_UNKNOWN_TAG_RESYNC_THRESHOLD) {
+		sensor_gyro_report_discontinuity();
+		ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_FIFO_CTRL4, 0x00);
+		k_usleep(350);
+		ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_FIFO_CTRL4, 0x06);
+		k_usleep(350);
+		unknown_tag_count = 0;
+	}
+	return 1;
+}
+
 const sensor_imu_t sensor_imu_lsm6dso = {
 	*lsm6dso_init,
-	*lsm_shutdown,
+	*lsm6dso_shutdown,
 
 	*lsm6dso_update_fs,
 	*lsm6dso_update_odr,
 
 	*lsm6dso_fifo_read,
-	*lsm_fifo_process,
-	*lsm_accel_read,
-	*lsm_gyro_read,
-	*lsm_temp_read,
+	*lsm6dso_fifo_process,
+	*lsm6dso_accel_read,
+	*lsm6dso_gyro_read,
+	*lsm6dsx_temp_read,
 
-	*lsm_setup_DRDY,
+	*lsm6dso_setup_DRDY,
 	*lsm6dso_setup_WOM,
 
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	.ext_setup = lsm6dso_ext_setup,
+#else
+	.ext_setup = NULL,
 #endif
 };
 

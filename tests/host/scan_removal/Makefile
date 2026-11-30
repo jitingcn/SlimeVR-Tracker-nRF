@@ -91,12 +91,14 @@ $(MAG_SPI_TESTS): $(MAG_SPI_SOURCES) $(MAG_SPI_HEADERS) Makefile
 	$(CC) $(CPPFLAGS) $(MAG_SPI_CONFIG) $(CFLAGS) -ffunction-sections -fdata-sections \
 		$(MAG_SPI_SOURCES) $(LDFLAGS) -Wl,--gc-sections $(LDLIBS) -o $@
 
+QMC_FILTER := ../../../src/sensor/mag/qmc_ext_filter.c
+
 test_ext_dso: $(PROBE_SOURCES) $(PROBE_HEADERS) ../sensor_drivers/test_lsm6dso.c \
-		../../../src/sensor/imu/LSM6DSO.c ../../../src/sensor/imu/LSM6DSV.c \
+		../../../src/sensor/imu/LSM6DSO.c $(QMC_FILTER) $(QMC_FILTER:.c=.h) \
 		../../../src/sensor/mag/QMC6309.c ../../../src/sensor/sensor_none.c Makefile
 	$(CC) $(PROBE_CPPFLAGS) -DPROBE_DSO=1 $(CFLAGS) -ffunction-sections -fdata-sections \
-		$(PROBE_SOURCES) ../../../src/sensor/imu/LSM6DSO.c ../../../src/sensor/imu/LSM6DSV.c \
-		../../../src/sensor/mag/QMC6309.c ../../../src/sensor/sensor_none.c \
+		$(PROBE_SOURCES) ../../../src/sensor/imu/LSM6DSO.c \
+		../../../src/sensor/mag/QMC6309.c $(QMC_FILTER) ../../../src/sensor/sensor_none.c \
 		$(LDFLAGS) -Wl,--gc-sections -lm -o $@
 
 test_ext_dsv: $(PROBE_SOURCES) $(PROBE_HEADERS) ../sensor_drivers/test_lsm6dsv.c \

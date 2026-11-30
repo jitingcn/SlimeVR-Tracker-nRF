@@ -36,26 +36,16 @@ config SENSOR_DRV_LSM6DSM
 	bool "LSM6DSM family (DS3 / DSM)"
 	default y if !SENSOR_IMU_DRIVERS_MINIMAL
 	default n
-	help
-	  Shares helpers compiled from LSM6DSV.c (CMake pulls that TU in
-	  automatically). Enabling this alone does not enable SENSOR_DRV_LSM6DSV
-	  scan/vtable slots.
 
 config SENSOR_DRV_LSM6DSO
 	bool "LSM6DSO family (DSR / DSO)"
 	default y if !SENSOR_IMU_DRIVERS_MINIMAL
 	default n
-	help
-	  Shares helpers compiled from LSM6DSV.c (CMake pulls that TU in
-	  automatically). Enabling this alone does not enable SENSOR_DRV_LSM6DSV
-	  scan/vtable slots.
 
 config SENSOR_DRV_LSM6DSV
 	bool "LSM6DSV family (DSV / ISM330BX)"
 	default y if !SENSOR_IMU_DRIVERS_MINIMAL
 	default n
-	help
-	  Also provides shared LSM6 helpers used by LSM6DSM / LSM6DSO drivers.
 
 endmenu
 

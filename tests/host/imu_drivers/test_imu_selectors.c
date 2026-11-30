@@ -8,9 +8,6 @@
 #include "sensor/imu/ICM42686.h"
 #include "sensor/imu/ICM42688.h"
 
-uint8_t last_accel_mode = 0xff, last_gyro_mode = 0xff;
-uint8_t last_accel_odr = 0xff, last_gyro_odr = 0xff;
-float accel_sensitivity, gyro_sensitivity;
 void host_bus_reset(void);
 void host_bus_set_register(uint8_t, uint8_t);
 uint8_t host_bus_register(uint8_t);
@@ -26,6 +23,7 @@ struct lsm_case {
 	void (*fs)(float, float, float *, float *);
 	uint8_t ctrl1, ctrl2;
 	bool trimmed;
+	const sensor_imu_t *imu;
 };
 
 static void test_lsm(const struct lsm_case *d)
@@ -64,8 +62,13 @@ static void test_lsm(const struct lsm_case *d)
 		assert(d->init(0, .005f, .005f, &a, &g) == 0);
 		assert((host_bus_register(d->ctrl1) & 0x0c) == accel_codes[i]);
 		assert((host_bus_register(d->ctrl2) & 0x0c) == gyro_codes[i]);
-		assert(accel_sensitivity == ar / 32768.0f);
-		assert(gyro_sensitivity == 35.0f * gr / 1000000.0f);
+		float v[3];
+		host_bus_set_register(0x29, 0x40);
+		host_bus_set_register(0x23, 0x40);
+		d->imu->accel_read(v);
+		assert(v[0] == ar / 2);
+		d->imu->gyro_read(v);
+		assert(v[0] == 16384 * (35.0f * gr / 1000000.0f));
 	}
 	float a, g;
 	host_bus_reset();
@@ -82,6 +85,12 @@ static void test_lsm(const struct lsm_case *d)
 	assert(d->init(0, .0048f, .0048f, &a, &g) == 0);
 	assert((host_bus_register(d->ctrl1) & 0xf0) == 0x50);
 	close_period(a, d->trimmed ? .0048f / .85f : .0048f);
+
+	/* No pre-reset gyro ODR may leak into an init that requests sleep. */
+	host_bus_reset();
+	assert(d->imu->shutdown() == 0);
+	assert(d->init(0, .005f, INFINITY, &a, &g) == 0);
+	assert((host_bus_register(d->ctrl2) & 0xf0) == 0);
 }
 
 static void test_lsm_low_rate_rounding(const struct lsm_case *d)
@@ -179,8 +188,12 @@ static void test_icm_external_clock(
 
 int main(void)
 {
-	const struct lsm_case dsm = {lsm6dsm_init, lsm6dsm_update_fs, LSM6DSM_CTRL1, LSM6DSM_CTRL2, false};
-	const struct lsm_case dso = {lsm6dso_init, lsm6dso_update_fs, LSM6DSO_CTRL1, LSM6DSO_CTRL2, true};
+	const struct lsm_case dsm = {
+		lsm6dsm_init, lsm6dsm_update_fs, LSM6DSM_CTRL1, LSM6DSM_CTRL2, false, &sensor_imu_lsm6dsm,
+	};
+	const struct lsm_case dso = {
+		lsm6dso_init, lsm6dso_update_fs, LSM6DSO_CTRL1, LSM6DSO_CTRL2, true, &sensor_imu_lsm6dso,
+	};
 	test_lsm(&dsm);
 	test_lsm(&dso);
 	test_lsm_low_rate_rounding(&dsm);

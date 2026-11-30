@@ -107,6 +107,14 @@ void sensor_interface_ext_configure(const sensor_ext_ssi_t *ext)
 	(void)ext;
 }
 
+const sensor_ext_ssi_t *sensor_interface_ext_get(void) { return NULL; }
+
+int imu_none_ext_setup(enum sensor_ext_mode mode)
+{
+	(void)mode;
+	return -1;
+}
+
 int ssi_reg_write_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t value)
 {
 	(void)dev;

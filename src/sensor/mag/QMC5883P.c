@@ -1,9 +1,9 @@
 #include <math.h>
-#include <string.h>
 
 #include <zephyr/logging/log.h>
 
 #include "QMC5883P.h"
+#include "qmc_ext_filter.h"
 #include "sensor/sensor_none.h"
 
 // QMC5883P Rev E (QST-PD-B002-22). Register plumbing follows QMC6309.c; the
@@ -81,13 +81,7 @@ static const float sensitivity = 1 / 3750.0f;
 static uint8_t last_state = CONFIG_UNKNOWN;
 static bool last_overflow = false;
 static int64_t oneshot_trigger_ms = 0;
-// In normal mode the data registers retain the previous sample; byte equality
-// is a duplicate heuristic, not proof of sample identity. Only the external
-// interface path needs it because it has no status read (same as QMC6309).
-static uint8_t last_raw_sample[6];
-static bool last_raw_sample_valid = false;
-static int64_t last_mag_time_ms;
-static int32_t mag_period_ms = 10; // default 100Hz
+static struct qmc_ext_filter ext_filter = {.period_ms = 10};
 
 LOG_MODULE_REGISTER(QMC5883P, LOG_LEVEL_INF);
 
@@ -95,8 +89,7 @@ int qmc5883p_init(float period_s, float *actual_period_s)
 {
 	last_state = CONFIG_UNKNOWN;
 	last_overflow = false;
-	last_raw_sample_valid = false;
-	last_mag_time_ms = 0;
+	ext_filter.valid = false;
 	// update_odr writes 0x29 = 0x06 -> 0x0B = 0x08 -> 0x0A config.
 	int err = qmc5883p_update_odr(period_s, actual_period_s);
 	return (err < 0 ? err : 0);
@@ -105,7 +98,7 @@ int qmc5883p_init(float period_s, float *actual_period_s)
 void qmc5883p_shutdown(void)
 {
 	last_state = CONFIG_UNKNOWN;
-	last_raw_sample_valid = false;
+	ext_filter.valid = false;
 	// Issue a soft reset, then explicitly write the cleared CTRL2 value.
 	ssi_reg_write_byte(SENSOR_INTERFACE_DEV_MAG, QMC5883P_CTRL_REG_2, SOFT_RESET_MASK);
 	ssi_reg_write_byte(SENSOR_INTERFACE_DEV_MAG, QMC5883P_CTRL_REG_2, SOFT_RESET_CLEAR);
@@ -151,7 +144,7 @@ int qmc5883p_update_odr(float period_s, float *actual_period_s)
 
 	uint8_t previous_state = last_state;
 	last_state = CONFIG_UNKNOWN;
-	last_raw_sample_valid = false;
+	ext_filter.valid = false;
 
 	// Enter a running mode through suspend, including when a previous
 	// operation may have changed the mode despite returning an error.
@@ -180,7 +173,7 @@ int qmc5883p_update_odr(float period_s, float *actual_period_s)
 	last_state = config_code;
 
 	if (mode_code != MODE_SUSPEND) {
-		mag_period_ms = (int32_t)(period_s * 1000);
+		ext_filter.period_ms = (int32_t)(period_s * 1000);
 	}
 
 	*actual_period_s = period_s;
@@ -277,23 +270,9 @@ bool qmc5883p_mag_read(float m[3])
 		}
 	}
 	last_overflow = false;
-	if (ext) {
-		// External periodic reads lack status. Retain the duplicate heuristic:
-		// reject byte-identical readings until the period plus 10% expires.
-		int64_t now = k_uptime_get();
-		if (last_raw_sample_valid && memcmp(rawData, last_raw_sample, 6) == 0) {
-			// Round up: a 5 ms period still needs a nonzero margin.
-			if (now - last_mag_time_ms < mag_period_ms + (mag_period_ms + 9) / 10)
-				return false;
-			// Advance one cached period; resynchronize to now only when far behind.
-			last_mag_time_ms += mag_period_ms;
-			if (now - last_mag_time_ms > mag_period_ms * 2)
-				last_mag_time_ms = now;
-		} else {
-			last_mag_time_ms = now;
-		}
-		memcpy(last_raw_sample, rawData, 6);
-		last_raw_sample_valid = true;
+	// Round up so the 5 ms ODR period still has a nonzero margin.
+	if (ext && !qmc_ext_filter_accept(&ext_filter, rawData, true, true)) {
+		return false;
 	}
 	qmc5883p_mag_process(rawData, m);
 	return true;

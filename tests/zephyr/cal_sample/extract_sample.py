@@ -60,7 +60,7 @@ for name in (
 for text, names in (
     (dsv, (
         "lsm_ext_invalidate_fifo", "lsm_ext_fifo_packet", "lsm_ext_settle", "lsm_ext_stop_continuous",
-        "lsm_fifo_resync", "lsm_fifo_read", "lsm_decode_accel", "lsm_decode_gyro", "lsm_fifo_process",
+        "lsm_fifo_resync", "lsm_fifo_read", "lsm_fifo_process",
     )),
     (dso, ("lsm6dso_fifo_read",)),
 ):

@@ -10,6 +10,7 @@
 #include "sensor/interface_internal.h"
 #include "sensor/imu/LSM6DSV.h"
 #include "sensor/imu/LSM6DSO.h"
+#include "sensor/imu/lsm6dsx_io.h"
 
 /* Extracted production code uses real Zephyr queues, atomics, spinlocks and
  * scheduling. Only logging/watchdog and the elementary motion predicate are
