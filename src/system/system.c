@@ -1717,11 +1717,31 @@ int sys_enter_dfu(bool ota)
 void sys_skip_dfu(void)
 {
 #if ADAFRUIT_BOOTLOADER
+	unsigned int key = irq_lock();
 	if (NRF_POWER->GPREGRET == 0) {
-		NRF_POWER->GPREGRET = ADAFRUIT_DFU_MAGIC_SKIP; // Skip DFU
+		NRF_POWER->GPREGRET = ADAFRUIT_DFU_MAGIC_SKIP;
 	}
+	irq_unlock(key);
 #endif
 }
+
+#if ADAFRUIT_BOOTLOADER
+static void dfu_skip_expire(struct k_timer *timer)
+{
+	ARG_UNUSED(timer);
+	sys_skip_dfu();
+}
+
+static K_TIMER_DEFINE(dfu_skip_timer, dfu_skip_expire, NULL);
+
+static int dfu_skip_init(void)
+{
+	k_timer_start(&dfu_skip_timer, K_MSEC(500), K_NO_WAIT);
+	return 0;
+}
+
+SYS_INIT(dfu_skip_init, APPLICATION, 99);
+#endif
 
 void sys_reset_mode(uint8_t mode)
 {

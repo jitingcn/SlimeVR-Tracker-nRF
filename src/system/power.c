@@ -158,19 +158,6 @@ static void sys_disconnect_interface_pins(void)
 #endif
 }
 
-#if ADAFRUIT_BOOTLOADER
-static void disable_dfu_thread(void *p1, void *p2, void *p3)
-{
-	ARG_UNUSED(p1);
-	ARG_UNUSED(p2);
-	ARG_UNUSED(p3);
-	sys_skip_dfu();
-}
-
-/* Keep the 500 ms boot deadline independent of power requests and I2C. */
-K_THREAD_DEFINE(disable_DFU_thread_id, 128, disable_dfu_thread, NULL, NULL, NULL, DISABLE_DFU_THREAD_PRIORITY, 0, 500);
-#endif
-
 #define IS_TRACKER_SENSOR_NODE(node)                                                                   \
 	((DT_NODE_EXISTS(DT_NODELABEL(imu)) && DT_SAME_NODE(node, DT_NODELABEL(imu))) ||                \
 	 (DT_NODE_EXISTS(DT_NODELABEL(imu_spi)) && DT_SAME_NODE(node, DT_NODELABEL(imu_spi))) ||        \

@@ -17,7 +17,6 @@
 #define SENSOR_LOOP_THREAD_PRIORITY 7
 /* PWM STOPPED waits must not block sensor sampling or the power shutdown timeout. */
 #define LED_THREAD_PRIORITY 10
-#define DISABLE_DFU_THREAD_PRIORITY 6
 /* Below the sensor loop (7): the battery poll bitbangs the nPM1300 over
  * gpio-i2c (busy-wait), which would otherwise stall the sensor loop. */
 #define POWER_THREAD_PRIORITY 9

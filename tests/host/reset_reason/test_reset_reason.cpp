@@ -80,7 +80,6 @@ static void tracker_events_schedule_boot(bool wake, bool watchdog)
 #define DT_NODE_HAS_PROP(...) 0
 #define BUTTON_EXISTS 1
 #define USER_SHUTDOWN_ENABLED 0
-static void sys_skip_dfu(void) {}
 #ifndef CONFIG_USER_EXTRA_ACTIONS
 #define CONFIG_USER_EXTRA_ACTIONS 0
 #endif
@@ -129,6 +128,19 @@ static unsigned int irq_lock()
 	return 0;
 }
 static void irq_unlock(unsigned int) { assert(locked); locked = false; }
+struct k_timer { void (*expire)(k_timer *); };
+#define K_TIMER_DEFINE(name, expire, stop) k_timer name = {expire}
+#define K_MSEC(ms) (ms)
+#define K_NO_WAIT 0
+static k_timer *dfu_timer;
+static unsigned dfu_delay_ms;
+static void k_timer_start(k_timer *timer, unsigned duration, unsigned period)
+{
+	assert(current_stage == APPLICATION && current_priority >= CONFIG_APPLICATION_INIT_PRIORITY);
+	assert(!dfu_timer && !locked && period == 0);
+	dfu_timer = timer;
+	dfu_delay_ms = duration;
+}
 struct arch_esf { struct { uint32_t pc; } basic; };
 #define __noinit
 static void __DMB() {}
@@ -241,10 +253,31 @@ int main(int argc, char **argv)
 	assert(boot_schedules[0].wake == expected_wake);
 	assert(boot_schedules[0].watchdog == expected_watchdog);
 #endif
+	unsigned startup_marker = marker;
 #if CONFIG_TASK_WDT
-	assert(registers.GPREGRET == (marker >= 0xD0 && marker <= 0xDE ? 0 : marker));
+	if (marker >= 0xD0 && marker <= 0xDE) startup_marker = 0;
+#endif
+#if ADAFRUIT_BOOTLOADER
+	if (counted_pin && startup_marker == 0) startup_marker = ADAFRUIT_DFU_MAGIC_SKIP;
+#endif
+	assert(registers.GPREGRET == startup_marker);
+
+#if ADAFRUIT_BOOTLOADER
+	assert(dfu_timer && dfu_delay_ms == 500);
+	registers.GPREGRET = 0;
+	dfu_timer->expire(dfu_timer);
+	assert(registers.GPREGRET == ADAFRUIT_DFU_MAGIC_SKIP && !locked);
+	for (unsigned pending : {0x57u, 0xA8u, 0x4Eu, 0xE3u, 0xD3u}) {
+		registers.GPREGRET = 0;
+		inject_marker = pending;
+		dfu_timer->expire(dfu_timer);
+		assert(registers.GPREGRET == pending && !locked);
+	}
+	inject_marker = 0;
 #else
-	assert(registers.GPREGRET == marker);
+	assert(!dfu_timer && dfu_delay_ms == 0);
+	sys_skip_dfu();
+	assert(registers.GPREGRET == startup_marker);
 #endif
 #if ADAFRUIT_FAULT_RECOVERY
 	/* Real public API remains functional with CONFIG_TASK_WDT disabled. */
