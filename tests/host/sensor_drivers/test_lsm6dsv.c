@@ -1,5 +1,6 @@
 #include <assert.h>
 #include <errno.h>
+#include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -1212,6 +1213,21 @@ static void test_hp_minimum_rate(void)
 	assert((hw.registers[LSM6DSV_CTRL2] & 0x0f) == ODR_OFF);
 }
 
+static void test_gyro_standby_odr(void)
+{
+	reset_model(false, false);
+	float accel, gyro;
+	assert(lsm_init(0, 0.005f, INFINITY, &accel, &gyro) == 0);
+	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_SLEEP << 4 | ODR_OFF));
+	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == ODR_240Hz && gyro == 0.0f);
+
+	assert(lsm_update_odr(0.005f, 0.005f, &accel, &gyro) == 0);
+	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_HP << 4 | ODR_240Hz));
+	assert(lsm_update_odr(0.005f, INFINITY, &accel, &gyro) == 0);
+	assert(hw.registers[LSM6DSV_CTRL2] == (OP_MODE_G_SLEEP << 4 | ODR_240Hz));
+	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == ODR_240Hz && gyro == 0.0f);
+}
+
 static void test_consecutive_unknown_tags(void)
 {
 	reset_model(false, false);
@@ -1299,6 +1315,7 @@ int main(void)
 	test_group_failure_output();
 	test_consecutive_unknown_tags();
 	test_hp_minimum_rate();
+	test_gyro_standby_odr();
 	test_nack(false);
 	test_nack(true);
 	test_configuration_failfast();

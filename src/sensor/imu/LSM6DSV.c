@@ -412,7 +412,8 @@ int lsm_update_odr(float accel_period_s, float gyro_period_s, float *accel_actua
 	} else if (gyro_period_s == INFINITY) // sleep
 	{
 		gyro_mode = OP_MODE_G_SLEEP;
-		gyro_odr_bits = last_gyro_odr; // using last ODR
+		if (last_gyro_odr != 0xff)
+			gyro_odr_bits = last_gyro_odr;
 		gyro_period_s = 0;
 	} else {
 		gyro_mode = OP_MODE_G_HP;
