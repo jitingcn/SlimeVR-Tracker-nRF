@@ -36,6 +36,7 @@ static struct {
     int16_t battery_pptt_curve[18];
     int16_t max_battery_pptt, min_battery_pptt, battery_pptt_saved;
     uint64_t battery_runtime_sum, battery_runtime_saved, battery_uptime_latest;
+    uint64_t battery_interval_pending_runtime;
 } retained_data, *const retained = &retained_data;
 static uint64_t ticks;
 static uint64_t k_uptime_ticks(void) { return ticks; }
@@ -214,10 +215,32 @@ int main(int argc, char **argv)
         sys_update_battery_tracker(9000, false);
         assert(write_calls == 3);
         assert(retained->battery_pptt_saved == 9000);
-        assert(retained->battery_runtime_saved == 312000);
-        assert(interval(18).cycles == 2 && interval(18).runtime == 702000);
+        assert(retained->battery_runtime_saved == 310000);
+        assert(interval(18).cycles == 2 && interval(18).runtime == 700000);
         sys_update_battery_tracker(9000, false);
         assert(write_calls == 3 && interval(18).cycles == 2);
+    } else if (!strcmp(argv[1], "retry_crossed")) {
+        setup_discharge();
+        write_error = -EIO;
+        sys_update_battery_tracker(9000, false);
+        for (int pptt = 8950; pptt > 8500; pptt -= 50) {
+            ticks += 30000;
+            sys_update_battery_tracker(pptt, false);
+        }
+        assert(retained->battery_pptt_saved == 9500);
+        assert(retained->battery_interval_pending_runtime == 300000);
+        /* A warm reboot restarts the uptime clock, retaining the interval. */
+        retained->battery_uptime_latest = 0;
+        ticks = 0;
+        last_saved_pptt = -1;
+        write_error = 0;
+        ticks += 30000;
+        sys_update_battery_tracker(8500, false);
+        assert(retained->battery_pptt_saved == 8500);
+        assert(retained->battery_runtime_saved == 610000);
+        assert(retained->battery_interval_pending_runtime == 0);
+        assert(interval(18).cycles == 1 && interval(18).runtime == 300000);
+        assert(interval(17).cycles == 1 && interval(17).runtime == 300000);
     } else if (!strcmp(argv[1], "short")) {
         setup_discharge();
         ticks = 299999;
@@ -226,6 +249,21 @@ int main(int argc, char **argv)
         ticks++;
         sys_update_battery_tracker(9000, false);
         assert(write_calls == 1 && retained->battery_pptt_saved == 9000);
+    } else if (!strcmp(argv[1], "short_crossed")) {
+        setup_discharge();
+        ticks = 100000;
+        last_saved_pptt = 9000;
+        for (int pptt = 9000; pptt >= 8500; pptt -= 50) {
+            sys_update_battery_tracker(pptt, false);
+            ticks += 10000;
+        }
+        assert(write_calls == 0 && retained->battery_pptt_saved == 8500);
+        for (int pptt = 8450; pptt >= 8000; pptt -= 50) {
+            ticks += 30000;
+            sys_update_battery_tracker(pptt, false);
+        }
+        assert(interval(16).cycles == 1 && interval(16).runtime == 310000);
+        assert(retained->battery_pptt_saved == 8000);
     } else if (!strcmp(argv[1], "partial")) {
         setup_discharge();
         retained->min_battery_pptt = 9500;

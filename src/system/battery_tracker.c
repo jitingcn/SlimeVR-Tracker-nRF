@@ -190,6 +190,7 @@ static void reset_tracker(int16_t pptt)
 	retained->min_battery_pptt = pptt;
 	retained->battery_runtime_sum = 0;
 	retained->battery_runtime_saved = 0;
+	retained->battery_interval_pending_runtime = 0;
 	int32_t saved_pptt = ((int32_t)pptt + 499) / 500 * 500;
 	retained->battery_pptt_saved = (int16_t)saved_pptt;
 	if (pptt >= 0)
@@ -197,37 +198,16 @@ static void reset_tracker(int16_t pptt)
 			(double)pptt / 100.0,
 			(double)retained->battery_pptt_saved / 100.0,
 			(double)(retained->battery_pptt_saved - 500) / 100.0,
-			(double)(pptt - 500) / 100.0);
+			(double)(pptt - 800) / 100.0);
 	else
 		LOG_DBG("Reset battery tracker");
 }
 
-static bool update_interval(int16_t pptt)
+static bool write_interval(uint8_t interval_id, uint64_t runtime)
 {
-	update_runtime(); // update battery_runtime_sum before saving
-
-	// Map pptt to a 5% bucket index.
-	// Valid NVS interval IDs are 0..18 (i.e. 0-95%). Clamp defensively.
-	uint8_t interval_id = (pptt + 499) / 500;
-	if (interval_id > 18)
-		interval_id = 18;
-	uint64_t runtime = retained->battery_runtime_sum - retained->battery_runtime_saved;
-
-	LOG_INF("update_interval: pptt=%.2f%%, interval_id=%u, runtime=%llu ticks (%llu us)",
-		(double)pptt / 100.0, interval_id, runtime, k_ticks_to_us_floor64(runtime));
-
-	// Minimum 5 minute of active runtime per 5% interval to be considered valid
-	// Note: This only counts active time, not sleep time in WoM mode
-	if (runtime < CONFIG_SYS_CLOCK_TICKS_PER_SEC * 60 * 5)
-	{
-		LOG_ERR("Interval %u: %llu us is too short (min 5 min active time)", interval_id, k_ticks_to_us_floor64(runtime));
-		return false;
-	}
-
 	struct battery_tracker_interval interval = {0};
 	sys_read(BATT_STATS_INTERVAL_0 + interval_id, &interval, sizeof(interval));
 
-	// TODO: can use nvs_read_hist
 	interval.cycles++;
 	interval.runtime += runtime;
 	if (runtime < interval.runtime_min || interval.runtime_min == 0)
@@ -249,24 +229,45 @@ static bool update_interval(int16_t pptt)
 
 static void update_tracker(int16_t pptt)
 {
+	bool passed_boundary = retained->min_battery_pptt <= retained->battery_pptt_saved - 1000;
 	if (pptt < retained->min_battery_pptt)
 		retained->min_battery_pptt = pptt;
 
-	if (pptt <= retained->max_battery_pptt - 300) // valid pptt
+	update_runtime();
+	int16_t boundary = retained->battery_pptt_saved - 500;
+	if (retained->battery_interval_pending_runtime)
 	{
-		if (pptt <= retained->battery_pptt_saved - 500) // new interval
-		{
-			LOG_INF("New interval: %.2f%%", (double)pptt / 100.0);
-			if (pptt <= retained->max_battery_pptt - 800) // valid interval
-			{
-				LOG_INF("Update interval: %.2f%%", (double)pptt / 100.0);
-				if (!update_interval(pptt))
-					return; // Keep the checkpoint so a later sample can retry.
-			}
-			retained->battery_runtime_saved = retained->battery_runtime_sum;
-			retained->battery_pptt_saved -= 500;
-		}
+		uint64_t pending_runtime = retained->battery_interval_pending_runtime;
+		if (!write_interval(boundary / 500, pending_runtime))
+			return;
+		retained->battery_pptt_saved = boundary;
+		retained->battery_runtime_saved += pending_runtime;
+		retained->battery_interval_pending_runtime = 0;
+		boundary -= 500;
 	}
+
+	if (pptt > boundary || pptt > retained->max_battery_pptt - 300)
+		return;
+
+	int16_t reached = (pptt + 499) / 500 * 500;
+	if (passed_boundary || reached != boundary || boundary > retained->max_battery_pptt - 800)
+	{
+		// A partial or missed interval has no complete 5% timing sample.
+		retained->battery_pptt_saved = reached;
+		retained->battery_runtime_saved = retained->battery_runtime_sum;
+		return;
+	}
+
+	uint64_t runtime = retained->battery_runtime_sum - retained->battery_runtime_saved;
+	if (runtime < CONFIG_SYS_CLOCK_TICKS_PER_SEC * 60 * 5)
+		return;
+	if (!write_interval(boundary / 500, runtime))
+	{
+		retained->battery_interval_pending_runtime = runtime;
+		return;
+	}
+	retained->battery_pptt_saved = boundary;
+	retained->battery_runtime_saved = retained->battery_runtime_sum;
 }
 
 bool sys_migrate_battery_curve(void)
@@ -524,7 +525,6 @@ void sys_update_battery_tracker(int16_t pptt, bool plugged)
 		else
 		{
 			update_tracker(pptt);
-			update_runtime();
 		}
 	}
 

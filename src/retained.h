@@ -57,6 +57,8 @@ struct retained_data {
 	/* Last interval stored in NVS */
 	int16_t battery_pptt_saved;
 	uint64_t battery_runtime_saved;
+	/* Completed 5% runtime awaiting an NVS retry. */
+	uint64_t battery_interval_pending_runtime;
 
 	/* Calibrated discharge curve */
 	int16_t battery_pptt_curve[18];
