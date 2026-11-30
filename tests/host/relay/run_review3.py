@@ -60,7 +60,7 @@ static void sys_put_be32(uint32_t n,uint8_t*p){(void)n;(void)p;}
 static void sys_put_le32(uint32_t n,uint8_t*p){(void)n;(void)p;}
 static void sys_put_be16(uint16_t n,uint8_t*p){(void)n;(void)p;}
 static uint8_t connection_get_id(void){return 2;}
-static uint8_t esb_ota_crc8(const uint8_t*p,unsigned n){(void)p;(void)n;return 0;}
+static uint8_t crc8_ccitt(uint8_t seed,const void*p,size_t n){(void)p;(void)n;return seed;}
 static bool profile=true,ready=true,fw_info_pending;
 static int64_t now_ms=1000,fw_info_retry_time;
 static unsigned writes,queued,tx_clock_users=1;

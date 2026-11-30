@@ -82,7 +82,6 @@ parts.append("#if CONFIG_USE_ACTIVE_TIMEOUT && CONFIG_SLEEP_ON_ACTIVE_TIMEOUT &&
              function(sensor, "sensor_uses_normal_timeout") + "\n#endif")
 for name in ("sensor_get_active_timeout_delay", "sensor_update_sensor_state"):
     parts.append(function(sensor, name))
-parts.append(block(ota_header, r"^static inline uint8_t esb_ota_crc8\([^;{]*\)\s*\{"))
 flash = (SRC / "system/esb_ota_flash.c").read_text()
 parts.append(function(flash, "esb_ota_flash_flush_page_buf"))
 parts.append(block(ota, r"^static struct esb_ota_page_buf ota_page_buf_view\(void\)\n\{"))

@@ -62,6 +62,7 @@
 #include <zephyr/irq.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/byteorder.h>
+#include <zephyr/sys/crc.h>
 #include <zephyr/logging/log.h>
 #include <hal/nrf_radio.h>
 #include <stddef.h>
@@ -206,7 +207,7 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 
 	/* Validate CRC-8 */
 	uint8_t pkt_crc = data[63];
-	uint8_t calc_crc = esb_ota_crc8(data, 63);
+	uint8_t calc_crc = crc8_ccitt(0, data, 63);
 	if (pkt_crc != calc_crc) {
 		LOG_ERR("OTA BEGIN: CRC mismatch (got 0x%02X, expected 0x%02X)", pkt_crc, calc_crc);
 		return -EINVAL;
@@ -904,7 +905,7 @@ static void ota_send_status(void)
 	pkt[9] = 0;
 	pkt[10] = 0;
 	pkt[11] = 0;
-	pkt[12] = esb_ota_crc8(pkt, 12);
+	pkt[12] = crc8_ccitt(0, pkt, 12);
 
 	esb_write(pkt, false, OTA_STATUS_PACKET_SIZE);
 	ota.last_status_time = k_uptime_get();
@@ -956,7 +957,7 @@ static int ota_send_fw_info(void)
 	sys_put_be16((uint16_t)((IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT) ? 0 :
 		OTA_FLASH_BASE) >> 12), &pkt[63]);
 
-	pkt[65] = esb_ota_crc8(pkt, 65);
+	pkt[65] = crc8_ccitt(0, pkt, 65);
 
 	return esb_write(pkt, false, OTA_FW_INFO_PACKET_SIZE);
 }

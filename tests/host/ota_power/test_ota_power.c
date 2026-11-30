@@ -11,6 +11,8 @@
 #include "system/power_request.h"
 #include <zephyr/sys/atomic.h>
 #include "connection/tracker_event_protocol.h"
+#include "connection/relay_protocol.h"
+#define crc8_ccitt relay_crc8
 #include "connection/raw_retx.h"
 #include "system/esb_ota_flash.h"
 #include "../led_feedback_stub.h"
@@ -1397,7 +1399,7 @@ static void begin_packet(uint8_t *packet, uint32_t size)
 	packet[11] = 1;
 	packet[12] = OTA_PROTOCOL_VERSION;
 	memcpy(&packet[13], BOARD_TARGET_STRING, sizeof(BOARD_TARGET_STRING));
-	packet[63] = esb_ota_crc8(packet, 63);
+	packet[63] = crc8_ccitt(0, packet, 63);
 }
 
 static void idle_fixture(void)
@@ -1535,7 +1537,7 @@ static void rejected_begin_does_not_own_hardware(void)
 				continue;
 #endif
 			}
-			packet[63] = esb_ota_crc8(packet, 63);
+			packet[63] = crc8_ccitt(0, packet, 63);
 			if (old) now_ms += OTA_TIMEOUT_MS + 1;
 			assert(esb_ota_handle_begin(packet, sizeof(packet)) < 0);
 			assert(esb_ota_get_status() == expected && !esb_ota_is_active());
@@ -1555,7 +1557,7 @@ static void rejected_begin_does_not_own_hardware(void)
 	uint8_t packet[OTA_BEGIN_PACKET_SIZE];
 	begin_packet(packet, 4);
 	packet[13] = '!';
-	packet[63] = esb_ota_crc8(packet, 63);
+	packet[63] = crc8_ccitt(0, packet, 63);
 	assert(esb_ota_handle_begin(packet, sizeof(packet)) == -EINVAL);
 	begin_packet(packet, 4);
 	assert(esb_ota_handle_begin(packet, sizeof(packet)) == 0);
@@ -1613,7 +1615,7 @@ static void assert_immediate_recovery(uint8_t error)
 	uint8_t packet[OTA_BEGIN_PACKET_SIZE];
 	begin_packet(packet, 4);
 	packet[12]++; /* Admission precedes even a different invalid request. */
-	packet[63] = esb_ota_crc8(packet, 63);
+	packet[63] = crc8_ccitt(0, packet, 63);
 	assert(esb_ota_is_active() && esb_ota_get_status() == error);
 	int old_suspends = suspend_calls;
 	assert(esb_ota_handle_begin(packet, sizeof(packet)) == -EALREADY);
@@ -1836,7 +1838,7 @@ static void abort_precedes_queued_commands(void)
 		uint8_t packet[OTA_BEGIN_PACKET_SIZE];
 		begin_packet(packet, 4);
 		packet[0] = commands[i];
-		packet[63] = esb_ota_crc8(packet, 63);
+		packet[63] = crc8_ccitt(0, packet, 63);
 		esb_ota_request_abort();
 		assert(ota.state == OTA_STATE_VERIFYING && !atomic_get(&ota_reboot_pending));
 		esb_ota_process_rx_packet(packet, sizeof(packet));
@@ -1859,7 +1861,7 @@ static void inactive_abort_does_not_cancel_next_begin(void)
 		begin_packet(packet, 4);
 		if (rejected) {
 			packet[13] = '!';
-			packet[63] = esb_ota_crc8(packet, 63);
+			packet[63] = crc8_ccitt(0, packet, 63);
 			assert(esb_ota_handle_begin(packet, sizeof(packet)) == -EINVAL);
 			begin_packet(packet, 4);
 		}
