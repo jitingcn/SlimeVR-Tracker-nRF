@@ -909,12 +909,17 @@ void sys_print_battery_tracker_debug(void)
 		printk("  battery_pptt_saved: %.2f%%\n", (double)saved_pptt / 100.0);
 
 	printk("  battery_runtime_sum: %llu us\n", k_ticks_to_us_floor64(runtime_sum));
-	printk("  battery_runtime_saved: %llu us\n", k_ticks_to_us_floor64(runtime_saved));
+	if (runtime_saved == UINT64_MAX)
+		printk("  battery_runtime_saved: no interval start\n");
+	else
+		printk("  battery_runtime_saved: %llu us\n", k_ticks_to_us_floor64(runtime_saved));
 
 	printk("\nCurrent session:\n");
 	printk("  last_unplugged_pptt: %.2f%%\n", (double)unplugged_pptt / 100.0);
 
-	if (valid)
+	if (runtime_saved == UINT64_MAX)
+		printk("  Waiting for next interval start at: %.2f%%\n", (double)(saved_pptt - 500) / 100.0);
+	else if (valid)
 	{
 		// Calculate current interval progress
 		uint64_t current_interval_runtime = runtime_sum - runtime_saved;

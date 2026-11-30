@@ -25,7 +25,8 @@ static void log_message(const char *format, ...) { (void)format; }
 #define LOG_ERR(...) log_message(__VA_ARGS__)
 #define LOG_WRN(...) log_message(__VA_ARGS__)
 #define LOG_DBG(...) log_message(__VA_ARGS__)
-#define printk(...) log_message(__VA_ARGS__)
+static void console_printk(const char *format, ...);
+#define printk(...) console_printk(__VA_ARGS__)
 #define LED_OWNER_POWER 0
 #define LED_INPUT_ACK 1
 #define LED_PARTIAL 2
@@ -43,7 +44,7 @@ static struct {
 } retained_data, *const retained = &retained_data;
 static uint64_t ticks;
 static uint64_t k_uptime_ticks(void) { return ticks; }
-static uint64_t k_ticks_to_us_floor64(uint64_t value) { return value * 1000; }
+static unsigned long long k_ticks_to_us_floor64(uint64_t value) { return value * 1000; }
 static void retained_update(void) {}
 #define K_FOREVER 0
 struct k_mutex { bool held; };
@@ -104,7 +105,6 @@ static void k_spin_unlock(struct k_spinlock *lock, k_spinlock_key_t key)
 #undef last_pptt
 #include "mapping.inc"
 
-/* Capture only console rendering; tracker debug keeps the existing printk leaf. */
 static char console_output[4096];
 static size_t console_length;
 static void console_printk(const char *format, ...)
@@ -117,8 +117,6 @@ static void console_printk(const char *format, ...)
     assert(written >= 0 && (size_t)written < sizeof(console_output) - console_length);
     console_length += (size_t)written;
 }
-#undef printk
-#define printk(...) console_printk(__VA_ARGS__)
 #include "console.inc"
 #undef printk
 
@@ -360,12 +358,19 @@ int main(int argc, char **argv)
         sys_update_battery_tracker(8200, false);
         assert(interval(18).cycles == 1 && interval(18).runtime == 300000);
         assert(interval(17).cycles == 0 && retained->battery_interval_pending_runtime == 0);
+        sys_print_battery_tracker_debug();
+        assert(strstr(console_output, "battery_runtime_saved: no interval start\n"));
+        assert(strstr(console_output, "Waiting for next interval start at: 80.00%\n"));
+        assert(!strstr(console_output, "current_interval_runtime:"));
         for (int pptt = 8150; pptt > 7950; pptt -= 50) {
             ticks += 100000;
             sys_update_battery_tracker(pptt, false);
         }
         assert(interval(16).cycles == 0);
         assert(retained->battery_pptt_saved == 8000);
+        console_length = 0;
+        sys_print_battery_tracker_debug();
+        assert(strstr(console_output, "current_interval_runtime: 0 us"));
         for (int pptt = 7950; pptt >= 7500; pptt -= 50) {
             ticks += 33000;
             sys_update_battery_tracker(pptt, false);
