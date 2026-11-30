@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Execute production radio init, deadline and CRC16 bodies with failure injection."""
+"""Exercise production radio init, deadlines, CRC16 and the SRAM copier handoff."""
 import os
 from pathlib import Path
 import re
@@ -36,9 +36,13 @@ parts = [block(esb, r"^static struct \{(?=\n\tuint16_t minutes, token;)") + " wo
          function(flash, "esb_ota_flash_prepare_bootloader_settings")]
 legacy = "uint16_t esb_ota_flash_compute_crc16_nordic(" in flash
 if not legacy:
-    parts += [block(flash, r"^struct flash_copy_params \{") + ";",
-              "static void ota_flash_copy_from_ram(const struct flash_copy_params *p);",
-              function(flash, "esb_ota_flash_copy_and_reset")]
+    copy_header = SRC / "system/ota_flash_copy.h"
+    if copy_header.is_file():
+        parts.append('#include "ota_flash_copy.h"')
+    else:
+        parts += [block(flash, r"^struct flash_copy_params \{", True),
+                  "_Noreturn void ota_flash_copy_from_ram(const struct flash_copy_params *p);"]
+    parts.append(function(flash, "esb_ota_flash_copy_and_reset"))
 with tempfile.TemporaryDirectory(prefix="radio-ota-findings-") as directory:
     temporary = Path(directory)
     (temporary / "production.inc").write_text("\n\n".join(parts))
@@ -49,7 +53,7 @@ with tempfile.TemporaryDirectory(prefix="radio-ota-findings-") as directory:
             "-g", "-O1", "-fsanitize=address,undefined", "-fno-pie", "-no-pie",
             f"-DLEGACY_CRC16={int(legacy)}",
             "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
-            "-I", str(temporary),
+            "-I", str(temporary), "-I", str(SRC / "system"),
             str(HERE / "test.c"), "-o", str(binary)]
         if diagnostics:
             command.append("-DCONFIG_TDMA_DIAGNOSTICS=1")

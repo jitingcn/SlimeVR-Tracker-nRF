@@ -5,6 +5,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <errno.h>
+#include <setjmp.h>
 #include "../led_feedback_stub.h"
 #include "../harness/include/atomic.h"
 static unsigned irq_depth;
@@ -146,7 +147,8 @@ static void k_msleep(unsigned ms) { assert(ms == 500); }
 #include "production.inc"
 #if !LEGACY_CRC16
 static unsigned copy_calls;
-static void ota_flash_copy_from_ram(const struct flash_copy_params *p)
+static jmp_buf copy_reset;
+_Noreturn void ota_flash_copy_from_ram(const struct flash_copy_params *p)
 {
     assert(irq_disabled && MPU->CTRL == 0);
     assert(p->src_addr == 0x80000 && p->dst_addr == 0x10000);
@@ -159,15 +161,16 @@ static void ota_flash_copy_from_ram(const struct flash_copy_params *p)
         assert(!p->settings_addr && !p->settings_words);
     }
     copy_calls++;
+    longjmp(copy_reset, 1);
 }
-static void test_copy_launch(void)
+static void test_copy_launch(bool prepared)
 {
-    for (unsigned prepared = 0; prepared < 2; prepared++) {
-        bl_settings_prepared = prepared;
-        MPU->CTRL = 1; irq_disabled = false;
+    bl_settings_prepared = prepared;
+    MPU->CTRL = 1; irq_disabled = false;
+    if (setjmp(copy_reset) == 0) {
         esb_ota_flash_copy_and_reset(0x80000, 0x10000, 4100);
+        assert(!"copier returned instead of resetting");
     }
-    assert(copy_calls == 2);
 }
 #endif
 
@@ -305,7 +308,9 @@ int main(int argc, char **argv)
     else {
 #if !LEGACY_CRC16
         assert(!strcmp(argv[1], "copy"));
-        test_copy_launch();
+        test_copy_launch(true);
+        test_copy_launch(false);
+        assert(copy_calls == 2);
 #else
         assert(!"unknown regression");
 #endif

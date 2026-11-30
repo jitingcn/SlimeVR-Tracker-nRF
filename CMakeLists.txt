@@ -147,14 +147,17 @@ endif()
 if(NOT CONFIG_CONNECTION_RAW_COLLECTION)
   list(FILTER app_sources EXCLUDE REGEX ".*/sensor/raw_collection\\.c$")
 endif()
+if(NOT CONFIG_SOC_NRF52840)
+  list(FILTER app_sources EXCLUDE REGEX ".*/system/ota_flash_copy\\.c$")
+endif()
 if(NOT CONFIG_SENSOR_USE_MAGNETOMETER)
   list(FILTER app_sources EXCLUDE REGEX ".*/sensor/scan_ext\\.c$")
   list(FILTER app_sources EXCLUDE REGEX ".*/sensor/calibration/(online_mag|mag_fit|magneto)\\.c$")
 endif()
 list(FILTER app_sources EXCLUDE REGEX ".*/sensor/imu/.*\\.c$")
 list(FILTER app_sources EXCLUDE REGEX ".*/sensor/mag/.*\\.c$")
-# The in-place OTA engine must not gain calls or tables in flash.
-set_source_files_properties(src/system/ota_ram_engine.c PROPERTIES
+# The OTA paths that rewrite the app must not gain calls or tables in flash.
+set_source_files_properties(src/system/ota_ram_engine.c src/system/ota_flash_copy.c PROPERTIES
   COMPILE_OPTIONS "-fno-lto;-fno-jump-tables;$<$<C_COMPILER_ID:GNU>:-fno-tree-loop-distribute-patterns>;-fno-builtin"
 )
 target_sources(app PRIVATE ${app_sources})
