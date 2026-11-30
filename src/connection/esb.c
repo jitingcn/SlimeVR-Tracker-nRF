@@ -1798,7 +1798,8 @@ static void clocks_start_wrapper(void *arg1, void *arg2, void *arg3)
 	ARG_UNUSED(arg3);
 	int err = clocks_start_generation((uint32_t)(uintptr_t)arg1);
 	if (err == 0 && (bool)(uintptr_t)arg2) {
-		clock_init_external_async();
+		k_thread_priority_set(k_current_get(), CLOCK_INIT_THREAD_PRIORITY);
+		clock_init_external();
 	}
 }
 
@@ -4703,8 +4704,10 @@ static void esb_thread(void)
 			clocks_request_start(0);
 		}
 		k_mutex_unlock(&esb_radio_lock);
-		/* XTAL/other LF startup is independent of HFXO readiness. */
-		clock_init_external_async();
+		if (IS_ENABLED(CONFIG_CLOCK_USE_LFXO)) {
+			/* XTAL startup is independent of HFXO readiness. */
+			clock_init_external_async();
+		}
 	}
 
 	while (1) {

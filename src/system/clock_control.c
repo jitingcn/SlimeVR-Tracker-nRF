@@ -211,7 +211,7 @@ void clock_init_external(void)
 	k_mutex_unlock(&clock_switch_lock);
 }
 
-// Async version of clock_init_external
+#if CONFIG_CLOCK_USE_LFXO
 static struct k_thread clock_init_thread_id;
 static K_THREAD_STACK_DEFINE(clock_init_thread_stack, 512);
 
@@ -238,3 +238,4 @@ void clock_init_external_async(void)
 		K_NO_WAIT
 	);
 }
+#endif

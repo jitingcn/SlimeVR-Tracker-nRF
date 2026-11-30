@@ -3,12 +3,16 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/onoff.h>
+#include <zephyr/sys/reboot.h>
 #include <zephyr/ztest.h>
 #include <errno.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
+#include "connection/tdma.h"
+#include "retained.h"
+#include "system/watchdog.h"
 #include "thread_priority.h"
 #include "posix_board_if.h"
 
@@ -30,12 +34,11 @@
 #define NRFX_CRITICAL_SECTION_EXIT() irq_unlock(nrfx_key)
 #define CLOCK_CONTROL_NRF_SUBSYS_HF 0
 #define ESB_PING_LEN 13
-#define TDMA_PING_DEFERRED 1
 #define led_result(...) do { } while (0)
 #define led_maintenance_publish(...) do { } while (0)
 #define led_request_event(...) do { } while (0)
 
-enum { ESB_ST_PAIRING = 1, ESB_ST_PAIRED = 2 };
+enum { ESB_ST_PAIRING, ESB_ST_PAIRED };
 enum start_mode { START_TIMED, START_MANUAL, START_SYNC_OK, START_SYNC_ERROR };
 
 static enum start_mode start_mode;
@@ -54,8 +57,12 @@ static bool pairing_send_attempted, lf_initialized, lf_started_without_hf;
 static bool pair_send_without_clock, pair_send_without_lease, pair_step2_seen;
 static bool pair_stop_lost_clock;
 static uint32_t radio_session_generation;
+static uint32_t pairing_request;
+static struct retained_data fixture_retained;
+struct retained_data *const retained = &fixture_retained;
 static uint8_t paired_addr[8], ping_history[32];
 static int esb_conn_state;
+static atomic_t raw_rx_blocks;
 static struct k_mutex esb_radio_lock;
 static struct k_sem request_seen, starter_entered[2], starter_done[2];
 static struct k_sem sensor_ready, sensor_go, sensor_done;
@@ -74,10 +81,21 @@ static inline bool esb_is_idle(void) { return fixture_idle; }
 static inline bool connection_get_data_collection(void) { return fixture_collection; }
 static void esb_wom_reset(void) { }
 static void esb_clear_time_sync_state(void) { }
-static void tdma_set_enabled(bool enabled) { ARG_UNUSED(enabled); }
+void tdma_set_enabled(bool enabled) { ARG_UNUSED(enabled); }
 static void esb_disable(void) { }
 static int esb_reinitialize(void) { return -ENOTSUP; }
-static int tdma_wait_for_ping_window(void) { return 0; }
+static void esb_presence_reset(void) { }
+static void esb_write_rate_tick(void) { }
+int esb_raw_rx_quiesce(void)
+{
+    atomic_inc(&raw_rx_blocks);
+    return 0;
+}
+void esb_raw_rx_resume(void)
+{
+    zassert_equal(atomic_dec(&raw_rx_blocks), 1);
+}
+enum tdma_ping_admission tdma_wait_for_ping_window(void) { return TDMA_PING_UNAVAILABLE; }
 static int esb_send_pair_step(int step);
 static int esb_write_clocked(uint8_t *data, bool no_ack, size_t length, bool stream_source)
 {
@@ -94,6 +112,11 @@ static void clock_init_external_async(void)
 {
     lf_initialized = true;
     if (!clock_status) { lf_started_without_hf = true; }
+}
+static void clock_init_external(void)
+{
+    zassert_equal(k_thread_priority_get(k_current_get()), CLOCK_INIT_THREAD_PRIORITY);
+    clock_init_external_async();
 }
 static struct onoff_manager *z_nrf_clock_control_get_onoff(int subsystem)
 {
@@ -220,6 +243,7 @@ static void before(void *data)
     k_mutex_init(&esb_radio_lock);
     zassert_false(clock_status, "previous test left the application clock owned");
     zassert_equal(atomic_get(&tx_clock_users), 0, "previous test left a TX user");
+    zassert_equal(atomic_get(&raw_rx_blocks), 0, "previous test left raw RX blocked");
     atomic_clear(&completion_fired);
     atomic_clear(&sensor_before_completion);
 #if HFXO_NRF54
@@ -232,6 +256,8 @@ static void before(void *data)
     esb_initialized = true;
     radio_user_disabled = radio_payload_queued = false;
     pairing_search_active = pair_provisional = false;
+    pairing_request = 0;
+    memset(paired_addr, 0, sizeof(paired_addr));
     pairing_send_attempted = lf_initialized = lf_started_without_hf = false;
     pair_send_without_clock = pair_send_without_lease = pair_step2_seen = false;
     pair_stop_lost_clock = false;

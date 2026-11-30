@@ -26,12 +26,17 @@ def function(source, name):
     raise RuntimeError(f'unclosed function: {name}')
 
 
-start = re.search(r'^bool\s+clock_status\s*=\s*false\s*;', esb, re.MULTILINE)
-clock_start = function(esb, 'clocks_request_start').rstrip('\n')
-end = esb.find(clock_start, start.end()) if start else -1
-if not start or end < 0:
+core = re.search(
+    r'^bool\s+clock_status\s*=\s*false\s*;.*?'
+    r'^BUILD_ASSERT\(false, "No Clock Control driver"\);\n#endif',
+    esb, re.MULTILINE | re.DOTALL,
+)
+worker = re.search(r'^static struct k_thread clocks_thread_id;', esb, re.MULTILINE)
+clock_start = function(esb, 'clocks_request_start')
+end = esb.find(clock_start, worker.end()) if worker else -1
+if not core or end < 0:
     raise RuntimeError('tracker clock section boundaries not found')
-clock = esb[start.start():end] + clock_start + '\n\n'
+clock = core.group() + '\n\n' + esb[worker.start():end] + clock_start
 if not all(name in clock for name in ('clocks_start(', 'clocks_stop(', 'esb_release_tx_clock(')):
     raise RuntimeError('tracker clock section is incomplete')
 pair_body = function(esb, 'esb_pair')
@@ -59,12 +64,9 @@ if not pair_end:
     raise RuntimeError('pairing response wait not found')
 pair_steps = pair_body[pair_start.start():pair_start.start() + pair_end.end()]
 boot_body = function(esb, 'esb_thread')
-boot = re.search(
-    r'memcpy\s*\(\s*paired_addr\s*,\s*retained->paired_addr\s*,\s*sizeof\s*\(\s*paired_addr\s*\)\s*\)\s*;'
-    r'(.*?)\bwhile\s*\(\s*1\s*\)\s*\{',
-    boot_body, re.DOTALL,
-)
-if not boot or 'clocks_request_start' not in boot.group(1) or 'clock_init_external_async' not in boot.group(1):
+boot_loop = re.search(r'^\twhile\s*\(\s*1\s*\)\s*\{', boot_body, re.MULTILINE)
+boot = boot_body[boot_body.index('{') + 1:boot_loop.start()] if boot_loop else ''
+if 'clocks_request_start' not in boot or 'clock_init_external_async' not in boot:
     raise RuntimeError('boot clock startup block not found')
 radio = ''.join(function(esb, name) for name in (
     'esb_deinitialize', 'esb_user_set_enabled', 'esb_write', 'esb_write_ping'))
@@ -83,7 +85,7 @@ has_owned_flag = bool(re.search(r'^static\s+bool\s+clocks_hf_owned\s*;', clock, 
     '    k_mutex_lock(&esb_radio_lock, K_FOREVER);\n'
     '    do {\n' + gate + '\n' + pair_steps + '\n    } while (0);\n'
     '    k_mutex_unlock(&esb_radio_lock);\n}\n')
-(dest / 'tracker_boot.inc').write_text('static void boot_clock_request(void)\n{\n' + boot.group(1) + '\n}\n')
+(dest / 'tracker_boot.inc').write_text('static void boot_clock_request(void)\n{' + boot + '}\n')
 (dest / 'tracker_radio.inc').write_text(radio)
 (dest / 'nrfx_power.inc').write_text(power_funcs)
 for path, text in ((esb_path, esb), (power_path, power)):
