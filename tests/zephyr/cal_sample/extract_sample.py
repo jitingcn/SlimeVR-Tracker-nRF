@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Extract all production sample state/functions; kernel calls remain real."""
 from pathlib import Path
+import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "host/harness/python"))
@@ -49,8 +50,18 @@ body += "\n" + "\n".join(line for line in dsv.splitlines() if line.startswith((
 body += "\n" + "\n".join(line for line in dso.splitlines() if line.startswith((
     "#define LSM6DSO_FIFO_",
 )))
+body += "\n" + extract_block(dsv, r"^struct lsm_ext_layout\s*\{", semicolon=True)
+for name in (
+    "ext_continuous_active", "ext_cont_layout", "ext_partial", "ext_ready",
+    "ext_partial_next", "ext_partial_bytes", "ext_partial_bad", "ext_ready_valid",
+    "ext_fifo_fence", "ext_running_slots",
+):
+    body += "\n" + re.search(rf"^static [^;\n]+ {name}\b[^;\n]*;", dsv, re.MULTILINE).group()
 for text, names in (
-    (dsv, ("lsm_fifo_resync", "lsm_fifo_read", "lsm_decode_accel", "lsm_decode_gyro", "lsm_fifo_process")),
+    (dsv, (
+        "lsm_ext_invalidate_fifo", "lsm_ext_fifo_packet", "lsm_ext_settle", "lsm_ext_stop_continuous",
+        "lsm_fifo_resync", "lsm_fifo_read", "lsm_decode_accel", "lsm_decode_gyro", "lsm_fifo_process",
+    )),
     (dso, ("lsm6dso_fifo_read",)),
 ):
     for name in names:

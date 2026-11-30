@@ -36,7 +36,9 @@ enum sensor_calibration_sample_channel {
 
 /* Calibration-thread owner only, with no pending sample wait. Each boundary
  * discards all queued vectors, including an in-flight prior-session publish.
- * Only selected channels enqueue; the live accel peek always remains available. */
+ * Only selected channels enqueue; the live accel peek always remains available.
+ * With magnetometer support, selecting both ACCEL and MAG logs an error and
+ * leaves all queues disabled because they share storage. */
 void sensor_calibration_samples_begin(uint8_t channels);
 void sensor_calibration_samples_end(void);
 

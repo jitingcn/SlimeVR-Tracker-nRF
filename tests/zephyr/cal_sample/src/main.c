@@ -7,6 +7,7 @@
 
 #include "sensor/calibration/cal_sample.h"
 #include "sensor/calibration/bias_collect.h"
+#include "sensor/interface_internal.h"
 #include "sensor/imu/LSM6DSV.h"
 #include "sensor/imu/LSM6DSO.h"
 
@@ -38,13 +39,20 @@ float accel_sensitivity = 1.0f, gyro_sensitivity = 1.0f;
 float sensor_get_gyro_odr(void) { return 400.0f; }
 float sensor_get_accel_odr(void) { return 400.0f; }
 
-int ssi_reg_write_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t value)
+int ssi_reg_write_byte_io(enum sensor_interface_dev dev, uint8_t reg, uint8_t value,
+	enum ssi_reporting reporting)
 {
 	zassert_equal(dev, SENSOR_INTERFACE_DEV_IMU);
+	zassert_equal(reporting, SSI_REPORT);
 	zassert_equal(reg, LSM6DSV_FIFO_CTRL4);
 	zassert_true(value == 0 || value == 6);
 	fifo_resync_writes++;
 	return 0;
+}
+
+int ssi_reg_write_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t value)
+{
+	return ssi_reg_write_byte_io(dev, reg, value, SSI_REPORT);
 }
 
 int ssi_burst_read(enum sensor_interface_dev dev, uint8_t reg, uint8_t *buf, uint32_t size)
@@ -216,19 +224,25 @@ ZTEST(cal_sample, test_pose_observation_and_capture_purge)
 ZTEST(cal_sample, test_selected_fifo_overflow_and_end_freshness)
 {
 	float value[3];
-	sensor_calibration_samples_begin(CAL_SAMPLE_ACCEL | CAL_SAMPLE_GYRO);
-	for (int i = 0; i < 70; i++) {
-		publish(CAL_SAMPLE_ACCEL, i);
-		publish(CAL_SAMPLE_GYRO, i + 100);
-		publish(CAL_SAMPLE_MAG, i + 200);
+	const uint8_t channels[] = {CAL_SAMPLE_ACCEL, CAL_SAMPLE_MAG};
+	for (size_t i = 0; i < ARRAY_SIZE(channels); i++) {
+		uint8_t selected = channels[i];
+		uint8_t inactive = channels[1 - i];
+		sensor_calibration_samples_begin(selected | CAL_SAMPLE_GYRO);
+		zassert_not_equal(consume(selected, value, K_NO_WAIT), 0, "Session started with stale backlog");
+		for (int j = 0; j < 70; j++) {
+			publish(selected, j);
+			publish(CAL_SAMPLE_GYRO, j + 100);
+			publish(inactive, j + 200);
+		}
+		zassert_not_equal(consume(inactive, value, K_NO_WAIT), 0, "Unselected queue was not empty");
+		/* Each FIFO drops the oldest six vectors without touching the other. */
+		for (int j = 6; j < 70; j++) {
+			expect_vector(selected, j);
+			expect_vector(CAL_SAMPLE_GYRO, j + 100);
+		}
+		publish(selected, 80);
 	}
-	/* Capacity is 64; real vector FIFO drops oldest, never repeats newest. */
-	for (int i = 6; i < 70; i++) {
-		expect_vector(CAL_SAMPLE_ACCEL, i);
-		expect_vector(CAL_SAMPLE_GYRO, i + 100);
-	}
-	zassert_not_equal(sensor_wait_mag(value, K_NO_WAIT), 0, "Unselected channel admitted");
-	publish(CAL_SAMPLE_ACCEL, 80);
 	sensor_calibration_samples_end();
 	atomic_clear(&put_calls);
 	publish(CAL_SAMPLE_ACCEL, 90);
@@ -241,6 +255,27 @@ ZTEST(cal_sample, test_selected_fifo_overflow_and_end_freshness)
 	zassert_not_equal(sensor_wait_accel(value, K_NO_WAIT), 0, "Session started with stale backlog");
 	publish(CAL_SAMPLE_ACCEL, 91);
 	expect_vector(CAL_SAMPLE_ACCEL, 91);
+}
+
+ZTEST(cal_sample, test_shared_channels_cannot_be_selected_together)
+{
+	sensor_calibration_samples_begin(CAL_SAMPLE_ACCEL | CAL_SAMPLE_GYRO);
+	publish(CAL_SAMPLE_ACCEL, 1);
+	publish(CAL_SAMPLE_GYRO, 2);
+	sensor_calibration_samples_begin(CAL_SAMPLE_ACCEL | CAL_SAMPLE_MAG | CAL_SAMPLE_GYRO);
+
+	atomic_clear(&put_calls);
+	publish(CAL_SAMPLE_ACCEL, 3);
+	publish(CAL_SAMPLE_MAG, 4);
+	publish(CAL_SAMPLE_GYRO, 5);
+	zassert_equal(atomic_get(&put_calls), 0);
+
+	float value[3];
+	zassert_not_equal(consume(CAL_SAMPLE_ACCEL, value, K_NO_WAIT), 0);
+	zassert_not_equal(consume(CAL_SAMPLE_MAG, value, K_NO_WAIT), 0);
+	zassert_not_equal(consume(CAL_SAMPLE_GYRO, value, K_NO_WAIT), 0);
+	zassert_true(sensor_peek_accel(value));
+	zassert_equal(value[0], 3);
 }
 
 static void producer_entry(void *a, void *b, void *c)
@@ -390,6 +425,17 @@ ZTEST(cal_sample, test_driver_acquisition_loss_reaches_auto_consumer)
 	zassert_equal(sensitivity_wait_sample(&sample, &stream, K_NO_WAIT), -EINVAL);
 	fifo_data_error = 0;
 
+	/* DSV resyncs even if it could not read STATUS before the burst. */
+	begin_contiguous_measurement(&stream);
+	fifo_status_error = -EIO;
+	unsigned prior = fifo_resync_writes;
+	zassert_equal(lsm_fifo_read(bytes, sizeof(bytes)), 0);
+	zassert_equal(fifo_resync_writes, prior + 2);
+	zassert_equal(sensitivity_wait_sample(&sample, &stream, K_NO_WAIT), -EINVAL);
+	zassert_equal(sample.dt, 0.0f);
+	zassert_equal(sample.sequence, 2);
+	fifo_status_error = 0;
+
 	/* DSO overrun is real loss, whereas FULL alone is not. */
 	const uint8_t overruns[] = {LSM6DSO_FIFO_OVR_LATCHED, LSM6DSO_FIFO_OVR};
 	for (size_t i = 0; i < ARRAY_SIZE(overruns); i++) {
@@ -425,11 +471,11 @@ ZTEST(cal_sample, test_benign_fifo_records_do_not_report_lost_gyro)
 	struct sensor_gyro_sample sample;
 	begin_contiguous_measurement(&stream);
 	unsigned prior = atomic_get(&put_calls);
-	/* Status I/O failure has not consumed records; empty, full, and capacity
-	 * clamping alone prove no loss. Neither may fabricate a loss marker. */
+	/* DSO returns without a flush on a status read failure. Empty, full,
+	 * and capacity clamping alone also must not fabricate a loss marker. */
 	uint8_t bytes[7];
 	fifo_status_error = -EIO;
-	zassert_equal(lsm_fifo_read(bytes, sizeof(bytes)), 0);
+	zassert_equal(lsm6dso_fifo_read(bytes, sizeof(bytes)), 0);
 	fifo_status_error = 0;
 	fifo_status[0] = fifo_status[1] = 0;
 	zassert_equal(lsm_fifo_read(bytes, sizeof(bytes)), 0);
