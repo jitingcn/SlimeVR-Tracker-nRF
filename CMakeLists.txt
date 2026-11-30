@@ -172,7 +172,7 @@ list(FILTER app_sources EXCLUDE REGEX ".*/sensor/imu/.*\\.c$")
 list(FILTER app_sources EXCLUDE REGEX ".*/sensor/mag/.*\\.c$")
 # The in-place OTA engine must not gain calls or tables in flash.
 set_source_files_properties(src/system/ota_ram_engine.c PROPERTIES
-  COMPILE_OPTIONS "-fno-lto;-fno-jump-tables;-fno-tree-loop-distribute-patterns;-fno-builtin"
+  COMPILE_OPTIONS "-fno-lto;-fno-jump-tables;$<$<C_COMPILER_ID:GNU>:-fno-tree-loop-distribute-patterns>;-fno-builtin"
 )
 target_sources(app PRIVATE ${app_sources})
 
