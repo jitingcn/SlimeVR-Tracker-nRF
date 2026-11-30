@@ -11,7 +11,6 @@
 #define CONNECTION_THREAD_PRIORITY 4
 #define ESB_THREAD_PRIORITY 5
 #define CLOCKS_START_THREAD_PRIORITY 5
-#define CLOCK_INIT_THREAD_PRIORITY 8
 #define CALIBRATION_THREAD_PRIORITY 8
 #define SENSOR_REQUEST_SCAN_THREAD_PRIORITY 7
 #define SENSOR_SCAN_THREAD_PRIORITY 7
@@ -22,6 +21,7 @@
 /* Below the sensor loop (7): the battery poll bitbangs the nPM1300 over
  * gpio-i2c (busy-wait), which would otherwise stall the sensor loop. */
 #define POWER_THREAD_PRIORITY 9
+#define CLOCK_INIT_THREAD_PRIORITY 11
 #define STATUS_THREAD_PRIORITY 6
 #define BUTTON_THREAD_PRIORITY 6
 #define VQF_BENCH_THREAD_PRIORITY 8

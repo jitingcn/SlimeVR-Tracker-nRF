@@ -36,6 +36,10 @@ LOG_MODULE_REGISTER(clock_switch, LOG_LEVEL_INF);
 #define LFCLK_STOP_TIMEOUT_US 10000
 #define LFCLK_START_TIMEOUT_US 1000000
 
+/* START polling uses CPU delays because LFCLK-backed sleep may not wake. */
+BUILD_ASSERT(CLOCK_INIT_THREAD_PRIORITY > POWER_THREAD_PRIORITY &&
+	     CLOCK_INIT_THREAD_PRIORITY > LED_THREAD_PRIORITY);
+
 static K_MUTEX_DEFINE(clock_switch_lock);
 /* Lifecycle entry points retain this recursive mutex through clock_switch().
  * The shutdown latch is cleared only by reset. */
