@@ -63,14 +63,10 @@ extern uint32_t ledger_source_wake_cycles, ledger_source_encode_cycles, ledger_s
 #define LEDGER_SOURCE_REASON(reason) (ledger_source_refusal = (reason))
 void ledger_note(uint32_t session, uint32_t frame, uint8_t child,
                  uint8_t event, int16_t detail, uint8_t peer, uint8_t age);
-void ledger_command(int child);
-void ledger_command_mask(uint16_t mask);
 int ledger_child_enabled(unsigned child);
 #else
 #define LEDGER_WINDOW_RESET() ((void)0)
 #define LEDGER_REPAIR_REASON(reason) ((void)0)
 #define LEDGER_SOURCE_REASON(reason) ((void)0)
 #define ledger_note(...) ((void)0)
-static inline void ledger_command(int child) { (void)child; }
-static inline void ledger_command_mask(uint16_t mask) { (void)mask; }
 #endif

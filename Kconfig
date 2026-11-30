@@ -873,6 +873,23 @@ config TDMA_DIAGNOSTICS
         have their own separate options. Hardware RX END timestamps remain
         enabled where relay clock and capture correctness require them.
 
+config RELAY_FRAME_LEDGER
+    bool "Relay frame ledger"
+    depends on CONNECTION_RELAY && LOG_MODE_DEFERRED
+    help
+        Send per-frame relay events for one tracker ID to the deferred log.
+        This diagnostic can affect radio timing.
+
+config RELAY_FRAME_LEDGER_TRACKER
+    int "Tracker ID to log"
+    depends on RELAY_FRAME_LEDGER
+    range 0 15
+    default 0
+
+config RELAY_LEDGER_TIMING
+    bool "Detailed frame ledger timing"
+    depends on RELAY_FRAME_LEDGER && CPU_CORTEX_M_HAS_DWT
+
 endmenu
 
 config ESB_OTA_FORCE_RAM_ENGINE
