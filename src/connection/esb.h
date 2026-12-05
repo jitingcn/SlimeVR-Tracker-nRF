@@ -57,6 +57,7 @@ static inline uint8_t esb_rf_channel_decode(uint8_t stored)
 int clocks_start(void);
 void clocks_stop(void);
 void clocks_request_start(uint32_t delay_us);
+void esb_on_lfclk_switched(void);
 int esb_initialize(bool);
 void esb_deinitialize(void);
 /* Quiesce TX then re-init PTX (channel/NVS already applied in esb_initialize). */

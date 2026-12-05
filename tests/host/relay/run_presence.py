@@ -28,8 +28,8 @@ lease = extract_block(esb, r'^static inline bool esb_lease_at\([^;{]*\)\s*\{')
 grant_at = extract_block(esb, r'^bool esb_relay_granted_at\([^;{]*\)\s*\{')
 grant = extract_block(esb, r'^bool esb_layout_granted\([^;{]*\)\s*\{')
 stage = extract_block(esb, r'^static void esb_stage_from_trailer\([^;{]*\)\s*\{')
-reset = '\n'.join(extract_block(esb, rf'^static void {name}\([^;{{]*\)\s*\{{')
-                  for name in ('esb_presence_reset', 'esb_reset_receiver'))
+reset = '\n'.join(extract_block(esb, rf'^(?:static )?void {name}\([^;{{]*\)\s*\{{')
+                  for name in ('esb_presence_reset', 'esb_reset_receiver', 'esb_on_lfclk_switched'))
 constants += '\n' + re.search(r'^#define TDMA_SLOT_UNASSIGNED[^\n]*',
                               (ROOT / "src/connection/tdma.h").read_text(), re.MULTILINE)[0]
 PREFIX = r'''
@@ -58,7 +58,8 @@ static void set_status(unsigned mask,bool on){(void)mask;status_error=on;}
 static bool get_status(unsigned mask){(void)mask;return status_error;}
 static unsigned irq_lock(void){return 0;}
 static void irq_unlock(unsigned k){(void)k;}
-static bool esb_initialized=true,channel_search,channel_wait_normal,server_time_synced=true,layout_stale;
+static bool esb_initialized=true,radio_user_disabled,channel_search,channel_wait_normal,server_time_synced=true,layout_stale;
+static struct {bool valid;uint8_t counter;uint32_t ping_ticks,ping_ticks_kernel;} ping_history[4];
 static bool channel_confirmed=true,channel_legacy_peer,receiver_heard_seen,relayed_confirm_seen,ping_pending;
 static bool ping_channel_confirm_sent;
 static bool control_seen, stream_profile;
@@ -91,7 +92,7 @@ static bool tdma_update_config(uint8_t slot,uint8_t total,uint8_t width,uint8_t 
  presence_epoch=epoch;return true;
 }
 static void esb_clear_time_sync_state(void){
- server_time_synced=false;sync_filter.initialized=false;
+ server_time_synced=false;sync_filter.initialized=false;sync_filter.skew_ppb=0;
  control_seen=false;control_member_history=0;relayed_confirm_seen=false;
 }
 static void esb_wom_reset(void){}
@@ -416,6 +417,23 @@ int main(int argc,char **argv) {
   assert(relay_trailer_decode_len(bytes,17,&decoded));
   bytes[10]=relay_geometry_code(3,6);bytes[16]=relay_crc8(7,bytes,16);
   assert(!relay_trailer_decode_len(bytes,17,&decoded));
+ } else if(!strcmp(argv[1],"lfclk-switched")) {
+  stream_profile=true;control_seen=true;tdma_enabled=true;ping_pending=true;
+  channel_confirmed=true;channel_legacy_peer=false;channel_found=1;channel_heard=1;
+  sync_filter.initialized=true;sync_filter.skew_ppb=500000;server_time_synced=true;
+  ping_history[0].valid=true;ping_history[0].counter=7;
+  esb_on_lfclk_switched();
+  assert(channel_wait_normal && !channel_found && !channel_heard && !ping_pending);
+  assert(!control_seen && !tdma_enabled && !stream_profile && !server_time_synced);
+  assert(!sync_filter.initialized && sync_filter.skew_ppb==0 && !ping_history[0].valid);
+  assert(channel_confirmed && !channel_legacy_peer && recovery_requests==1);
+  /* Inactive/unpaired/disabled states are no-ops. */
+  channel_wait_normal=false;esb_initialized=false;
+  esb_on_lfclk_switched();assert(!channel_wait_normal && recovery_requests==1);
+  esb_initialized=true;radio_user_disabled=true;
+  esb_on_lfclk_switched();assert(!channel_wait_normal && recovery_requests==1);
+  radio_user_disabled=false;esb_conn_state=ESB_ST_PAIRING;
+  esb_on_lfclk_switched();assert(!channel_wait_normal && recovery_requests==1);
  } else assert(false);
  printf("PASS passive PONG %s\n",argv[1]);return 0;
 }
@@ -430,5 +448,6 @@ with tempfile.TemporaryDirectory(prefix="relay-presence-", dir="/tmp") as tmp:
         str(path), "-o", str(binary)], check=True)
     for case in sys.argv[1:] or ("reboot", "rejected", "valid", "grant", "pending", "invalid-tuple",
                                   "history-health", "history-gaps", "history-gaps-demand", "history-bounds",
-                                  "history-fences", "relay-recovery", "control", "control-demand", "profile"):
+                                  "history-fences", "relay-recovery", "control", "control-demand", "profile",
+                                  "lfclk-switched"):
         subprocess.run([str(binary), case], check=True)

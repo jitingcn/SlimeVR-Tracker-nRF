@@ -457,6 +457,45 @@ static void manual_native_tdma(void)
 	puts("PASS manual native TDMA off persists through PONG, activation and session reset");
 }
 
+static void promotion_confirm_and_withdrawal(void)
+{
+	tdma_session_reset();
+	memset(&sync_filter, 0, sizeof(sync_filter));
+	sync_filter.initialized = true;
+	sync_filter.ack_delay16 = 32;
+	sync_filter.receiver_lag = 2;
+	sync_filter.offset = 100;
+	virtual_us = 1000000ULL;
+	layout_confirm_time = 1000;
+	assert(tdma_update_config(2, 8, 16, 10));
+	uint32_t activate_tick = now_ticks() + 103219U; /* ~3150 ms later */
+	assert(tdma_stage_config(2, relay_geometry_code(8, 3), 16, 11, activate_tick));
+	virtual_us = 4150000ULL;
+	assert(tdma_profile_get() == 1);
+	assert(layout_confirm_time == 4150);
+	assert(sync_filter.receiver_lag == 0 && sync_filter.offset == 102);
+
+	/* Promoting a staged withdrawal from active Profile 1 must clear both
+	 * TDMA_ENABLED_BIT and TDMA_PROFILE_BIT and restore the ACK clock reference. */
+	uint32_t withdraw_tick = now_ticks() + 32U;
+	assert(tdma_stage_config(TDMA_SLOT_UNASSIGNED, relay_geometry_code(8, 3), 16, 12, withdraw_tick));
+	set_ticks(withdraw_tick);
+	assert(!tdma_profile_get() && !tdma_is_enabled() && tdma_layout_withdrawn());
+	assert(sync_filter.receiver_lag == 2 && sync_filter.offset == 100);
+
+	/* Promoting a staged Profile-1 withdrawal from native Profile 0 must not
+	 * adopt receiver time or leave TDMA_PROFILE_BIT set. */
+	assert(tdma_update_config(2, 8, 16, 13));
+	uint32_t offset_before = sync_filter.offset;
+	withdraw_tick = now_ticks() + 32U;
+	assert(tdma_stage_config(TDMA_SLOT_UNASSIGNED, relay_geometry_code(8, 3), 16, 14, withdraw_tick));
+	set_ticks(withdraw_tick);
+	assert(!tdma_profile_get() && !tdma_is_enabled() && tdma_layout_withdrawn());
+	assert(sync_filter.receiver_lag == 2 && sync_filter.offset == offset_before);
+	tdma_session_reset();
+	puts("PASS promotion refreshes layout_confirm_time and withdrawal clears profile & restores ACK reference");
+}
+
 int main(void)
 {
 	(void)relay_geometry_make(&tdma_active_geometry, 11, 5, 16, 120);
@@ -476,5 +515,6 @@ int main(void)
 	staged_no_mixed_layouts();
 	session_retirement();
 	manual_native_tdma();
+	promotion_confirm_and_withdrawal();
 	return 0;
 }

@@ -47,10 +47,14 @@ static void atomic_set(unsigned *p,unsigned v){*p=v;}
 static struct relay_pong_trailer own_trailer;
 static bool own_trailer_valid=true,layout_confirm_seen;
 static uint32_t layout_confirm_time,staged_t2,stage_calls;
+static bool promote_on_stage;
 static uint32_t k_uptime_get_32(void){return 4242;}
 static uint32_t sys_get_be32(const uint8_t *p){return (uint32_t)p[0]<<24|(uint32_t)p[1]<<16|(uint32_t)p[2]<<8|p[3];}
 /* Production staging is covered by run_presence.py; here only its call. */
-static void esb_stage_from_trailer(const struct relay_pong_trailer *t,uint32_t t2){(void)t;staged_t2=t2;stage_calls++;}
+static void esb_stage_from_trailer(const struct relay_pong_trailer *t,uint32_t t2){
+ staged_t2=t2;stage_calls++;
+ if(promote_on_stage && t && t->pending){profile=true;enabled=true;epoch=t->pending_epoch;}
+}
 '''
 CASES=r'''
 int main(int argc,char **argv){
@@ -86,6 +90,26 @@ int main(int argc,char **argv){
   p.data[8]=255;p.data[11]=8;receive_schedule(&p,ESB_PONG_FLAG_NORMAL);
   assert(layout_stale && !enabled && resync==1);
   assert(!control_seen && !control_member_history && !relayed_confirm_seen);
+  receive_schedule(&p,ESB_PONG_FLAG_NORMAL);
+  assert(layout_stale && !enabled && resync==1);
+ }else if(!strcmp(argv[1],"staged-private-joiner")){
+  channel_wait_normal=true;channel_found=0;enabled=false;layout_stale=false;profile=false;
+  p.data[8]=255;p.data[9]=5;p.data[10]=16;p.data[11]=7;
+  own_trailer.pending=true;own_trailer.pending_total=relay_geometry_code(6,5);
+  own_trailer.pending_slot_ticks=16;own_trailer.pending_epoch=8;
+  own_trailer.pending_member_mask=0x3f;
+  receive_schedule(&p,ESB_PONG_FLAG_NORMAL);
+  assert(channel_found==1 && stage_calls==1 && layout_stale && !enabled && resync==0);
+  receive_schedule(&p,ESB_PONG_FLAG_NORMAL);
+  assert(channel_found==1 && stage_calls==2 && layout_stale && !enabled && resync==0);
+ }else if(!strcmp(argv[1],"promoted-private-joiner")){
+  channel_wait_normal=false;enabled=false;layout_stale=true;profile=false;promote_on_stage=true;
+  p.data[8]=255;p.data[9]=5;p.data[10]=16;p.data[11]=7;
+  own_trailer.pending=true;own_trailer.pending_total=relay_geometry_code(6,5);
+  own_trailer.pending_slot_ticks=16;own_trailer.pending_epoch=8;
+  own_trailer.pending_member_mask=0x3f;
+  receive_schedule(&p,ESB_PONG_FLAG_NORMAL);
+  assert(stage_calls==1 && enabled && profile && epoch==8 && resync==0);
  }else if(!strcmp(argv[1],"not-a-private-member")){
   channel_wait_normal=true;channel_found=1;
   p.data[8]=255;p.data[9]=0;
@@ -115,5 +139,5 @@ with tempfile.TemporaryDirectory(prefix="relay-own-schedule-",dir="/tmp") as tmp
     subprocess.run(shlex.split(os.environ.get("CC","cc"))+[
         "-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-function",
         "-I"+str(ROOT/"src/connection"),"-g","-O1","-fsanitize=address,undefined",str(c),"-o",str(exe)],check=True)
-    for case in sys.argv[1:] or ("profile","private-bootstrap","private-width","unassigned","not-a-private-member","same-epoch-recovery","stage-before-withdraw","no-trailer-no-grant"):
+    for case in sys.argv[1:] or ("profile","private-bootstrap","private-width","unassigned","staged-private-joiner","promoted-private-joiner","not-a-private-member","same-epoch-recovery","stage-before-withdraw","no-trailer-no-grant"):
         subprocess.run([str(exe),case],check=True)

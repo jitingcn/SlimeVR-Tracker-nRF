@@ -77,7 +77,9 @@ struct esb_sync_filter {
 	int16_t ack_delay16;
 };
 static struct esb_sync_filter sync_filter;
+static uint32_t layout_confirm_time;
 static uint64_t k_uptime_ticks(void) { g_last_sync_timestamp = (int64_t)(virtual_us / 1000); return virtual_us; }
+static uint32_t k_uptime_get_32(void) { return (uint32_t)(virtual_us / 1000); }
 static uint64_t k_ticks_to_ms_floor64(uint64_t ticks) { return ticks / 1000; }
 static uint64_t net_ticks_from_kernel64(uint64_t ticks) { return ticks * 32768 / 1000000; }
 static uint64_t k_ticks_to_us_floor64(uint64_t ticks) { return ticks; }

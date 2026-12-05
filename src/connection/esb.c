@@ -1209,6 +1209,7 @@ static int64_t esb_sync_filter_update(
 		state->offset = sample->offset;
 		state->reference_offset = sample->offset;
 		state->reference_local_ticks = sample->local_ticks;
+		state->skew_ppb = 0;
 		state->update_count = 0;
 		state->initialized = true;
 	} else {
@@ -1222,6 +1223,7 @@ static int64_t esb_sync_filter_update(
 			state->reference_offset = sample->offset;
 			state->reference_local_ticks = sample->local_ticks;
 			state->skew_ppb = 0;
+			state->update_count = 0;
 		} else {
 			if (delta_from_ref >= 32768) {
 				int64_t total_drift = net_tick_difference(sample->offset, state->reference_offset);
@@ -1290,6 +1292,27 @@ static void esb_reset_receiver(void)
 	connection_request_ping_resync();
 }
 
+/* LFCLK stopped or changed source. Retire pre-switch timestamps, active/staged
+ * schedules, and in-flight PINGs, then reacquire time and layout on the current
+ * channel without discarding same-channel proof or pairing state. */
+void esb_on_lfclk_switched(void)
+{
+	unsigned key = irq_lock();
+	if (!esb_initialized || radio_user_disabled || esb_conn_state == ESB_ST_PAIRING) {
+		irq_unlock(key);
+		return;
+	}
+	channel_wait_normal = true;
+	atomic_set(&channel_found, false);
+	atomic_set(&channel_heard, false);
+	ping_pending = false;
+	esb_presence_reset();
+	esb_clear_time_sync_state();
+	memset(ping_history, 0, sizeof(ping_history));
+	irq_unlock(key);
+	connection_request_ping_resync();
+}
+
 /* A staged profile 1 activates: control frame and the profile-1 schedule run on receiver
  * time, so the filter leaves the profile-0 reference. Returns the shift. */
 int32_t esb_adopt_receiver_time(void)
@@ -1299,6 +1322,7 @@ int32_t esb_adopt_receiver_time(void)
 	sync_filter.receiver_lag = 0;
 	sync_filter.offset += (uint32_t)lag;
 	sync_filter.reference_offset += (uint32_t)lag;
+	layout_confirm_time = k_uptime_get_32();
 	irq_unlock(key);
 	return lag;
 }
@@ -2199,6 +2223,7 @@ static void esb_receive_pong(const struct esb_payload *payload)
 			 * its own epoch instead). Keep that layout until the activation
 			 * quiet zone; promotion drops the relay anchor, so profile 1 waits
 			 * for the control frame as before. */
+			bool was_assigned = tdma_is_enabled() || !layout_stale;
 			bool keep_current = private_geometry && !tdma_profile_get() && !layout_stale
 				&& !channel_wait_normal && tdma_is_enabled()
 				&& tdma_epoch == tdma_get_config_epoch() && tdma_epoch != own_trailer.pending_epoch;
@@ -2221,8 +2246,13 @@ static void esb_receive_pong(const struct esb_payload *payload)
 			bool private_width = (tdma_profile_get() && tdma_sticks == RELAY_SLOT_TICKS)
 							  || (private_geometry && tdma_sticks == private_geometry->slot_ticks
 								  && tdma_epoch == own_trailer.pending_epoch);
+			bool promoted_private = private_member && tdma_profile_get()
+				&& tdma_get_config_epoch() == own_trailer.pending_epoch;
 			if (tdma_total == 0 || tdma_total > TDMA_MAX_TRACKERS || tdma_slot >= tdma_total
 				|| (tdma_sticks < 16 && !private_width)) {
+				if (promoted_private) {
+					return;
+				}
 				if (!private_member) {
 					atomic_set(&channel_found, false);
 				}
@@ -2232,7 +2262,9 @@ static void esb_receive_pong(const struct esb_payload *payload)
 				relayed_confirm_seen = false;
 				tdma_set_enabled(false);
 				relay_reset();
-				connection_request_ping_resync();
+				if (was_assigned && !private_member) {
+					connection_request_ping_resync();
+				}
 				return;
 			}
 			if (!private_geometry && !tdma_profile_get()

@@ -201,16 +201,18 @@ static void tdma_promote_staged(void)
 	if ((uint32_t)atomic_get(&tdma_staged_pack) == staged
 	    && k_uptime_ticks() >= tdma_staged_local
 	    && (int32_t)(clock.receiver_ticks - (uint32_t)atomic_get(&tdma_staged_activation)) >= 0) {
+		uint32_t active = (uint32_t)atomic_get(&tdma_cfg_pack);
+		bool was_profile = (active & TDMA_PROFILE_BIT) != 0;
+		bool unassigned = (staged & TDMA_STAGED_UNASSIGNED) != 0;
 		/* Every activation begins a new geometry timeline. The control frame supplies the
 		 * authoritative frame number and two announced future starts. */
 		tdma_profile_origin = (uint32_t)atomic_get(&tdma_staged_activation);
-		if (staged & TDMA_PROFILE_BIT) {
+		if (!unassigned && (staged & TDMA_PROFILE_BIT)) {
 			/* Staged on the profile-0 clock (esb_stage_from_trailer). */
 			tdma_profile_origin += (uint32_t)esb_adopt_receiver_time();
-		} else if (((uint32_t)atomic_get(&tdma_cfg_pack) & TDMA_PROFILE_BIT)
-			   && !(staged & TDMA_STAGED_UNASSIGNED)) {
-			/* 1->0: staged on receiver time, but profile 0 runs on the
-			 * ACK RX reference. Every member shifts at this tick. */
+		} else if (was_profile) {
+			/* Leaving profile 1 (1->0 or withdrawal): profile 0 and recovery run on
+			 * the ACK RX reference. Every departing member shifts at this tick. */
 			tdma_profile_origin += (uint32_t)esb_restore_ack_reference();
 		}
 		tdma_recent_activation = tdma_profile_origin;
@@ -220,9 +222,8 @@ static void tdma_promote_staged(void)
 		relay_timeline_clear(&relay_timeline_active);
 		relay_direct_anchor.valid = false;
 		atomic_set(&tdma_staged_pack, 0);
-		if (staged & TDMA_STAGED_UNASSIGNED) {
-			atomic_set(&tdma_cfg_pack, (atomic_val_t)((uint32_t)atomic_get(&tdma_cfg_pack)
-				& ~TDMA_ENABLED_BIT));
+		if (unassigned) {
+			atomic_set(&tdma_cfg_pack, (atomic_val_t)(active & ~(TDMA_ENABLED_BIT | TDMA_PROFILE_BIT)));
 			atomic_set(&tdma_withdrawn, 1);
 		} else {
 			if (staged & TDMA_PROFILE_BIT) {

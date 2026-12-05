@@ -104,10 +104,15 @@ static void filter_arithmetic(void)
 	sample.local_ticks = 0; sample.offset = 1;
 	esb_sync_filter_update(&state, &sample);
 	assert(state.skew_ppb == 7629 && state.last_local_ticks == 0);
-	state = (struct esb_sync_filter){ .initialized = true, .update_count = 6 };
+	state = (struct esb_sync_filter){ .initialized = false, .skew_ppb = 1234567, .update_count = 9 };
+	sample = (struct esb_sync_sample){ .local_ticks = 4096, .offset = 777 };
+	assert(esb_sync_filter_update(&state, &sample) == 0);
+	assert(state.initialized && state.skew_ppb == 0 && state.update_count == 0);
+	assert(state.offset == 777 && state.reference_offset == 777 && state.reference_local_ticks == 4096);
+	state = (struct esb_sync_filter){ .initialized = true, .skew_ppb = 500000, .update_count = 6 };
 	sample = (struct esb_sync_sample){ .offset = 32001 };
 	assert(esb_sync_filter_update(&state, &sample) == 32001);
-	assert(state.offset == 32001 && state.update_count == 6 && state.skew_ppb == 0);
+	assert(state.offset == 32001 && state.update_count == 0 && state.skew_ppb == 0);
 	state = (struct esb_sync_filter){ .initialized = true };
 	sample.offset = 32000;
 	assert(esb_sync_filter_update(&state, &sample) == 32000);

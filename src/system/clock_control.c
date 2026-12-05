@@ -18,6 +18,7 @@
 	THE SOFTWARE.
 */
 #include "clock_control.h"
+#include "connection/esb.h"
 #include "globals.h"
 
 #include <zephyr/kernel.h>
@@ -103,8 +104,9 @@ static int lfclk_start_source(nrf_clock_lfclk_t source)
 	return -ETIMEDOUT;
 }
 
-// Safely switch LF clock source
-static void clock_switch(nrf_clock_lfclk_t source)
+// Safely switch LF clock source. Returns true if a hardware STOP/START
+// transaction completed (including RC fallback), false on skip, no-op, or reboot.
+static bool clock_switch(nrf_clock_lfclk_t source)
 {
 	LOG_INF("clock_switch: requesting source=%d", source);
 
@@ -120,7 +122,7 @@ static void clock_switch(nrf_clock_lfclk_t source)
 #endif
 	if (!IS_ENABLED(CONFIG_CLOCK_USE_LFXO) && xtal_source) {
 		LOG_INF("clock_switch: skipping XTAL, CONFIG_CLOCK_USE_LFXO disabled");
-		return;
+		return false;
 	}
 #endif
 
@@ -132,7 +134,7 @@ static void clock_switch(nrf_clock_lfclk_t source)
 	if (running && current_source == normalized_requested) {
 		k_mutex_unlock(&clock_switch_lock);
 		LOG_INF("clock_switch: already running with source=%d", current_source);
-		return;
+		return false;
 	}
 
 	LOG_INF("clock_switch: %d -> %d", current_source, normalized_requested);
@@ -160,13 +162,14 @@ static void clock_switch(nrf_clock_lfclk_t source)
 	if (err) {
 		LOG_ERR("LFCLK unavailable: %d", err);
 		sys_reboot(SYS_REBOOT_COLD);
-		return;
+		return false;
 	}
 	if (fallback) {
 		LOG_ERR("LFCLK source %d failed; using RC fallback", source);
-		return;
+		return true;
 	}
 	LOG_INF("clock_switch: switched to source=%d successfully", normalized_requested);
+	return true;
 }
 
 // Switch to RC clock before shut down to avoid any problems with the bootloader
@@ -174,13 +177,14 @@ void clock_pre_shutdown(void)
 {
 	k_mutex_lock(&clock_switch_lock, K_FOREVER);
 	clock_external_init_disallowed = true;
-	clock_switch(NRF_CLOCK_LFCLK_RC);
+	(void)clock_switch(NRF_CLOCK_LFCLK_RC);
 	k_mutex_unlock(&clock_switch_lock);
 }
 
 // Switch to external oscillator for LF clock for good TDMA precision
 void clock_init_external(void)
 {
+	bool switched = false;
 	k_mutex_lock(&clock_switch_lock, K_FOREVER);
 	if (clock_external_init_disallowed) {
 		k_mutex_unlock(&clock_switch_lock);
@@ -190,25 +194,28 @@ void clock_init_external(void)
 	if (IS_ENABLED(CONFIG_CLOCK_USE_LFXO)) {
 #if defined(NRF_CLOCK_USE_EXTERNAL_LFCLK_SOURCES) || defined(__NRFX_DOXYGEN__)
 		if (IS_ENABLED(CONFIG_CLOCK_USE_LFXO_MODE_FULL_SWING)) {
-			clock_switch(NRF_CLOCK_LFCLK_XTAL_FULL_SWING);
+			switched = clock_switch(NRF_CLOCK_LFCLK_XTAL_FULL_SWING);
 		} else if (IS_ENABLED(CONFIG_CLOCK_USE_LFXO_MODE_LOW_SWING)) {
-			clock_switch(NRF_CLOCK_LFCLK_XTAL_LOW_SWING);
+			switched = clock_switch(NRF_CLOCK_LFCLK_XTAL_LOW_SWING);
 		} else
 #endif
 		{
-			clock_switch(NRF_CLOCK_LFCLK_XTAL);
+			switched = clock_switch(NRF_CLOCK_LFCLK_XTAL);
 		}
 	} else if (IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH)) {
 		/* Use LF synthesizer (derived from HFXO) for TDMA timing precision
 		 * when LFXO is not available on the board */
 #if defined(CLOCK_LFCLKSRC_SRC_Synth) || defined(CLOCK_LFCLK_SRC_SRC_LFSYNT) || \
 	defined(CLOCK_LFCLKSRC_SRC_LFSYNT)
-		clock_switch(NRF_CLOCK_LFCLK_SYNTH);
+		switched = clock_switch(NRF_CLOCK_LFCLK_SYNTH);
 #else
 		LOG_WRN("clock_init_external: LF_SYNTH requested but not supported");
 #endif
 	}
 	k_mutex_unlock(&clock_switch_lock);
+	if (switched) {
+		esb_on_lfclk_switched();
+	}
 }
 
 #if CONFIG_CLOCK_USE_LFXO

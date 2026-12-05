@@ -28,6 +28,8 @@ static bool host_clock_lfxo = true;
 #define SYS_REBOOT_COLD 0
 static _Thread_local unsigned int irq_depth, mutex_depth, caller;
 static int reboots;
+static unsigned int esb_lfclk_switched_calls;
+static void esb_on_lfclk_switched(void) { assert(!irq_depth && !mutex_depth); ++esb_lfclk_switched_calls; }
 static void sys_reboot(int type) { assert(!irq_depth && !mutex_depth); reboots++; }
 #if ADAFRUIT_FAULT_RECOVERY
 static void k_msleep(int ms) { assert(ms == 100); }
@@ -259,6 +261,7 @@ static void reset_clock(bool watchdog, nrf_clock_lfclk_t source, bool lf_enabled
     clock_model.interrupts = OTHER_CLOCK_MASK | (lf_enabled ? NRF_CLOCK_INT_LF_STARTED_MASK : 0);
     clock_model.last_lf_policy = lf_enabled;
     reboots = 0;
+    esb_lfclk_switched_calls = 0;
     gate_enabled = owner_waiting = contender_waiting = owner_released = false;
     caller = 0;
 }
@@ -425,7 +428,8 @@ static void test_clock_failures(void)
             if (cases[i].stale_event) {
                 clock_model.event = clock_model.other_event = clock_model.nvic_pending = true;
             }
-            clock_switch(cases[i].target);
+            bool switched = clock_switch(cases[i].target);
+            assert(switched == (cases[i].reboots == 0));
             assert(clock_model.active == cases[i].final);
             assert(clock_model.starts == cases[i].starts && clock_model.writes == cases[i].starts);
             assert(clock_model.stops == cases[i].stops && reboots == (int)cases[i].reboots);
@@ -505,7 +509,8 @@ static void test_clock_noop_and_shutdown(void)
             reset_clock(false, source, saved);
             clock_model.event = clock_model.other_event = clock_model.nvic_pending = true;
             if (source == NRF_CLOCK_LFCLK_RC) clock_pre_shutdown();
-            else clock_switch(source);
+            else assert(!clock_switch(source));
+            assert(esb_lfclk_switched_calls == 0);
             assert(clock_model.event && clock_model.other_event && clock_model.nvic_pending);
             assert(clock_model.starts == 0 && clock_model.stops == 0 && clock_model.event_clears == 0);
             assert(clock_model.other_irqs == 0 && !reboots);
@@ -514,6 +519,7 @@ static void test_clock_noop_and_shutdown(void)
         reset_clock(false, NRF_CLOCK_LFCLK_XTAL, saved);
         clock_model.running = clock_model.request = false;
         clock_pre_shutdown();
+        assert(esb_lfclk_switched_calls == 0);
         assert(clock_model.running && clock_model.request && clock_model.active == NRF_CLOCK_LFCLK_RC);
         assert(clock_model.starts == 1 && clock_model.stops == 1 && !reboots);
         check_clock_release(saved, saved);
@@ -521,12 +527,12 @@ static void test_clock_noop_and_shutdown(void)
         for (unsigned int source = NRF_CLOCK_LFCLK_XTAL_FULL_SWING;
              source <= NRF_CLOCK_LFCLK_XTAL_LOW_SWING; ++source) {
             reset_clock(false, NRF_CLOCK_LFCLK_RC, saved);
-            clock_switch(source);
+            assert(clock_switch(source));
             assert(clock_model.running && clock_model.active == NRF_CLOCK_LFCLK_XTAL);
             assert(clock_model.requested == source && clock_model.starts == 1 && !reboots);
             check_clock_release(saved, saved);
             reset_clock(false, NRF_CLOCK_LFCLK_XTAL, saved);
-            clock_switch(source);
+            assert(!clock_switch(source));
             assert(clock_model.starts == 0 && clock_model.stops == 0);
             check_clock_release(saved, 0);
         }
@@ -540,10 +546,41 @@ static void check_late_external_init(void)
     unsigned int stops = clock_model.stops;
     unsigned int writes = clock_model.writes;
     unsigned int trace_count = clock_model.trace_count;
+    unsigned int switched_calls = esb_lfclk_switched_calls;
     clock_init_external();
     assert(clock_model.active == NRF_CLOCK_LFCLK_RC);
     assert(clock_model.starts == starts && clock_model.stops == stops);
     assert(clock_model.writes == writes && clock_model.trace_count == trace_count);
+    assert(esb_lfclk_switched_calls == switched_calls);
+}
+
+static void test_clock_init_external_notify(void)
+{
+    /* RC -> XTAL notifies ESB once after releasing clock_switch_lock. */
+    reset_clock(true, NRF_CLOCK_LFCLK_RC, false);
+    host_clock_lfxo = true;
+    clock_init_external();
+    assert(clock_model.active == NRF_CLOCK_LFCLK_XTAL && esb_lfclk_switched_calls == 1);
+
+    /* RC -> SYNTH notifies ESB once. */
+    reset_clock(true, NRF_CLOCK_LFCLK_RC, false);
+    host_clock_lfxo = false;
+    clock_init_external();
+    assert(clock_model.active == NRF_CLOCK_LFCLK_SYNTH && esb_lfclk_switched_calls == 1);
+
+    /* RC -> failed XTAL -> RC fallback still ran STOP/START and notifies ESB. */
+    reset_clock(true, NRF_CLOCK_LFCLK_RC, false);
+    host_clock_lfxo = true;
+    clock_model.result[0] = NO_START;
+    clock_model.result[1] = READY;
+    clock_init_external();
+    assert(clock_model.active == NRF_CLOCK_LFCLK_RC && !reboots && esb_lfclk_switched_calls == 1);
+
+    /* Already running on XTAL: no STOP/START, no ESB notification. */
+    reset_clock(false, NRF_CLOCK_LFCLK_XTAL, false);
+    host_clock_lfxo = true;
+    clock_init_external();
+    assert(esb_lfclk_switched_calls == 0);
 }
 
 static void test_external_clock_contention(bool use_lfxo, bool init_first)
@@ -705,6 +742,7 @@ int main(void)
     test_clock_failures();
     test_clock_contention();
     test_clock_noop_and_shutdown();
+    test_clock_init_external_notify();
     test_external_clock_shutdown_order();
     reboots = 0;
 
