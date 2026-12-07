@@ -1749,6 +1749,75 @@ int main(int argc, char **argv)
 		sensor_tcal_heated_finalize();
 		assert(!heat.applied && !sensor_tcal_heated_busy() && !imu_reserved && !output_duty);
 		unchanged();
+	} else if (!strcmp(which, "empty_poll_hold")) {
+		/* Fresh empty poll (SENSOR_REST_HELD) must not cross RESUME_STABLE_MS
+		 * into sampling, nor wipe active sampling. */
+		start();
+		assert(!heat.sampling && heat.rest_since >= 0);
+		for (int i = 0; i <= CONFIG_SENSOR_TCAL_HEATED_RESUME_STABLE_MS / 1000; i++) {
+			now_ms += 1000;
+			sample = (struct sensor_temperature_observation){sample.raw_c, sample.filtered_c, now_ms, sample.sequence + 1};
+			sensor_tcal_heated_update_state(SENSOR_REST_HELD);
+			assert(heat.state == HEAT_RUNNING && !heat.sampling && heat.rest_since >= 0);
+		}
+		/* Observed resting frame now legitimately enters sampling. */
+		now_ms += 1000;
+		sample = (struct sensor_temperature_observation){sample.raw_c, sample.filtered_c, now_ms, sample.sequence + 1};
+		sensor_tcal_heated_update_state(SENSOR_REST_OBSERVED);
+		assert(heat.state == HEAT_RUNNING && heat.sampling);
+		/* Subsequent fresh empty poll preserves sampling without resetting accum. */
+		unsigned resets_before = resets;
+		now_ms += 1000;
+		sample = (struct sensor_temperature_observation){sample.raw_c, sample.filtered_c, now_ms, sample.sequence + 1};
+		sensor_tcal_heated_update_state(SENSOR_REST_HELD);
+		assert(heat.state == HEAT_RUNNING && heat.sampling && resets == resets_before);
+		/* Non-held motion/expiry clears sampling and resets accum. */
+		now_ms += 1000;
+		sample = (struct sensor_temperature_observation){sample.raw_c, sample.filtered_c, now_ms, sample.sequence + 1};
+		sensor_tcal_heated_update_state(SENSOR_REST_INACTIVE);
+		assert(heat.state == HEAT_RUNNING && !heat.sampling && resets > resets_before);
+	} else if (!strcmp(which, "pre_publish_safety")) {
+		/* Pre-publish safety check must neither consume heat.sequence nor grant
+		 * rest eligibility, while still cutting duty on rise_limited and stopping
+		 * immediately on overtemp. */
+		start();
+		for (int i = 0; i < CONFIG_SENSOR_TCAL_HEATED_RESUME_STABLE_MS / 1000; i++) {
+			now_ms += 1000;
+			sample = (struct sensor_temperature_observation){25.0f, 25.0f, now_ms, sample.sequence + 1};
+			sensor_tcal_heated_update_state(SENSOR_REST_HELD);
+		}
+		uint32_t seq_before = heat.sequence;
+		now_ms += 1000;
+		sample = (struct sensor_temperature_observation){25.0f, 25.0f, now_ms, sample.sequence + 1};
+		sensor_tcal_heated_check_safety();
+		assert(heat.state == HEAT_RUNNING && !heat.sampling && heat.sequence == seq_before);
+		/* Enter sampling and build positive heater duty. */
+		now_ms += 20;
+		sample = (struct sensor_temperature_observation){25.0f, 24.5f, now_ms, sample.sequence + 1};
+		sensor_tcal_heated_update_state(SENSOR_REST_OBSERVED);
+		assert(heat.sampling && output_duty > 0);
+		seq_before = heat.sequence;
+		/* Fast rise triggers rise_limited inside check_safety(), immediately
+		 * dropping duty and clamping integral without consuming heat.sequence. */
+		int64_t began = now_ms;
+		while (now_ms - began < 2000) {
+			now_ms += 20;
+			float raw = 25.0f + (now_ms - began) * 0.00030f;
+			sample = (struct sensor_temperature_observation){raw, 24.5f, now_ms, sample.sequence + 1};
+			sensor_tcal_heated_check_safety();
+			if (now_ms - began == 1000) {
+				/* Keep hardware lease fresh across the 2s rise observation window. */
+				sensor_tcal_heated_update_state(SENSOR_REST_HELD);
+				seq_before = heat.sequence;
+			}
+		}
+		assert(heat.state == HEAT_RUNNING && heat.rise_limited && !heat.sampling);
+		assert(output_duty == 0 && heat.integral <= -150 && heat.sequence == seq_before);
+		/* Hard overtemp still stops immediately in check_safety(). */
+		now_ms += 20;
+		sample = (struct sensor_temperature_observation){46.0f, 24.5f, now_ms, sample.sequence + 1};
+		sensor_tcal_heated_check_safety();
+		stopped(TCAL_HEATED_STOP_OVERTEMP);
 	} else {
 		assert(!"unknown scenario");
 	}

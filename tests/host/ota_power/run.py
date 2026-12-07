@@ -80,8 +80,11 @@ for name in ("sensor_mode", "sensor_timeout", "was_ota_suppressed"):
 parts.append("static int64_t wom_timeout_get_delay_ms(void) { return CONFIG_ACTIVE_TIMEOUT_DELAY; }")
 parts.append("#if CONFIG_USE_ACTIVE_TIMEOUT && CONFIG_SLEEP_ON_ACTIVE_TIMEOUT && CONFIG_USE_IMU_WAKE_UP\n" +
              function(sensor, "sensor_uses_normal_timeout") + "\n#endif")
-for name in ("sensor_get_active_timeout_delay", "sensor_update_sensor_state"):
-    parts.append(function(sensor, name))
+parts.append('#include "sensor/motion_state.h"')
+parts.append(function(sensor, "sensor_get_active_timeout_delay"))
+parts.append(function(sensor, "sensor_update_sensor_state").replace(
+    "sensor_update_sensor_state(", "sensor_update_sensor_state_enum(", 1))
+parts.append("static void sensor_update_sensor_state(bool resting) { sensor_update_sensor_state_enum(resting ? SENSOR_REST_OBSERVED : SENSOR_REST_INACTIVE); }")
 flash = (SRC / "system/esb_ota_flash.c").read_text()
 parts.append(function(flash, "esb_ota_flash_flush_page_buf"))
 parts.append(block(ota, r"^static struct esb_ota_page_buf ota_page_buf_view\(void\)\n\{"))

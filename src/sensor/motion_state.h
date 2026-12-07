@@ -4,6 +4,12 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+enum sensor_rest_state {
+	SENSOR_REST_INACTIVE = 0,
+	SENSOR_REST_HELD,
+	SENSOR_REST_OBSERVED,
+};
+
 struct sensor_activity_score {
 	int32_t value_ms;
 	/* last_update_ms < 0 means "not started" */

@@ -233,6 +233,7 @@ uint16_t lsm6dso_fifo_read(uint8_t *data, uint16_t capacity_bytes)
 			PACKET_SIZE
 		);
 		if (err) {
+			sensor_gyro_report_discontinuity();
 			return total_packets;
 		}
 		data += packet_count * PACKET_SIZE;
@@ -507,7 +508,7 @@ static int lsm6dso_fifo_process(uint16_t index, uint8_t *data, float a[3], float
 		k_usleep(350);
 		unknown_tag_count = 0;
 	}
-	return 1;
+	return 0;
 }
 
 const sensor_imu_t sensor_imu_lsm6dso = {

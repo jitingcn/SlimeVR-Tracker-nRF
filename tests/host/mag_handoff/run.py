@@ -580,7 +580,7 @@ static void atomic_set(atomic_t *v, int n) { *v=n; }
 static void atomic_clear(atomic_t *v) { *v=0; }
 typedef int atomic_val_t;
 static bool mag_available=true, mag_enabled, sensor_sensor_init=true, main_ok=true;
-static bool hardware_on, heated_resting, sensor_fusion_init=true;
+static bool hardware_on, sensor_fusion_init=true;
 static unsigned mag_setting_writes;
 static atomic_t main_suspended, output_ready, mag_persistence_error, fusion_requests, mag_fusion_state;
 static int mag_fusion_lock;

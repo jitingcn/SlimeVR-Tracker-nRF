@@ -37,6 +37,8 @@ preamble = r'''
 #define RAD_TO_DEG (180.0f / 3.14159265358979323846f)
 #include "sensor/motion_state.h"
 #include "util.h"
+#define SENSOR_FIFO_ACCEL (1 << 0)
+#define SENSOR_FIFO_GYRO  (1 << 1)
 static unsigned total_gyro_samples;
 static float gyro_actual_time = 0.0025f;
 static unsigned raw_count, cal_count, feed_count;
@@ -301,17 +303,19 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (n == 1) {
-        /* Include near-zero input: exp/log N=1 used to discard tiny rotation. */
+        /* Include exact-zero and near-zero raw inputs: neither feed_gyro_sample
+         * nor N=1 pass-through may discard legitimate stationary readings. */
         const float inputs[][3] = {
+            {0.0f, 0.0f, 0.0f},
             {0.1250001f, -0.0625001f, 0.0312501f},
             {13.0625f, -9.875f, 31.03125f},
             {1500.125f, -1200.0625f, 500.03125f},
             {0.125f, -0.0625f, 0.03125f},
         };
         const float offsets[3] = {0.125f, -0.0625f, 0.03125f};
-        for (unsigned i=0;i<4;i++) {
+        for (unsigned i=0;i<5;i++) {
             float raw[3]; memcpy(raw, inputs[i], sizeof(raw));
-            feed_raw(raw, &count, i != 1);
+            feed_raw(raw, &count, i != 2);
             for (unsigned j=0;j<3;j++) {
                 float expected = (inputs[i][j]-offsets[j])*retained->gyroSensScale[j];
                 if (received[i][j] != expected) {
@@ -323,8 +327,8 @@ int main(int argc, char **argv) {
             assert(count == (int)i+1);
             assert(received_dt[i] == gyro_actual_time);
         }
-        assert(raw_count == 4 && cal_count == 4 && feed_count == 4);
-        assert(total_gyro_samples == 3);
+        assert(raw_count == 5 && cal_count == 5 && feed_count == 5);
+        assert(total_gyro_samples == 4);
         puts("direct N1: calibrated samples, dt, diagnostics and acquisition counts match");
     } else {
         /* Two windows plus partial tail; analytical fixed-axis rotation. */
@@ -375,32 +379,51 @@ static float sensor_tcal_temp = 25.0f;
 static float sensor_tcal_temp_raw = 25.0f;
 static bool sensor_tcal_temp_filter_initialized;
 static int64_t k_uptime_get(void) { return now_ms; }
-static bool bad_only;
-static unsigned gyro_calls, accel_calls, raw_calls;
+static bool bad_only, zero_gyro_only, accel_only;
+static unsigned gyro_calls, accel_calls, raw_calls, diag_gyro_calls;
 static float expected_temperature;
 static void assert_temperature(float value) {
     assert(isnan(expected_temperature) ? isnan(value) : value == expected_temperature);
 }
 static uint8_t sensor_fifo_raw_buffer[1];
+#define SENSOR_FIFO_ACCEL (1 << 0)
+#define SENSOR_FIFO_GYRO  (1 << 1)
 static int fifo_process(uint16_t index, uint8_t *data, float *a, float *g) {
     assert(data == sensor_fifo_raw_buffer && index < 2);
+    if (zero_gyro_only) {
+        g[0] = g[1] = g[2] = 0.0f;
+        return SENSOR_FIFO_GYRO;
+    }
+    if (accel_only) {
+        a[2] = 1.0f;
+        return SENSOR_FIFO_ACCEL;
+    }
     a[2] = 1.0f;
     g[0] = bad_only ? NAN : 1.0f + index;
-    return 0;
+    return SENSOR_FIFO_ACCEL | SENSOR_FIFO_GYRO;
 }
 static const struct {
     int (*fifo_process)(uint16_t, uint8_t *, float *, float *);
 } imu = {fifo_process};
 static const typeof(imu) *sensor_imu = &imu;
 static void sensor_diagnostics_reset_frame(void) {}
-static void sensor_diagnostics_on_decoded_gyro(float *g) { assert(bad_only || g[0] != 0); }
-static void sensor_raw_collection_on_sample(float *a, float *g, float t, bool active) {
-    assert(a[2] == 1 && (bad_only || g[0] != 0) && active);
+static void sensor_diagnostics_on_decoded_gyro(float *g) {
+    assert(!accel_only);
+    assert(bad_only || zero_gyro_only || g[0] != 0);
+    diag_gyro_calls++;
+}
+static void sensor_raw_collection_on_sample(
+    const float *a, const float *g, int channels, float t, bool active
+) {
+    if (channels & SENSOR_FIFO_ACCEL) { assert(a[2] == 1); }
+    if (channels & SENSOR_FIFO_GYRO) { assert(bad_only || zero_gyro_only || g[0] != 0); }
+    assert(active);
     assert_temperature(t);
     raw_calls++;
 }
 static void feed_gyro_sample(float *g, int *count) {
-    assert(bad_only || g[0] != 0);
+    assert(!accel_only);
+    assert(bad_only || zero_gyro_only || g[0] != 0);
     if (bad_only) { assert(isnan(g[0])); gyro_calls++; return; }
     gyro_calls++;
     (*count)++;
@@ -449,6 +472,21 @@ int main(void) {
     sensor_loop_frame_t bad_frame={.packets=1,.dc_active=true,.raw_collect_temp_c=25};
     expected_temperature=25; sensor_loop_process_fifo(&bad_frame);
     assert(gyro_calls==1 && bad_frame.g_count==0 && bad_frame.processed_packets==1);
+    bad_only=false;
+    /* Genuine (0, 0, 0) gyro tag must feed gyro and diagnostics without accel. */
+    zero_gyro_only=true; gyro_calls=accel_calls=raw_calls=diag_gyro_calls=0;
+    sensor_loop_frame_t zero_frame={.packets=2,.dc_active=true,.raw_collect_temp_c=25};
+    sensor_loop_process_fifo(&zero_frame);
+    assert(gyro_calls==2 && diag_gyro_calls==2 && accel_calls==0 && raw_calls==2);
+    assert(zero_frame.g_count==2 && zero_frame.a_count==0 && zero_frame.processed_packets==2);
+    zero_gyro_only=false;
+    /* Accel-only tag must not invoke gyro feed or gyro diagnostics. */
+    accel_only=true; gyro_calls=accel_calls=raw_calls=diag_gyro_calls=0;
+    sensor_loop_frame_t accel_frame={.packets=2,.dc_active=true,.raw_collect_temp_c=25};
+    sensor_loop_process_fifo(&accel_frame);
+    assert(gyro_calls==0 && diag_gyro_calls==0 && accel_calls==2 && raw_calls==2);
+    assert(accel_frame.g_count==0 && accel_frame.a_count==2 && accel_frame.processed_packets==2);
+    accel_only=false;
     printf("raw batch temperature: tcal=%d; signed, initial/stale and sample counts preserved\n",
         CONFIG_SENSOR_USE_TCAL);
     return 0;

@@ -529,7 +529,6 @@ static bool temperature_observation_valid;
 static bool temperature_observation_enabled;
 static uint32_t temperature_filter_epoch;
 static uint32_t temperature_epoch;
-static bool heated_resting;
 
 int sensor_get_imu_temperature_observation(
 	struct sensor_temperature_observation *out, int64_t max_age_ms)
@@ -690,6 +689,7 @@ static inline void sensor_rotate_sensor_vector_to_device_frame(const float *sens
 /* Upper-motion state is owned exclusively by the sensor thread. Lifecycle
  * callers invalidate the event epoch; they never reset these filters. */
 static struct sensor_rest_detector rest_detector;
+static atomic_t sensor_motion_discontinuity_pending;
 static struct {
 	uint32_t epoch;
 	bool epoch_valid, initialized, resting, previous_valid, frame_invalid;
@@ -697,6 +697,15 @@ static struct {
 	uint32_t quiet_ms, motion_ms;
 	float reference_q[4], previous_q[4];
 } sensor_motion_state = {.gyro_ms = -1, .accel_ms = -1, .frame_ms = -1};
+
+static bool sensor_motion_take_discontinuity(void)
+{
+	if (!atomic_get(&sensor_motion_discontinuity_pending)) {
+		return false;
+	}
+	atomic_clear(&sensor_motion_discontinuity_pending);
+	return true;
+}
 
 static void sensor_motion_reset(void)
 {
@@ -753,13 +762,18 @@ static bool sensor_motion_channel_expired(int64_t at, int64_t now, uint32_t limi
 
 static void sensor_motion_prepare(uint32_t epoch, int64_t now)
 {
-	if (!sensor_motion_state.epoch_valid || sensor_motion_state.epoch != epoch
+	if (sensor_motion_take_discontinuity()
+		|| !sensor_motion_state.epoch_valid || sensor_motion_state.epoch != epoch
 		|| !sensor_motion_frame_current(epoch)
 		|| sensor_motion_channel_expired(sensor_motion_state.gyro_ms, now, sensor_motion_gyro_freshness_ms())
 		|| sensor_motion_channel_expired(sensor_motion_state.accel_ms, now, sensor_motion_accel_freshness_ms())) {
 		sensor_motion_reset();
 		sensor_motion_state.epoch = epoch;
 		sensor_motion_state.epoch_valid = true;
+#if CONFIG_SENSOR_TCAL_HEATED
+		/* Revoke heated sampling before FIFO processing feeds new gyro samples. */
+		sensor_tcal_heated_update_state(SENSOR_REST_INACTIVE);
+#endif
 	}
 	sensor_motion_state.frame_invalid = false;
 }
@@ -787,7 +801,8 @@ static bool sensor_motion_observe(
 	sensor_rest_detector_take(&rest_detector, &evidence);
 	float norm2 = current_q[0]*current_q[0] + current_q[1]*current_q[1]
 		+ current_q[2]*current_q[2] + current_q[3]*current_q[3];
-	if (!sensor_motion_frame_current(epoch) || !sensor_motion_state.epoch_valid || sensor_motion_state.epoch != epoch
+	if (sensor_motion_take_discontinuity()
+		|| !sensor_motion_frame_current(epoch) || !sensor_motion_state.epoch_valid || sensor_motion_state.epoch != epoch
 		|| sensor_motion_state.frame_invalid || !v_finite(current_q, 4)
 		|| !v_finite(&norm2, 1) || norm2 <= 0.0f || !v_finite(lin_a, 3)
 		|| (a_count > 0 && !evidence.accel_valid)) {
@@ -2103,7 +2118,7 @@ static void sensor_update_session_motion(float angular_speed_dps, float lin_acce
 }
 
 // TODO: consider automatic sleep and shutdown policy when the IMU is in an error state.
-static void sensor_update_sensor_state(bool resting)
+static void sensor_update_sensor_state(enum sensor_rest_state rest)
 {
 	bool calibrating = get_status(SYS_STATUS_CALIBRATION_RUNNING);
 #if CONFIG_SENSOR_USE_TCAL
@@ -2135,7 +2150,13 @@ static void sensor_update_sensor_state(bool resting)
 		return;
 	}
 
-	if (!keep_awake && !calibrating && !ota_suppressed_now && !suspended && resting) {
+	if (!keep_awake && !calibrating && !ota_suppressed_now && !suspended && rest != SENSOR_REST_INACTIVE) {
+		if (rest == SENSOR_REST_HELD) {
+			/* Fresh empty poll with no active veto: preserve existing plan
+			 * without creating a new sleep plan or renewing its lease. */
+			sys_power_policy_unlock();
+			return;
+		}
 		int64_t last_data_delta = now_ms - last_data_time;
 		bool wom_eligible = false;
 		if (sensor_mode < SENSOR_SENSOR_MODE_LOW_POWER
@@ -2688,6 +2709,9 @@ static void gyro_dq_to_feed_gyro(float g_feed_dps[3], float T_eff, const float f
 
 void sensor_gyro_report_discontinuity(void)
 {
+	/* Known lost FIFO intervals must invalidate upper motion state so
+	 * resyncs returning zero packets cannot masquerade as benign empty polls. */
+	atomic_set(&sensor_motion_discontinuity_pending, 1);
 	/* Zero dt is an explicit unknown-interval record, never a replacement
 	 * rate or an extension of the next sample's represented interval. The
 	 * queue's existing session lock/overflow policy owns its publication. */
@@ -2712,9 +2736,6 @@ static void feed_gyro_sample(
 {
 	if (!v_finite(raw_g, 3)) {
 		sensor_reject_gyro_sample();
-		return;
-	}
-	if (raw_g[0] == 0.0f && raw_g[1] == 0.0f && raw_g[2] == 0.0f) {
 		return;
 	}
 #if DEBUG
@@ -2895,7 +2916,6 @@ static void sensor_loop_read_temperature(
 	if (temperature_read_epoch != temperature_filter_epoch) {
 		temperature_filter_epoch = temperature_read_epoch;
 		sensor_tcal_temp_filter_initialized = false;
-		heated_resting = false;
 	}
 #endif
 	temp = sensor_imu->temp_read();
@@ -2962,7 +2982,7 @@ static void sensor_loop_read_temperature(
 	connection_update_sensor_temp(temp);
 #endif
 #if CONFIG_SENSOR_TCAL_HEATED
-	sensor_tcal_heated_update(heated_resting);
+	sensor_tcal_heated_check_safety();
 #endif
 
 #if CONFIG_CONNECTION_RAW_COLLECTION
@@ -3135,26 +3155,30 @@ static void sensor_loop_process_fifo(sensor_loop_frame_t *frame)
 	for (uint16_t i = 0; i < frame->packets; i++) {
 		float raw_a[3] = {0};
 		float raw_g[3] = {0};
-		if (sensor_imu->fifo_process(i, rawData, raw_a, raw_g)) {
+		int channels = sensor_imu->fifo_process(i, rawData, raw_a, raw_g);
+		if (channels <= 0) {
 			continue; // No sample: includes benign metadata/empty/unsupported records.
 		}
+		bool has_a = (channels & SENSOR_FIFO_ACCEL) != 0;
+		bool has_g = (channels & SENSOR_FIFO_GYRO) != 0;
 
 #if CONFIG_CONNECTION_RAW_COLLECTION
-		sensor_raw_collection_on_sample(raw_a, raw_g, frame->raw_collect_temp_c, frame->dc_active);
+		sensor_raw_collection_on_sample(raw_a, raw_g, channels, frame->raw_collect_temp_c, frame->dc_active);
 #endif
 
-		sensor_diagnostics_on_decoded_gyro(raw_g);
-
-		feed_gyro_sample(
-			raw_g,
-			&frame->g_count
+		if (has_g) {
+			sensor_diagnostics_on_decoded_gyro(raw_g);
+			feed_gyro_sample(
+				raw_g,
+				&frame->g_count
 #if DEBUG
-			,
-			frame->valid_acquisition
+				,
+				frame->valid_acquisition
 #endif
-		);
+			);
+		}
 
-		if (raw_a[0] != 0 || raw_a[1] != 0 || raw_a[2] != 0) {
+		if (has_a) {
 			feed_accel_sample(
 				raw_a,
 				frame->a_sum,
@@ -3403,11 +3427,14 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 		tracker_events_notify();
 	}
 	/* Validate before local power/calibration consumers, not just telemetry.
-	 * Empty or unknown evidence never grants sleeping/calibration eligibility. */
-	resting = resting && observed && sensor_motion_frame_current(frame->sensor_epoch);
+	 * Fresh empty polls preserve established rest without granting new
+	 * sleep/calibration eligibility or triggering false motion resets. */
+	enum sensor_rest_state rest_state = (!resting || !sensor_motion_frame_current(frame->sensor_epoch))
+		? SENSOR_REST_INACTIVE
+		: (observed ? SENSOR_REST_OBSERVED : SENSOR_REST_HELD);
+	resting = rest_state == SENSOR_REST_OBSERVED;
 #if CONFIG_SENSOR_TCAL_HEATED
-	heated_resting = resting;
-	sensor_tcal_heated_update(resting);
+	sensor_tcal_heated_update_state(rest_state);
 #endif
 	if (observed && sensor_motion_frame_current(frame->sensor_epoch)) {
 		if (angular_speed_dps >= 0.0f)
@@ -3417,7 +3444,7 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 		sensor_session_activity_score.last_update_ms = -1;
 #endif
 	}
-	sensor_update_sensor_state(resting);
+	sensor_update_sensor_state(rest_state);
 	if (!valid_q || !sensor_motion_frame_current(frame->sensor_epoch)) {
 		atomic_clear(&output_ready);
 #if CONFIG_SENSOR_USE_TCAL
@@ -3460,18 +3487,21 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 		connection_update_sensor_data(reported_quat, lin_a);
 		last_sensor_send_time = now;
 
-		if (!resting) {
+		if (rest_state == SENSOR_REST_INACTIVE) {
 			last_data_time = now;
 		}
 	}
 
 #if CONFIG_SENSOR_USE_TCAL
-	resting = resting && sensor_motion_frame_current(frame->sensor_epoch);
+	if (!sensor_motion_frame_current(frame->sensor_epoch)) {
+		rest_state = SENSOR_REST_INACTIVE;
+		resting = false;
+	}
 	// Check for boot calibration (higher priority than auto calibration)
 	sensor_tcal_boot_calibration_check();
 
 	// Notify continuous bucket sampling of motion state changes
-	if (!resting) {
+	if (rest_state == SENSOR_REST_INACTIVE) {
 		sensor_tcal_continuous_motion_detected();
 	}
 
@@ -3665,7 +3695,6 @@ static void sensor_loop(void)
 		sensor_loop_leave();
 		return;
 	}
-	heated_resting = false;
 #endif
 	sensor_calibration_set_consumer_ready(false);
 	main_ok = false;
@@ -3717,7 +3746,7 @@ static void sensor_loop(void)
 #endif
 
 #if CONFIG_SENSOR_TCAL_HEATED
-			sensor_tcal_heated_update(heated_resting);
+			sensor_tcal_heated_check_safety();
 #endif
 			sensor_apply_calibration_frame();
 			frame.sensor_epoch = tracker_events_sensor_epoch();
@@ -3908,7 +3937,6 @@ int main_imu_restart(void)
 	if (err) {
 		return err;
 	}
-	heated_resting = false;
 #endif
 	sensor_discard_partial_samples();
 	atomic_clear(&output_ready);

@@ -274,6 +274,8 @@ uint16_t lsm6dsm_fifo_read(uint8_t *data, uint16_t capacity_bytes)
 			int64_t d0 = k_uptime_ticks();
 			err |= ssi_burst_read(SENSOR_INTERFACE_DEV_IMU, LSM6DSM_FIFO_DATA_OUT_L, raw, n * 6);
 			if (err) {
+				/* Earlier chunks may have popped records before the read failed. */
+				sensor_gyro_report_discontinuity();
 				return total_packets;
 			}
 			{
@@ -305,13 +307,13 @@ static int lsm6dsm_fifo_process(uint16_t index, uint8_t *data, float a[3], float
 	const uint16_t packet_offset = index * PACKET_SIZE;
 	const uint8_t *packet = &data[packet_offset];
 	uint8_t kind = packet[0];
-	if (kind != DSM_SAMPLE_GYRO && kind != DSM_SAMPLE_ACCEL) {
-		return 1;
-	}
 	if (kind == DSM_SAMPLE_GYRO) {
 		lsm6dsx_decode_vector(packet + 1, gyro_sensitivity, false, g);
-	} else {
+		return SENSOR_FIFO_GYRO;
+	}
+	if (kind == DSM_SAMPLE_ACCEL) {
 		lsm6dsx_decode_vector(packet + 1, accel_sensitivity, false, a);
+		return SENSOR_FIFO_ACCEL;
 	}
 	return 0;
 }

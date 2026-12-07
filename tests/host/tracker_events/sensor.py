@@ -89,6 +89,7 @@ static uint8_t tdma_profile_get(void) {return 0;}
 #define SENSOR_LIFECYCLE_LOCK_TIMEOUT_MS 10000
 #define SENSOR_ACTIVITY_TIMEOUT_MS 5000
 #define K_MSEC(x) (x)
+typedef int atomic_t;
 #define atomic_set(p,v) (*(p)=(v))
 #define atomic_get(p) (*(p))
 #define atomic_clear(p) atomic_set(p,0)
@@ -115,7 +116,8 @@ static int64_t last_sensor_send_time,last_suspend_attempt_time;
 static float sensor_window_fused_angle_rad;
 static unsigned sensor_window_publishes,transmissions;
 static int connection_pose_min_send_interval_ms(void) {return 1000;}
-static bool connection_get_data_collection(void) { return false; }
+static bool raw_collection_active;
+static bool connection_get_data_collection(void) { return raw_collection_active; }
 static bool connection_get_data_collection_batch(void) { return false; }
 static void sensor_compute_device_and_reported_quat(float *src,float *device,float *reported) {
     memcpy(device,src,4*sizeof(float));memcpy(reported,src,4*sizeof(float));
@@ -125,7 +127,7 @@ static void connection_update_sensor_data(float *pose,float *lin) {
     (void)lin;memcpy(transmitted_q,pose,sizeof(transmitted_q));transmissions++;
 }
 static bool local_rest;
-static unsigned auto_calibrations;
+static unsigned auto_calibrations, tcal_motion_resets;
 static float temp=20;
 static int64_t last_data_time;
 static float gyro_actual_time=.006f,accel_actual_time=.01f;
@@ -154,8 +156,8 @@ static void sensor_calibration_set_consumer_ready(bool x) {(void)x;}
 static void watchdog_pause(int x) {(void)x; suspended++;}
 static void watchdog_resume(int x) {(void)x; resumed++;}
 static int64_t k_uptime_ticks(void) {return now_ms;}
-static void sensor_update_sensor_state(bool resting);
-static void sensor_tcal_continuous_motion_detected(void) {}
+static void sensor_update_sensor_state(enum sensor_rest_state rest);
+static void sensor_tcal_continuous_motion_detected(void) {tcal_motion_resets++;}
 static void sensor_tcal_boot_calibration_check(void) {}
 static void sensor_tcal_check_auto_calibration(float t) {(void)t;auto_calibrations++;}
 static bool sensor_tcal_get_auto_calibration(void) {return false;}
@@ -278,6 +280,8 @@ static void drain(unsigned duration) {
     }
 }
 static void reset_motion(void) {
+    atomic_clear(&sensor_motion_discontinuity_pending);
+    raw_collection_active=false;
     sensor_motion_reset(); main_suspended=false;
     sys_cancel_WOM();status_state=0;
     sensor_mode=SENSOR_SENSOR_MODE_LOW_NOISE;sensor_timeout=SENSOR_SENSOR_TIMEOUT_IMU;
@@ -368,10 +372,48 @@ static void freshness_contracts(void) {
     for(unsigned t=0;t<=2000;t+=10) assert(!sample(t,1,0,0));
     reset_motion();
     for(unsigned t=0;t<=1500;t+=10) sample(t,1,1,0);
-    unsigned before=auto_calibrations;
-    assert(!sample(1510,0,0,0));assert(auto_calibrations==before);
+    unsigned before=auto_calibrations, resets_before=tcal_motion_resets;
+    int64_t data_before=last_data_time;
+    /* Fresh empty poll before sleep deadline: no new plan, no T-Cal reset. */
+    assert(!sample(1510,0,0,0));
+    assert(auto_calibrations==before && tcal_motion_resets==resets_before);
+    assert(!wom_planned && last_data_time==data_before);
     assert(sample(1520,1,1,0)); /* short hold does not erase established rest */
     assert(!sample(1560,1,0,0)); /* accel expired (>30ms), gyro alone cannot renew */
+    assert(tcal_motion_resets>resets_before);
+
+    /* Fresh empty poll coinciding with forced pose TX and active WoM plan:
+     * must preserve wom_planned and last_data_time without renewing lease. */
+    reset_motion();
+    for(unsigned t=0;t<=16990;t+=10) sample(t,1,1,0);
+    assert(local_rest && wom_planned);
+    unsigned tx_before=transmissions;
+    int64_t eligible_before=wom_last_eligible;
+    resets_before=tcal_motion_resets;
+    data_before=last_data_time;
+    before=auto_calibrations;
+    assert(17000 - last_sensor_send_time >= 1000);
+    assert(!sample(17000,0,0,0));
+    assert(transmissions==tx_before+1);
+    assert(last_data_time==data_before);
+    assert(wom_planned && wom_last_eligible==eligible_before);
+    assert(tcal_motion_resets==resets_before && auto_calibrations==before);
+    /* Active veto on a fresh empty poll must still cancel WoM immediately. */
+    raw_collection_active=true;
+    assert(!sample(17005,0,0,0));
+    assert(!wom_planned);
+    raw_collection_active=false;
+
+    /* FIFO discontinuity before an empty poll must NOT hold rest or WoM. */
+    reset_motion();
+    for(unsigned t=0;t<=17000;t+=10) sample(t,1,1,0);
+    assert(local_rest && wom_planned);
+    resets_before=tcal_motion_resets;
+    atomic_set(&sensor_motion_discontinuity_pending, 1);
+    assert(!sample(17010,0,0,0));
+    assert(!wom_planned && tcal_motion_resets>resets_before);
+    /* Re-entering rest requires a full fresh 1000ms dwell after discontinuity. */
+    assert(!sample(17020,1,1,0));
     reset_motion();
     for(unsigned t=0;t<=1500;t+=10) sample(t,1,1,0);
     assert(!sample(1530,0,1,0)); /* gyro expired (>22ms), accel alone cannot renew */

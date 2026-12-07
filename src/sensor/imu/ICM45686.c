@@ -735,7 +735,7 @@ int icm45_fifo_process(uint16_t index, uint8_t *data, float a[3], float g[3])
 			LOG_WRN("Invalid FIFO header: 0x%02X (expected 0x78..0x7B)", packet[0]);
 			icm45_last_bad_header_ms = k_uptime_get();
 		}
-		return 1; // Skip invalid header
+		return 0; // Skip invalid header
 	}
 
 	if (packet[0] & 0x03) {

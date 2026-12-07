@@ -914,7 +914,7 @@ static void test_icm45686_direct_units(void)
 		float direct_a[3], direct_g[3], fifo_a[3], fifo_g[3];
 		icm45_accel_read(direct_a);
 		icm45_gyro_read(direct_g);
-		assert(icm45_fifo_process(0, packet, fifo_a, fifo_g) == 0);
+		assert(icm45_fifo_process(0, packet, fifo_a, fifo_g) == (SENSOR_FIFO_ACCEL | SENSOR_FIFO_GYRO));
 		for (unsigned axis = 0; axis < 3; axis++) {
 			assert(direct_a[axis] == counts[n][axis] / 1024.0f);
 			assert(direct_g[axis] == counts[n][axis] * (125.0f / 1024.0f));
@@ -962,13 +962,18 @@ static void append_frame(unsigned id)
 	}
 }
 
-static void expect_frame(uint8_t *data, unsigned index, unsigned id)
+static void expect_frame_channels(uint8_t *data, unsigned index, unsigned id, int expected_channels)
 {
 	float a[3], g[3];
-	assert(icm45_fifo_process(index, data, a, g) == 0);
+	assert(icm45_fifo_process(index, data, a, g) == expected_channels);
 	assert(a[0] == (float)id);
 	assert(a[1] == 0 && a[2] == 0);
 	assert(g[0] == 0 && g[1] == 0 && g[2] == 0);
+}
+
+static void expect_frame(uint8_t *data, unsigned index, unsigned id)
+{
+	expect_frame_channels(data, index, id, SENSOR_FIFO_ACCEL | SENSOR_FIFO_GYRO);
 }
 
 static void test_periodic_pending_does_not_block_fifo(void)
@@ -1205,7 +1210,8 @@ static void test_icm45686_fifo_multirate_gap(void)
 	uint8_t data[80];
 	assert(icm45_fifo_read(data, sizeof(data)) == 4);
 	for (unsigned i = 0; i < 4; i++) {
-		expect_frame(data, i, i + 1);
+		expect_frame_channels(data, i, i + 1,
+			((i + 1) % 2 == 0) ? SENSOR_FIFO_ACCEL : (SENSOR_FIFO_ACCEL | SENSOR_FIFO_GYRO));
 		assert(hw.gyro_discontinuities == 0);
 	}
 	append_frame(6);
@@ -1214,7 +1220,7 @@ static void test_icm45686_fifo_multirate_gap(void)
 	}
 	append_frame(7);
 	assert(icm45_fifo_read(data, sizeof(data)) == 2);
-	expect_frame(data, 0, 6);
+	expect_frame_channels(data, 0, 6, SENSOR_FIFO_ACCEL);
 	assert(hw.gyro_discontinuities == 0);
 	expect_frame(data, 1, 7);
 	assert(hw.gyro_discontinuities == 1);
@@ -1308,12 +1314,12 @@ static void test_icm45686_header_flags(void)
 		assert(hw.gyro_discontinuities == 0);
 		float a[3] = {77, 77, 77}, g[3] = {88, 88, 88};
 		if (header >= 0x78 && header <= 0x7b) {
-			assert(icm45_fifo_process(0, data, a, g) == 0);
+			assert(icm45_fifo_process(0, data, a, g) == (SENSOR_FIFO_ACCEL | SENSOR_FIFO_GYRO));
 			assert(a[0] == 2 && g[0] == 0);
 			assert(icm45_temp_read() == 27);
 			assert(hw.gyro_discontinuities == 0);
 		} else {
-			assert(icm45_fifo_process(0, data, a, g) == 1);
+			assert(icm45_fifo_process(0, data, a, g) == 0);
 			assert(a[0] == 77 && g[0] == 88);
 			assert(icm45_temp_read() == 35);
 			assert(hw.gyro_discontinuities == 1);
@@ -1330,16 +1336,16 @@ static void test_icm45686_hires_vectors(void)
 	put_be16(p + 7, -1);
 	p[17] = 0xff;
 	float a[3], g[3];
-	assert(icm45_fifo_process(1, packet, a, g) == 0);
+	assert(icm45_fifo_process(1, packet, a, g) == (SENSOR_FIFO_ACCEL | SENSOR_FIFO_GYRO));
 	assert(a[0] == -1.0f / 16384 && g[0] == -125.0f / 16384);
 	for (unsigned axis = 0; axis < 3; axis++)
 		put_be16(p + 7 + axis * 2, INT16_MIN);
-	assert(icm45_fifo_process(1, packet, a, g) == 0);
+	assert(icm45_fifo_process(1, packet, a, g) == SENSOR_FIFO_ACCEL);
 	assert(a[0] == -1.0f / 16384 && g[0] == 0 && g[1] == 0 && g[2] == 0);
 	for (unsigned axis = 0; axis < 3; axis++)
 		put_be16(p + 1 + axis * 2, INT16_MIN);
 	a[0] = 77; g[0] = 88;
-	assert(icm45_fifo_process(1, packet, a, g) == 1);
+	assert(icm45_fifo_process(1, packet, a, g) == 0);
 	assert(a[0] == 77 && g[0] == 88);
 }
 

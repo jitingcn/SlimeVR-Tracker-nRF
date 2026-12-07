@@ -525,8 +525,49 @@ bool sensor_tcal_heated_feed(const float g[3], float temp)
 	return busy;
 }
 
-void sensor_tcal_heated_update(bool is_resting)
+static void heated_clamp_rise_integral_locked(float filtered_c)
 {
+	/* A supervisory zero must not leave stored positive drive behind.
+	 * Only lower I toward cancellation; negative error must never create
+	 * positive I. A proportional-only controller has no stored drive and
+	 * no way to unwind artificial cancellation, so leave its I at zero.
+	 * Recovery uses the ordinary rest gate and PI law. */
+	if (CONFIG_SENSOR_TCAL_HEATED_DEFAULT_KI > 0) {
+		float error = heat.setpoint - filtered_c;
+		float p = CONFIG_SENSOR_TCAL_HEATED_DEFAULT_KP * error;
+		float ff = CONFIG_SENSOR_TCAL_HEATED_DEFAULT_KFF * (heat.setpoint - heat.start_temp);
+		float integral_limit = CONFIG_SYSTEM_IMU_HEATER_MAX_DUTY_PPTT;
+		heat.integral = fminf(heat.integral, CLAMP(-(p + ff), -integral_limit, 0.0f));
+	}
+}
+
+void sensor_tcal_heated_check_safety(void)
+{
+	sensor_tcal_heated_lock();
+	sync_owner_locked();
+	if (heat.state != HEAT_RUNNING && heat.state != HEAT_FINALIZING) {
+		sensor_tcal_heated_unlock();
+		return;
+	}
+	struct sensor_temperature_observation observation;
+	enum tcal_heated_stop_reason reason = check_locked(&observation);
+	sync_owner_locked();
+	if (reason != TCAL_HEATED_STOP_NONE) {
+		(void)finish_locked(reason);
+	} else if (heat.state == HEAT_RUNNING && heat.rise_limited && heat.duty) {
+		heated_clamp_rise_integral_locked(observation.filtered_c);
+		heat.duty = 0;
+		if (heater_hw_write(heat.epoch, observation.sequence, observation.sampled_at_ms, observation.raw_c, 0)) {
+			(void)finish_locked(TCAL_HEATED_STOP_HEATER_ERROR);
+		}
+	}
+	sensor_tcal_heated_unlock();
+}
+
+void sensor_tcal_heated_update_state(enum sensor_rest_state rest)
+{
+	bool rest_held = rest != SENSOR_REST_INACTIVE;
+	bool rest_granted = rest == SENSOR_REST_OBSERVED;
 	sensor_tcal_heated_lock();
 	sync_owner_locked();
 	if (heat.state != HEAT_RUNNING && heat.state != HEAT_FINALIZING) {
@@ -547,12 +588,12 @@ void sensor_tcal_heated_update(bool is_resting)
 		sensor_tcal_heated_unlock();
 		return;
 	}
-	if (!is_resting || heat.rise_limited) {
+	if (!rest_held || heat.rise_limited) {
 		heat.rest_since = -1;
 		heat.stable_since = -1;
 		heat.sampling = false;
 		tcal_accum_reset();
-	} else {
+	} else if (rest_granted) {
 		if (heat.rest_since < 0) {
 			heat.rest_since = now;
 		}
@@ -580,7 +621,7 @@ void sensor_tcal_heated_update(bool is_resting)
 	if (new_observation && (control_due || (heat.rise_limited && heat.duty))) {
 		float dt = (float)elapsed / 1000.0f;
 		/* Collect the starting band before ramping away from it. */
-		if (control_due && heat.sampling && heat.start_band_covered) {
+		if (control_due && rest_granted && heat.sampling && heat.start_band_covered) {
 			/* Anchor to total active ramp time: repeated float increments
 			 * drift over a long session. Paused control intervals add no time.
 			 * Each configured interval advances the reference by 0.5 C. */
@@ -595,14 +636,8 @@ void sensor_tcal_heated_update(bool is_resting)
 		float next_i = CLAMP(heat.integral + CONFIG_SENSOR_TCAL_HEATED_DEFAULT_KI * error * dt,
 		                    -integral_limit, integral_limit);
 		float desired = p + ff + next_i;
-		/* A supervisory zero must not leave stored positive drive behind.
-		 * Only lower I toward cancellation; negative error must never create
-		 * positive I. A proportional-only controller has no stored drive and
-		 * no way to unwind artificial cancellation, so leave its I at zero.
-		 * Recovery uses the ordinary rest gate and PI law. */
-		if (heat.rise_limited && CONFIG_SENSOR_TCAL_HEATED_DEFAULT_KI > 0) {
-			heat.integral = fminf(heat.integral,
-				CLAMP(-(p + ff), -integral_limit, 0.0f));
+		if (heat.rise_limited) {
+			heated_clamp_rise_integral_locked(observation.filtered_c);
 		}
 		/* Signed integral can cancel an explicitly configured feedforward.
 		 * Integrate inside either actuator bound, or back toward that range. */
@@ -634,26 +669,33 @@ void sensor_tcal_heated_update(bool is_resting)
 	}
 	if (heat.sampling && heat.setpoint >= heat.target &&
 	    fabsf(observation.filtered_c - heat.target) <= CONFIG_SENSOR_TCAL_HEATED_STABLE_BAND_MC / 1000.0f) {
-		if (heat.stable_since < 0) {
-			heat.stable_since = now;
-		}
-		if (now - heat.stable_since >= CONFIG_SENSOR_TCAL_HEATED_STABLE_MS) {
-			/* Final eligible partial bucket is allowed ONLY on normal completion. */
-			int err = heater_hw_force_off();
-			heat.duty = 0;
-			if (err) {
-				(void)finish_locked(TCAL_HEATED_STOP_HEATER_ERROR);
-			} else {
-				sensor_tcal_heated_accum_finish();
-				heat.sampling = false;
-				heat.state = HEAT_FINALIZING;
-				heat.reason = TCAL_HEATED_STOP_COMPLETE;
+		if (rest_granted) {
+			if (heat.stable_since < 0) {
+				heat.stable_since = now;
+			}
+			if (now - heat.stable_since >= CONFIG_SENSOR_TCAL_HEATED_STABLE_MS) {
+				/* Final eligible partial bucket is allowed ONLY on normal completion. */
+				int err = heater_hw_force_off();
+				heat.duty = 0;
+				if (err) {
+					(void)finish_locked(TCAL_HEATED_STOP_HEATER_ERROR);
+				} else {
+					sensor_tcal_heated_accum_finish();
+					heat.sampling = false;
+					heat.state = HEAT_FINALIZING;
+					heat.reason = TCAL_HEATED_STOP_COMPLETE;
+				}
 			}
 		}
 	} else {
 		heat.stable_since = -1;
 	}
 	sensor_tcal_heated_unlock();
+}
+
+void sensor_tcal_heated_update(bool is_resting)
+{
+	sensor_tcal_heated_update_state(is_resting ? SENSOR_REST_OBSERVED : SENSOR_REST_INACTIVE);
 }
 
 static bool qualified_locked(void)

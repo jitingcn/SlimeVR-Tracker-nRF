@@ -576,7 +576,7 @@ int lsm_fifo_process(uint16_t index, uint8_t *data, float a[3], float g[3])
 	if (lsm_unknown_tag_count >= LSM6DSV_UNKNOWN_TAG_RESYNC_THRESHOLD) {
 		lsm_fifo_resync("consecutive unknown FIFO tags");
 	}
-	return 1;
+	return 0;
 }
 
 void lsm_accel_read(float a[3])

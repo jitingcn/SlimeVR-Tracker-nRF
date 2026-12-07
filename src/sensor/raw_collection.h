@@ -4,6 +4,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#ifndef SENSOR_FIFO_ACCEL
+#define SENSOR_FIFO_ACCEL (1 << 0)
+#define SENSOR_FIFO_GYRO  (1 << 1)
+#endif
+
 /* Driver configuration is supplied only when publishing a metadata snapshot. */
 struct sensor_raw_collection_config {
 	float gyro_period;
@@ -29,7 +34,10 @@ bool sensor_raw_collection_begin_frame(bool *dc_active);
 void sensor_raw_collection_send_metadata(const struct sensor_raw_collection_config *config);
 
 /* Call before calibration mutates the FIFO vectors, including while inactive.
- * Zero vectors represent absent FIFO tags. No input vector is modified. */
-void sensor_raw_collection_on_sample(const float raw_a[3], const float raw_g[3], float temp_c, bool active);
+ * channels is the SENSOR_FIFO_ACCEL / SENSOR_FIFO_GYRO bitmask returned by
+ * fifo_process(), so legitimate all-zero vectors are preserved. */
+void sensor_raw_collection_on_sample(
+	const float raw_a[3], const float raw_g[3], int channels, float temp_c, bool active
+);
 
 #endif

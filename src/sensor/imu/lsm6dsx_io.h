@@ -7,6 +7,7 @@
 #include <zephyr/kernel.h>
 
 #include "sensor/interface.h"
+#include "sensor/sensor.h"
 
 #define LSM6DSX_OUTX_L_G 0x22
 #define LSM6DSX_OUTX_L_A 0x28
@@ -52,17 +53,19 @@ static inline int lsm6dsx_reset(void)
 	return err;
 }
 
-/* DSO and DSV use the same uncompressed vector tags and 7-byte layout. */
+/* DSO and DSV use the same uncompressed vector tags and 7-byte layout.
+ * Return SENSOR_FIFO_ACCEL / SENSOR_FIFO_GYRO for valid inertial samples,
+ * 0 for benign non-inertial/empty tags, and -1 for unknown tags. */
 static inline int lsm6dsx_decode_tagged_fifo(const uint8_t packet[7], float accel_sensitivity,
 	float gyro_sensitivity, bool reverse_accel, float a[3], float g[3])
 {
 	switch (packet[0] >> 3) {
 	case 0x01: // Gyroscope
 		lsm6dsx_decode_vector(packet + 1, gyro_sensitivity, false, g);
-		return 0;
+		return SENSOR_FIFO_GYRO;
 	case 0x02: // Accelerometer
 		lsm6dsx_decode_vector(packet + 1, accel_sensitivity, reverse_accel, a);
-		return 0;
+		return SENSOR_FIFO_ACCEL;
 	case 0x00: // Empty
 	case 0x03: // Temperature
 	case 0x04: // Timestamp
@@ -72,7 +75,7 @@ static inline int lsm6dsx_decode_tagged_fifo(const uint8_t packet[7], float acce
 	case 0x10:
 	case 0x11:
 	case 0x19: // Sensor hub NACK
-		return 1;
+		return 0;
 	default:
 		return -1;
 	}

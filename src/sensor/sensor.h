@@ -155,6 +155,12 @@ enum sensor_ext_mode {
 	SENSOR_EXT_MODE_I2CM_PROXY,
 };
 
+/* Bitmask returned by sensor_imu_t::fifo_process for valid decoded channels. */
+#ifndef SENSOR_FIFO_ACCEL
+#define SENSOR_FIFO_ACCEL (1 << 0)
+#define SENSOR_FIFO_GYRO  (1 << 1)
+#endif
+
 typedef struct sensor_imu {
 	/* Periods are in seconds; a positive clock rate requests external CLKIN
 	 * where supported. Return 0 on success, negative on failure. */
@@ -189,9 +195,10 @@ typedef struct sensor_imu {
 	/* Buffer capacity is in bytes; return the number of complete driver
 	 * records available to fifo_process (possibly a prefix on I/O failure). */
 	uint16_t (*fifo_read)(uint8_t *data, uint16_t capacity_bytes);
-	/* Index selects a driver record, not a byte offset. Return 0 to consume,
-	 * nonzero to skip. Initialize both vectors before calling: a record may
-	 * update only one channel; invalid-channel handling is driver-specific. */
+	/* Index selects a driver record, not a byte offset. Return a bitmask of
+	 * SENSOR_FIFO_ACCEL / SENSOR_FIFO_GYRO for valid decoded channels, or <= 0
+	 * to skip. Legitimate all-zero vectors are indicated by the mask rather
+	 * than inferred from vector contents. */
 	int (*fifo_process)(uint16_t packet_index, uint8_t *data, float accel_g[3], float gyro_dps[3]);
 	void (*accel_read)(float accel_g[3]);
 	void (*gyro_read)(float gyro_dps[3]);

@@ -65,7 +65,7 @@ static uint16_t imu_none_fifo_read(uint8_t *data, uint16_t len)
 static int imu_none_fifo_process(uint16_t index, uint8_t *data, float a[3], float g[3])
 {
 	LOG_DBG("imu_none_fifo_process, sensor has no IMU or IMU has no FIFO");
-	return -1;
+	return 0;
 }
 
 static void imu_none_accel_read(float a[3])

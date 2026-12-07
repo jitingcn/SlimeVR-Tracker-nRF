@@ -102,7 +102,7 @@ static void frame(bool restart_expected) { frame_with_config(&config, restart_ex
 static void sample(void)
 {
     const float accel[3] = {1, 2, 3}, gyro[3] = {0, 0, 90};
-    sensor_raw_collection_on_sample(accel, gyro, 25, true);
+    sensor_raw_collection_on_sample(accel, gyro, SENSOR_FIFO_ACCEL | SENSOR_FIFO_GYRO, 25, true);
 }
 static void near(float actual, float expected) { assert(fabsf(actual - expected) < 0.00001f); }
 static void restart_during_capture(void)
@@ -136,9 +136,9 @@ static void test_single_restart_between_frames(void)
     assert(calibration_captures == captures_before + 1);
 
     const float zero[3] = {0}, gyro[3] = {0, 0, 90};
-    sensor_raw_collection_on_sample(zero, gyro, 25, true);
+    sensor_raw_collection_on_sample(zero, gyro, SENSOR_FIFO_GYRO, 25, true);
     assert(sample_count == 0);
-    sensor_raw_collection_on_sample(zero, gyro, 25, true);
+    sensor_raw_collection_on_sample(zero, gyro, SENSOR_FIFO_GYRO, 25, true);
     assert(sample_count == 1);
     near(samples[0].gyr_quat[0], cosf(0.1570796327f));
     near(samples[0].gyr_quat[3], sinf(0.1570796327f));

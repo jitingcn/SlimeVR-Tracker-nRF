@@ -116,7 +116,8 @@ static inline bool v_finite(const float *v, size_t n) {
 '''
 
 SCENARIOS = (
-    "admission", "imu_exclusion", "pending_candidate", "reset_barrier",
+    "admission", "imu_exclusion", "pending_candidate", "reset_barrier", "empty_poll_hold",
+    "pre_publish_safety",
     "raw_overshoot", "filtered_overshoot", "raw_rise", "same_sequence",
     "rise_noise", "rise_recovery", "rise_plant", "rise_cadence20", "rise_cadence113",
     "rise_cadence1500", "rise_jitter", "rise_worker", "rise_worker_cut",

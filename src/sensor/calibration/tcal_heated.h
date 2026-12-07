@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "sensor/motion_state.h"
+
 #if CONFIG_SENSOR_TCAL_HEATED
 enum tcal_heated_stop_reason {
 	TCAL_HEATED_STOP_NONE,
@@ -26,7 +28,14 @@ int sensor_tcal_heated_stop(void);
  * SENSOR_STOP closes readiness; POWER_DOWN also latches terminal admission. */
 int sensor_tcal_heated_abort(enum tcal_heated_stop_reason reason);
 void sensor_tcal_heated_set_ready(bool ready);
-/* Sensor owner only; synchronizes the session and accumulator reset. */
+/* Sensor owner only. Pre-publish safety tick checks overtemp/staleness/rise
+ * without consuming control observation sequence or granting rest eligibility. */
+void sensor_tcal_heated_check_safety(void);
+/* Sensor owner only; synchronizes the session and accumulator reset.
+ * SENSOR_REST_HELD preserves an active rest window across fresh empty polls;
+ * SENSOR_REST_OBSERVED allows entering sampling, advancing the ramp, or
+ * finishing the final target dwell on newly observed resting frames. */
+void sensor_tcal_heated_update_state(enum sensor_rest_state rest);
 void sensor_tcal_heated_update(bool is_resting);
 bool sensor_tcal_heated_busy(void);
 void sensor_tcal_heated_report(void);

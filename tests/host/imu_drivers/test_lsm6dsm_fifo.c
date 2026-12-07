@@ -39,7 +39,7 @@ static void check_records(uint8_t *data, unsigned first, unsigned count,
 		assert((int16_t)(record[3] | record[4] << 8) == -100 - (int)(first + i));
 		assert((uint16_t)(record[5] | record[6] << 8) == 200 + first + i);
 		float a[3] = {-99, -99, -99}, g[3] = {-99, -99, -99};
-		assert(sensor_imu_lsm6dsm.fifo_process(i, data, a, g) == 0);
+		assert(sensor_imu_lsm6dsm.fifo_process(i, data, a, g) == (gyro ? SENSOR_FIFO_GYRO : SENSOR_FIFO_ACCEL));
 		float *decoded = gyro ? g : a, *untouched = gyro ? a : g;
 		float scale = gyro ? .07f : 1.0f / 2048;
 		assert(fabsf(decoded[0] - 16384 * scale) < .001f);
@@ -255,7 +255,7 @@ static void test_alignment_and_stable_tags(void)
 	float av[3] = {-99, -99, -99}, gv[3] = {-99, -99, -99};
 	data[0] = 0xff;
 	av[0] = 77;
-	assert(sensor_imu_lsm6dsm.fifo_process(0, data, av, gv) == 1);
+	assert(sensor_imu_lsm6dsm.fifo_process(0, data, av, gv) == 0);
 	assert(av[0] == 77 && gv[0] == -99);
 	configure(.005f, .005f);
 	host_bus_dsm_fifo_load(partial, 5, 1, 6, 0);

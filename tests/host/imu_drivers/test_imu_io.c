@@ -322,6 +322,12 @@ static void test_dso_fifo_discontinuity(void)
 	uint8_t record[7];
 	assert(lsm6dso_fifo_read(record, sizeof(record)) == 0);
 	assert(host_bus_gyro_discontinuities() == 0);
+	host_bus_reset();
+	host_bus_fifo(LSM6DSO_FIFO_STATUS1, true);
+	host_bus_set_register(LSM6DSO_FIFO_STATUS1, 2);
+	host_bus_fail_read(LSM6DSO_FIFO_DATA_OUT_TAG);
+	assert(lsm6dso_fifo_read(record, sizeof(record)) == 0);
+	assert(host_bus_gyro_discontinuities() == 1);
 }
 
 static void test_st_decode_isolation(void)
@@ -336,13 +342,26 @@ static void test_st_decode_isolation(void)
 
 	uint8_t packet[7] = {0x10, 0, 0x40};
 	float a[3], g[3];
-	assert(sensor_imu_lsm6dsv.fifo_process(0, packet, a, g) == 0);
+	assert(sensor_imu_lsm6dsv.fifo_process(0, packet, a, g) == SENSOR_FIFO_ACCEL);
 	assert(a[0] == 0 && a[2] == 8);
-	assert(sensor_imu_lsm6dso.fifo_process(0, packet, a, g) == 0);
+	assert(sensor_imu_lsm6dso.fifo_process(0, packet, a, g) == SENSOR_FIFO_ACCEL);
 	assert(a[0] == 4 && a[2] == 0);
 	packet[0] = 0x02; // DSM's software tag, not a DSO/DSV FIFO tag.
-	assert(sensor_imu_lsm6dsm.fifo_process(0, packet, a, g) == 0);
+	assert(sensor_imu_lsm6dsm.fifo_process(0, packet, a, g) == SENSOR_FIFO_ACCEL);
 	assert(a[0] == 2 && a[2] == 0);
+
+	/* Legitimate all-zero gyro payloads must still report SENSOR_FIFO_GYRO. */
+	uint8_t zero_gyro[7] = {0x08, 0, 0, 0, 0, 0, 0};
+	g[0] = g[1] = g[2] = 99.0f;
+	assert(sensor_imu_lsm6dsv.fifo_process(0, zero_gyro, a, g) == SENSOR_FIFO_GYRO);
+	assert(g[0] == 0 && g[1] == 0 && g[2] == 0);
+	g[0] = g[1] = g[2] = 99.0f;
+	assert(sensor_imu_lsm6dso.fifo_process(0, zero_gyro, a, g) == SENSOR_FIFO_GYRO);
+	assert(g[0] == 0 && g[1] == 0 && g[2] == 0);
+	zero_gyro[0] = 0x01; // DSM software gyro tag.
+	g[0] = g[1] = g[2] = 99.0f;
+	assert(sensor_imu_lsm6dsm.fifo_process(0, zero_gyro, a, g) == SENSOR_FIFO_GYRO);
+	assert(g[0] == 0 && g[1] == 0 && g[2] == 0);
 }
 
 static void test_lsm_gyro_standby_from_off(const sensor_imu_t *imu, uint8_t ctrl2, uint8_t ctrl4,

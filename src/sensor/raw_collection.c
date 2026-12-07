@@ -103,15 +103,16 @@ bool sensor_raw_collection_begin_frame(bool *dc_active)
 	return restart;
 }
 
-void sensor_raw_collection_on_sample(const float raw_a[3], const float raw_g[3], float temp_c, bool active)
+void sensor_raw_collection_on_sample(
+	const float raw_a[3], const float raw_g[3], int channels, float temp_c, bool active
+)
 {
 	/* Pair the latest accel tag with the next emitted gyro tag once. */
-	if (raw_a[0] != 0 || raw_a[1] != 0 || raw_a[2] != 0) {
+	if (channels & SENSOR_FIFO_ACCEL) {
 		memcpy(raw_collect_a, raw_a, sizeof(raw_collect_a));
 	}
 
-	/* Zero gyro vectors are absent tags, including while inactive. */
-	if (raw_g[0] != 0 || raw_g[1] != 0 || raw_g[2] != 0) {
+	if (channels & SENSOR_FIFO_GYRO) {
 		if (active) {
 			/* Integrate every chip sample; queue only at the raw emit rate. */
 			float g_rad[3] = {raw_g[0] * DEG_TO_RAD, raw_g[1] * DEG_TO_RAD, raw_g[2] * DEG_TO_RAD};

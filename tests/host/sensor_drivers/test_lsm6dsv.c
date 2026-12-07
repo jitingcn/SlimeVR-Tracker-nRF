@@ -673,15 +673,15 @@ static void test_frame_layout_and_fifo_epochs(void)
 	hw.external[0x31] ^= 0xff; /* Values are captured on FIFO enqueue. */
 	assert(lsm_fifo_read(batch, 3 * FIFO_PACKET_BYTES) == 1);
 	assert(hw.fifo.pops == 3 && memcmp(batch, gyro_record, sizeof(gyro_record)) == 0);
-	assert(lsm_fifo_process(0, batch, accel, gyro) == 0);
+	assert(lsm_fifo_process(0, batch, accel, gyro) == SENSOR_FIFO_GYRO);
 	assert(read_frame(0x31, 2, 3, out, sizeof(out)) == -EAGAIN);
 	expect_fill(out, sizeof(out), 0xa5);
 	assert(lsm_fifo_read(batch, sizeof(batch)) == 2);
 	assert(hw.fifo.pops == 6);
 	assert(memcmp(batch, timestamp_record, sizeof(timestamp_record)) == 0);
 	assert(memcmp(batch + FIFO_PACKET_BYTES, accel_record, sizeof(accel_record)) == 0);
-	assert(lsm_fifo_process(0, batch, accel, gyro) == 1);
-	assert(lsm_fifo_process(1, batch, accel, gyro) == 0);
+	assert(lsm_fifo_process(0, batch, accel, gyro) == 0);
+	assert(lsm_fifo_process(1, batch, accel, gyro) == SENSOR_FIFO_ACCEL);
 	assert(read_frame(0x31, 2, 3, out, sizeof(out)) == 0);
 	assert(memcmp(out, expected, sizeof(out)) == 0);
 	memset(out, 0xa5, sizeof(out));
@@ -1266,15 +1266,15 @@ static void test_consecutive_unknown_tags(void)
 	uint8_t unknown[7] = {0xf8}, valid[7] = {LSM6DSV_TAG_ACCEL_NC << 3};
 	float accel[3], gyro[3];
 	for (unsigned i = 0; i < 6; i++) {
-		assert(lsm_fifo_process(0, unknown, accel, gyro) == 1);
-		assert(lsm_fifo_process(0, valid, accel, gyro) == 0);
+		assert(lsm_fifo_process(0, unknown, accel, gyro) == 0);
+		assert(lsm_fifo_process(0, valid, accel, gyro) == SENSOR_FIFO_ACCEL);
 	}
 	assert(gyro_discontinuities == 0);
 	for (unsigned i = 0; i < 4; i++) {
 		fifo_push(0x1f, 0, &unknown[1]);
 		uint8_t batch[7];
 		assert(lsm_fifo_read(batch, sizeof(batch)) == 1);
-		assert(lsm_fifo_process(0, batch, accel, gyro) == 1);
+		assert(lsm_fifo_process(0, batch, accel, gyro) == 0);
 		assert(gyro_discontinuities == (i == 3 ? 1u : 0u));
 	}
 }
