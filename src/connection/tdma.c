@@ -22,6 +22,7 @@
 	THE SOFTWARE.
 */
 #include "tdma.h"
+#include "relay.h"
 #include "relay_protocol.h"
 #include "network_ticks.h"
 #include "esb.h"
@@ -197,6 +198,7 @@ static void tdma_promote_staged(void)
 	    || (int32_t)(clock.receiver_ticks - (uint32_t)atomic_get(&tdma_staged_activation)) < 0) {
 		return;
 	}
+	bool wake_relay = false;
 	unsigned key = irq_lock();
 	if ((uint32_t)atomic_get(&tdma_staged_pack) == staged
 	    && k_uptime_ticks() >= tdma_staged_local
@@ -204,6 +206,8 @@ static void tdma_promote_staged(void)
 		uint32_t active = (uint32_t)atomic_get(&tdma_cfg_pack);
 		bool was_profile = (active & TDMA_PROFILE_BIT) != 0;
 		bool unassigned = (staged & TDMA_STAGED_UNASSIGNED) != 0;
+		bool next_profile = !unassigned && (staged & TDMA_PROFILE_BIT) != 0;
+		wake_relay = was_profile != next_profile || unassigned;
 		/* Every activation begins a new geometry timeline. The control frame supplies the
 		 * authoritative frame number and two announced future starts. */
 		tdma_profile_origin = (uint32_t)atomic_get(&tdma_staged_activation);
@@ -236,6 +240,9 @@ static void tdma_promote_staged(void)
 		tdma_reset_admission_locked();
 	}
 	irq_unlock(key);
+	if (wake_relay) {
+		relay_wake();
+	}
 }
 
 #if defined(__GNUC__) && !defined(__clang__)
@@ -1042,6 +1049,7 @@ void tdma_profile_drop(void)
 	}
 	atomic_set(&tdma_cfg_pack, (atomic_val_t)(pack & ~TDMA_PROFILE_BIT));
 	irq_unlock(key);
+	relay_wake();
 }
 
 void tdma_session_reset(void)
@@ -1061,6 +1069,7 @@ void tdma_session_reset(void)
 	relay_direct_anchor.valid = false;
 	tdma_reset_admission_locked();
 	irq_unlock(key);
+	relay_wake();
 }
 
 int tdma_user_set_enabled(bool enabled)

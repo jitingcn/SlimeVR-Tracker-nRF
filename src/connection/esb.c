@@ -155,6 +155,7 @@ static bool control_seen;
 static uint32_t control_session, control_frame, control_tick;
 static uint8_t control_member_history, control_epoch;
 static uint32_t control_received, control_missed;
+static uint32_t control_acquisition_backoff_ms;
 static uint32_t control_first_received, control_repeat_received, control_repeat_seen;
 static uint32_t control_repeat_reject[6];
 static uint32_t control_open_hist[16][2];
@@ -2510,6 +2511,7 @@ bool esb_relay_control_receive(const struct relay_rx_frame *frame)
 	tdma_stream_control(&control);
 	relay_on_control(&control, tracker_id);
 	control_seen = true;
+	control_acquisition_backoff_ms = 0;
 	control_received++;
 	control_repeat_received += repeat;
 	control_first_received += !repeat;
@@ -2546,6 +2548,7 @@ bool esb_relay_profile_lost(void)
 	}
 	unsigned key = irq_lock();
 	control_seen = false;
+	control_acquisition_backoff_ms = 0;
 	control_member_history = 0;
 	relayed_confirm_seen = false;
 	layout_confirm_seen = false;
@@ -2559,6 +2562,29 @@ bool esb_relay_profile_lost(void)
 }
 
 #if defined(CONFIG_CONNECTION_RELAY)
+/* Bounded short backoff during grantless control acquisition: keeps search
+ * cadence well inside the +-4-tick passive clock gate and remaining lease. */
+#define RELAY_ACQ_BACKOFF_INIT_MS 5U
+#define RELAY_ACQ_BACKOFF_MAX_MS  10U
+#define RELAY_ACQ_LEASE_MARGIN_MS 15U
+
+uint32_t esb_relay_acquisition_sleep_ms(bool control_received)
+{
+	if (control_received) {
+		control_acquisition_backoff_ms = 0;
+		return 1U;
+	}
+	control_acquisition_backoff_ms = control_acquisition_backoff_ms
+		? RELAY_ACQ_BACKOFF_MAX_MS : RELAY_ACQ_BACKOFF_INIT_MS;
+	uint32_t elapsed = k_uptime_get_32() - layout_confirm_time;
+	if (elapsed >= RELAY_LAYOUT_GRANT_MS
+	    || RELAY_LAYOUT_GRANT_MS - elapsed <= RELAY_ACQ_LEASE_MARGIN_MS) {
+		return 1U;
+	}
+	uint32_t budget = RELAY_LAYOUT_GRANT_MS - elapsed - RELAY_ACQ_LEASE_MARGIN_MS;
+	return MIN(control_acquisition_backoff_ms, budget);
+}
+
 /* Configuration allowance only; RXEN retains RELAY_RX_LEAD_TICKS. */
 #define RELAY_CONTROL_RX_SETUP_TICKS 2U
 
@@ -2608,6 +2634,7 @@ bool esb_relay_control_window(uint32_t start)
 		return false;
 	}
 	if (!relay_radio_prepare(radio_channel, BIT(1), true)) {
+		radio_capture_rx_window_stop();
 		esb_raw_rx_end();
 		irq_unlock(key);
 		esb_relay_clock(false);
@@ -2617,6 +2644,7 @@ bool esb_relay_control_window(uint32_t start)
 	if (!tdma_wait_network_tick(start)) {
 		control_window_fail[1]++;
 		(void)relay_radio_stop();
+		radio_capture_rx_window_stop();
 		esb_raw_rx_end();
 		esb_relay_clock(false);
 		return false;
@@ -2629,6 +2657,7 @@ bool esb_relay_control_window(uint32_t start)
 		irq_unlock(key);
 		control_window_fail[1]++;
 		(void)relay_radio_stop();
+		radio_capture_rx_window_stop();
 		esb_raw_rx_end();
 		esb_relay_clock(false);
 		return false;
@@ -2702,7 +2731,12 @@ bool esb_relay_control_window(uint32_t start)
 			} else if (!radio_capture_rx_end(&frame.end_kernel_ticks)) {
 				control_window_fail[4]++;
 			} else {
-				if (!relay_radio_stop()) { esb_relay_clock(false); return false; }
+				if (!relay_radio_stop()) {
+					radio_capture_rx_window_stop();
+					esb_relay_clock(false);
+					return false;
+				}
+				radio_capture_rx_window_stop();
 				/* Do not publish a captured grant after another thread
 				 * has ended the radio session. */
 				accepted = esb_relay_control_receive(&frame);
@@ -2714,6 +2748,9 @@ bool esb_relay_control_window(uint32_t start)
 				    && (relay_geometry_current()->control_repeat_mode || frame.data[0] != RELAY_CONTROL)) {
 					key = irq_lock();
 					bool claimed_again = esb_raw_rx_begin();
+					if (claimed_again) {
+						radio_capture_rx_window_start();
+					}
 					bool resumed
 						= claimed_again && relay_radio_prepare(radio_channel, BIT(1), true) && relay_radio_receive();
 					irq_unlock(key);
@@ -2722,6 +2759,7 @@ bool esb_relay_control_window(uint32_t start)
 					}
 					(void)relay_radio_stop();
 					if (claimed_again) {
+						radio_capture_rx_window_stop();
 						esb_raw_rx_end();
 					}
 				}
@@ -2732,12 +2770,17 @@ bool esb_relay_control_window(uint32_t start)
 			}
 			/* A corrupt or unusable frame: keep listening for the control frame. */
 			if (!relay_radio_stop()) {
+				radio_capture_rx_window_stop();
 				esb_relay_clock(false);
 				return false;
 			}
+			radio_capture_rx_window_stop();
 			esb_raw_rx_end();
 			key = irq_lock();
 			bool claimed_again = esb_raw_rx_begin();
+			if (claimed_again) {
+				radio_capture_rx_window_start();
+			}
 			bool resumed
 				= claimed_again && relay_radio_prepare(radio_channel, BIT(1), true) && relay_radio_receive();
 			irq_unlock(key);
@@ -2746,6 +2789,7 @@ bool esb_relay_control_window(uint32_t start)
 			}
 			(void)relay_radio_stop();
 			if (claimed_again) {
+				radio_capture_rx_window_stop();
 				esb_raw_rx_end();
 			}
 			control_missed++;
@@ -2761,6 +2805,7 @@ bool esb_relay_control_window(uint32_t start)
 		control_address_timeout += addressed;
 	}
 	relay_radio_stop();
+	radio_capture_rx_window_stop();
 	esb_raw_rx_end();
 	esb_relay_clock(false);
 	control_missed += !accepted;
@@ -3092,6 +3137,7 @@ static void esb_presence_reset(void)
 	unsigned key = irq_lock();
 	receiver_heard_seen = false;
 	control_seen = false;
+	control_acquisition_backoff_ms = 0;
 	control_member_history = 0;
 	relayed_confirm_seen = false;
 	layout_confirm_seen = false;

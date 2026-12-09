@@ -123,8 +123,10 @@ bool relay_radio_stop(void) { assert(radio_owned); return true; }
 bool relay_radio_addressed(void) { return false; }
 bool relay_radio_ended(void) { return false; }
 void relay_radio_peek(uint8_t *length, bool *crc_ok, uint8_t *rssi) { *length = 0; *crc_ok = false; *rssi = 0; }
-static int radio_capture_rx_acquire(void){assert(irq_depth && radio_owned);return 0;}
-static bool radio_capture_rx_end(uint32_t *t){*t=now_ticks;return true;}
+static bool capture_window_active;
+static int radio_capture_rx_acquire(void){assert(irq_depth && radio_owned);capture_window_active=true;return 0;}
+static void radio_capture_rx_window_stop(void){assert(capture_window_active);capture_window_active=false;}
+static bool radio_capture_rx_end(uint32_t *t){assert(capture_window_active);*t=now_ticks;return true;}
 static void connection_relay_wake(void) {}
 static void esb_print_link_status(void) {}
 '''

@@ -30,6 +30,8 @@ size_t relay_build_repair(uint8_t *buf, uint8_t slot);
 
 /* Any context: radio session restarted, channel changed or link lost. */
 void relay_reset(void);
+/* Wake the relay worker after a committed role, profile or session change. */
+void relay_wake(void);
 
 /* A current control assignment permits helper listening. */
 bool relay_head_active(void);
@@ -45,6 +47,7 @@ void relay_print_status(void);
 #else
 
 static inline void relay_reset(void) {}
+static inline void relay_wake(void) {}
 static inline void relay_control_serviced(void) {}
 static inline void relay_on_control(const struct relay_control *c, uint8_t h)
 {

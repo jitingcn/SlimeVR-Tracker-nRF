@@ -92,6 +92,7 @@ static unsigned led_request_id(void) { return 0; }
 static unsigned led_event_id(void) { return 0; }
 enum { LED_OWNER_RADIO, LED_REJECTED, LED_SUCCESS };
 static void led_request_event(int owner, unsigned request, unsigned event, int result) {}
+static void relay_wake(void) {}
 uint8_t tdma_profile_get(void);
 bool tdma_profile_staged(void);
 '''

@@ -35,7 +35,7 @@ static struct relay_runtime_anchor relay_direct_anchor={.valid=true,.third_start
 static unsigned control_window_fail[6], control_open_late, control_open_lag_max;
 static unsigned control_crc_fail,control_missed,control_open_hist[16][2];
 static unsigned control_no_address,control_address_timeout,radio_channel;
-static unsigned depth,claimed,prepared,started,stopped,clock_users,attempts;
+static unsigned depth,claimed,prepared,started,stopped,clock_users,attempts,capture_window_active;
 static unsigned tick=96,busy_attempts,delay_calls;
 static bool clock_fail,init_fail,wait_fail,network_fail,timeout,take_fail,stamp_fail,reject,completed_late,edge_wait_fail,prepare_irq,setup_work;
 struct relay_rx_frame { uint8_t data[72];uint32_t end_kernel_ticks;};
@@ -51,7 +51,9 @@ static int esb_relay_clock(bool on){
  if(on){if(clock_fail)return -1;clock_users++;}else{assert(clock_users);clock_users--;}
  return 0;
 }
-static int radio_capture_rx_acquire(void){assert(claimed && depth);return init_fail ? -1 : 0;}
+static int radio_capture_rx_acquire(void){assert(claimed && depth);if(init_fail)return -1;capture_window_active=1;return 0;}
+static void radio_capture_rx_window_start(void){assert(claimed && depth && !capture_window_active);capture_window_active=1;}
+static void radio_capture_rx_window_stop(void){assert(capture_window_active);capture_window_active=0;}
 static bool tdma_wait_network_tick(uint32_t t){assert((t==98 || t==100) && !depth);if(tick<t)tick=t;return !wait_fail && !(edge_wait_fail && t==100);}
 static bool tdma_network_now(uint32_t *t){*t=tick;return !network_fail;}
 static bool esb_raw_rx_begin(void){
@@ -59,7 +61,7 @@ static bool esb_raw_rx_begin(void){
  if(ok)claimed=1;irq_unlock(key);return ok;
 }
 static void k_busy_wait(unsigned t){assert(!depth);tick+=t;delay_calls++;}
-static bool radio_capture_rx_end(uint32_t *t){*t=completed_late ? 111 : tick;return !stamp_fail;}
+static bool radio_capture_rx_end(uint32_t *t){assert(capture_window_active);*t=completed_late ? 111 : tick;return !stamp_fail;}
 static bool relay_radio_prepare(unsigned channel,unsigned pipes,bool rx){
  (void)channel;assert(pipes==BIT(1) && rx && claimed && depth);prepared++;if(setup_work)tick++;return true;
 }
@@ -93,12 +95,12 @@ int main(int argc,char **argv){
   if(two_case==1)copy_index=1;
   bool ok=esb_relay_control_window(100);
   assert(ok==(two_case!=3));assert(control_missed==(two_case==3));
-  assert(!claimed && !depth && !clock_users);puts(c);return 0;
+  assert(!claimed && !depth && !clock_users && !capture_window_active);puts(c);return 0;
  }
  bool early=clock_fail||init_fail||wait_fail||busy_attempts==100||edge_wait_fail;
  bool result=esb_relay_control_window(100);
  assert(result==!(early||timeout||take_fail||stamp_fail||reject));
- assert(!depth && !claimed && !clock_users);
+ assert(!depth && !claimed && !clock_users && !capture_window_active);
  /* A corrupt, unstamped or ordinary frame re-arms RX once. */
  unsigned rearms=(take_fail||stamp_fail||ordinary)?1:0;
  assert(started==(early?0:1+rearms) && stopped==prepared);

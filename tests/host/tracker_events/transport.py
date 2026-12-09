@@ -63,6 +63,10 @@ static bool esb_relay_control_window(uint32_t target) {
     assert(stream_control_hook);
     return stream_control_hook(target);
 }
+static uint32_t esb_relay_acquisition_sleep_ms(bool control_received) {
+    (void)control_received;
+    return 1U;
+}
 static bool relay_next_maintenance(uint32_t *t) { (void)t; return false; }
 static bool relay_next_repair(uint32_t *t, uint8_t *s) { (void)t; (void)s; return false; }
 static int esb_write_maintenance(uint8_t *p) { (void)p; assert(false); return -EINVAL; }

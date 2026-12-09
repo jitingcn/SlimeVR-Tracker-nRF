@@ -125,11 +125,17 @@ int32_t esb_adopt_receiver_time(void);
 int32_t esb_restore_ack_reference(void);
 #if defined(CONFIG_CONNECTION_RELAY)
 bool esb_relay_control_window(uint32_t start);
+uint32_t esb_relay_acquisition_sleep_ms(bool control_received);
 #else
 static inline bool esb_relay_control_window(uint32_t start)
 {
 	(void)start;
 	return false;
+}
+static inline uint32_t esb_relay_acquisition_sleep_ms(bool control_received)
+{
+	(void)control_received;
+	return 1U;
 }
 #endif
 bool esb_relay_control_receive(const struct relay_rx_frame *frame);

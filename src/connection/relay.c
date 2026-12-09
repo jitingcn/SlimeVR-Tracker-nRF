@@ -89,11 +89,19 @@ static K_SEM_DEFINE(relay_control_done, 0, 1);
 
 static void relay_control_account(void);
 
+void relay_wake(void)
+{
+	k_sem_give(&relay_wake_sem);
+}
+
 void relay_control_serviced(void)
 {
 	/* The connection owner has finished the unchanged repair deadlines. */
 	relay_control_account();
 	k_sem_give(&relay_control_done);
+	if (relay_head_active()) {
+		relay_wake();
+	}
 }
 
 /* Caller holds IRQ lock. Invalid records never expose their old payload. */
@@ -117,6 +125,7 @@ void relay_reset(void)
 	pending_report.count = 0;
 	memset(peer_counts, 0, sizeof(peer_counts));
 	irq_unlock(key);
+	relay_wake();
 }
 
 /* Snapshot a usable assignment: unexpired lease, same layout epoch as our
@@ -378,6 +387,8 @@ static bool relay_head_window(const struct relay_watch_assignment *trailer, cons
 	}
 	if (!relay_radio_start(esb_get_radio_channel(), (uint8_t)(1U << pipe), true)) {
 		irq_unlock(rx_key);
+		radio_capture_rx_window_stop();
+		esb_raw_rx_end();
 		relay_clock(false);
 		return true;
 	}
@@ -420,7 +431,12 @@ static bool relay_head_window(const struct relay_watch_assignment *trailer, cons
 	if (captured) {
 		captured = radio_capture_rx_end(&frame.end_kernel_ticks);
 	}
-	if (!relay_radio_stop()) { relay_clock(false); return true; }
+	if (!relay_radio_stop()) {
+		radio_capture_rx_window_stop();
+		relay_clock(false);
+		return true;
+	}
+	radio_capture_rx_window_stop();
 	esb_raw_rx_end();
 #ifdef CONFIG_RELAY_LEDGER_TIMING
 	relay_ledger_tick(best_start, best_child, LEDGER_CAPTURE_START, rx_start);
@@ -513,6 +529,7 @@ static void relay_presence_window(const struct tdma_layout *layout)
 		return;
 	}
 	if (!relay_radio_start(esb_get_radio_channel(), 0xFEU, false)) {
+		esb_raw_rx_end();
 		relay_clock(false);
 		return;
 	}
@@ -600,7 +617,7 @@ static void relay_thread(void)
 		}
 		if (tdma_profile_get()) {
 			relay_clock(false);
-			k_msleep(1);
+			(void)k_sem_take(&relay_wake_sem, K_MSEC(100));
 			continue;
 		}
 		if (esb_link_wants_presence() && tdma_layout_get(&layout)) {

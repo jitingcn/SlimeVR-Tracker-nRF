@@ -185,6 +185,12 @@ static int radio_capture_rx_acquire(void)
 {
 	return radio_capture_init();
 }
+static void radio_capture_rx_window_start(void)
+{
+}
+static void radio_capture_rx_window_stop(void)
+{
+}
 static bool radio_capture_rx_end(uint32_t *t)
 {
 	*t = now_ticks();
@@ -263,7 +269,7 @@ static uint32_t control_first_received, control_repeat_received, control_repeat_
 static uint8_t control_member_history, control_epoch, ping_failures;
 #define SYS_STATUS_CONNECTION_ERROR 0
 static bool get_status(int mask) { (void)mask; return false; }
-static uint32_t control_session, control_frame, control_tick, control_received, control_reject[6], layout_confirm_time,
+static uint32_t control_session, control_frame, control_tick, control_received, control_acquisition_backoff_ms, control_reject[6], layout_confirm_time,
 	receiver_heard_time, relayed_confirm_time, g_last_rx_raw_ticks;
 /* Link-health escalation is covered by run_presence.py; retain its schedule leaf. */
 static void esb_note_delivery_locked(uint32_t now) {

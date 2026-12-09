@@ -2120,7 +2120,8 @@ static void connection_thread(void)
 			}
 
 			if (control_frame) {
-				if (esb_relay_control_window(target)) {
+				bool control_ok = esb_relay_control_window(target);
+				if (control_ok) {
 					/* The control frame completion is the grant event. Service it before any
 					 * producer work or selection of the next direct target. */
 					uint32_t at;
@@ -2153,7 +2154,7 @@ static void connection_thread(void)
 				 * the radio and helper handoff before giving them CPU time.
 				 * Granted streaming retains its existing slot timing. */
 				if (!esb_layout_granted()) {
-					k_msleep(1);
+					k_msleep(esb_relay_acquisition_sleep_ms(control_ok));
 				}
 				continue;
 			}

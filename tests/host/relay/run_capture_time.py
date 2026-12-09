@@ -17,7 +17,7 @@ code = r'''
 #define CONFIG_SOC_SERIES_NRF52 1
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 struct capture_record { uint64_t ready_us, address_us, end_us; };
-static bool capture_initialized, diagnostics_available, rx_capture_owned, user_capture_active, locked;
+static bool capture_initialized, diagnostics_available, rx_capture_owned, rx_window_active, user_capture_active, locked;
 static int capture_enabled, ping_transaction_pending;
 static unsigned irq_lock(void) { unsigned old=locked; locked=true; return old; }
 static void irq_unlock(unsigned old) { assert(locked); locked=old; }
@@ -32,18 +32,22 @@ static void connection_feedback_maintenance_update(void) {}
 typedef unsigned nrfx_gppi_handle_t, nrf_radio_event_t, nrf_timer_task_t;
 enum { NRF_RADIO_EVENT_READY, NRF_RADIO_EVENT_ADDRESS, NRF_RADIO_EVENT_END };
 enum { NRF_TIMER_TASK_CAPTURE0, NRF_TIMER_TASK_CAPTURE1, NRF_TIMER_TASK_CAPTURE2,
-       NRF_TIMER_TASK_CAPTURE3, NRF_TIMER_TASK_STOP, NRF_TIMER_TASK_CLEAR, NRF_TIMER_TASK_START };
+       NRF_TIMER_TASK_CAPTURE3, NRF_TIMER_TASK_STOP, NRF_TIMER_TASK_SHUTDOWN, NRF_TIMER_TASK_CLEAR, NRF_TIMER_TASK_START };
 enum { NRF_TIMER_CC_CHANNEL0, NRF_TIMER_CC_CHANNEL1, NRF_TIMER_CC_CHANNEL2, NRF_TIMER_CC_CHANNEL3 };
 enum { NRF_TIMER_MODE_TIMER, NRF_TIMER_BIT_WIDTH_32, NRF_TIMER_FREQ_1MHz };
-static unsigned allocated, enabled, starts, stops;
+static unsigned allocated, enabled, starts, stops, shutdowns;
 static uint32_t cc[4], timer_us;
 static bool timer_running, fail_end_allocation;
 static void nrf_timer_task_trigger(unsigned timer, unsigned task) {
     assert(locked && timer == NRF_TIMER3);
     if (task == NRF_TIMER_TASK_START) { assert(!timer_running); timer_running=true; ++starts; }
     if (task == NRF_TIMER_TASK_STOP) { timer_running=false; ++stops; }
+    if (task == NRF_TIMER_TASK_SHUTDOWN) { timer_running=false; ++shutdowns; }
     if (task == NRF_TIMER_TASK_CLEAR) timer_us=0;
     if (task == NRF_TIMER_TASK_CAPTURE3) { assert(timer_running); cc[3]=timer_us; }
+}
+static void nrf_timer_cc_set(unsigned timer, unsigned channel, uint32_t value) {
+    assert(locked && timer == NRF_TIMER3 && channel < 4); cc[channel]=value;
 }
 static uint32_t nrf_timer_cc_get(unsigned timer, unsigned channel) {
     assert(locked && timer_running && timer == NRF_TIMER3); return cc[channel];
@@ -91,20 +95,46 @@ int main(void) {
     fail_end_allocation=false;
     assert(radio_capture_rx_acquire()==0 && !radio_capture_is_enabled());
     received();
+    /* Stopping a raw RX window shuts TIMER3 down while keeping GPPI owned. */
+    unsigned before_window_stop = shutdowns;
+    radio_capture_rx_window_stop();
+    assert(!timer_running && allocated==7 && enabled==7 && shutdowns==before_window_stop+1);
+    { uint32_t ticks=0; assert(!radio_capture_rx_end(&ticks) && !locked); }
+    /* Retry/next window restarts TIMER3 and clears stale CC registers. */
+    radio_capture_rx_window_start();
+    assert(timer_running && cc[0]==0 && cc[1]==0 && cc[2]==0);
+    received();
     unsigned initial_starts=starts;
     assert(radio_capture_rx_acquire()==0 && starts==initial_starts);
+    assert(cc[0]==0 && cc[1]==0 && cc[2]==0);
+    received();
+    unsigned before_release = shutdowns;
     radio_capture_rx_release(); released();
+    assert(shutdowns==before_release+1 && stops==0);
     assert(radio_capture_rx_acquire()==0 && starts==initial_starts+1);
     received();
     radio_capture_deinit(); released(); /* Teardown in a relay-only build. */
 
     assert(radio_capture_init()==0 && !radio_capture_user_active());
     assert(radio_capture_rx_acquire()==0 && radio_capture_is_enabled());
+    /* With diagnostics enabled, ending a raw RX window keeps TIMER3 continuous. */
+    radio_capture_rx_window_stop();
+    assert(timer_running);
     radio_capture_rx_release();
     received(); /* Leaving the profile cannot stop diagnostics. */
     assert(radio_capture_rx_acquire()==0);
     assert(radio_capture_user_set_enabled(false)==0 && !radio_capture_is_enabled());
-    received(); /* Disabling diagnostics cannot stop raw timestamps. */
+    received(); /* Disabling diagnostics during an active RX window keeps timestamps live. */
+    radio_capture_rx_window_stop();
+    assert(!timer_running && allocated==7 && enabled==7);
+    radio_capture_rx_release(); released();
+    assert(radio_capture_user_set_enabled(true)==0 && radio_capture_user_active());
+    received();
+    /* Disabling diagnostics outside a raw window stops TIMER3 while keeping GPPI owned. */
+    assert(radio_capture_rx_acquire()==0);
+    radio_capture_rx_window_stop();
+    assert(timer_running);
+    assert(radio_capture_user_set_enabled(false)==0 && !timer_running && allocated==7 && enabled==7);
     radio_capture_rx_release(); released();
     assert(radio_capture_user_set_enabled(true)==0 && radio_capture_user_active());
     received();

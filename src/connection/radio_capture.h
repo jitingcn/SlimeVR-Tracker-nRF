@@ -12,6 +12,10 @@ int radio_capture_init(void);
  * Acquire after claiming the raw radio; release only while raw RX is idle. */
 int radio_capture_rx_acquire(void);
 void radio_capture_rx_release(void);
+/* Start/stop the hardware capture timer around an individual raw RX attempt.
+ * Keeps GPPI ownership intact and leaves diagnostics continuous when enabled. */
+void radio_capture_rx_window_start(void);
+void radio_capture_rx_window_stop(void);
 bool radio_capture_rx_end(uint32_t *kernel_ticks);
 void radio_capture_deinit(void);
 int radio_capture_user_set_enabled(bool enabled);

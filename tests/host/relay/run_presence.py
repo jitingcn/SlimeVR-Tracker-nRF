@@ -63,6 +63,7 @@ static struct {bool valid;uint8_t counter;uint32_t ping_ticks,ping_ticks_kernel;
 static bool channel_confirmed=true,channel_legacy_peer,receiver_heard_seen,relayed_confirm_seen,ping_pending;
 static bool ping_channel_confirm_sent;
 static bool control_seen, stream_profile;
+static uint32_t control_acquisition_backoff_ms;
 static bool own_trailer_valid;
 static uint8_t control_member_history, control_epoch;
 static unsigned esb_conn_state=1,channel_redirect_pending,tracker_id=2,channel_found;
