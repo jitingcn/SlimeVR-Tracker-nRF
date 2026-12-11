@@ -304,6 +304,11 @@ static bool metadata_echo_pending;
 static uint8_t received_sens_auto_axis;
 static uint16_t received_sens_auto_revolutions;
 static float received_sens_data[3] = {0};
+/* Snapshots for the in-flight SENS_SET/SENS_AUTO execution; the RX ISR may
+ * overwrite the received_* values while the command thread runs. */
+static uint8_t executing_sens_auto_axis;
+static uint16_t executing_sens_auto_revolutions;
+static float executing_sens_data[3];
 
 /* Cache a completed transaction until its admitted response is consumed.
  * NORMAL and detected receiver restarts retire the receiver's token epoch. */
@@ -634,7 +639,7 @@ static void esb_remote_cmd_clear_channel(void)
 static void esb_remote_cmd_sens_set(void)
 {
 	LOG_INF("Executing remote command: SENS_SET");
-	int err = sensor_calibration_set_sensitivity(received_sens_data);
+	int err = sensor_calibration_set_sensitivity(executing_sens_data);
 	if (err) {
 		LOG_ERR("Sensitivity update failed: %d", err);
 	}
@@ -653,11 +658,11 @@ static void esb_remote_cmd_sens_auto(void)
 {
 	LOG_INF(
 		"Executing remote command: SENS_AUTO axis=%u revolutions=%u",
-		received_sens_auto_axis,
-		received_sens_auto_revolutions
+		executing_sens_auto_axis,
+		executing_sens_auto_revolutions
 	);
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
-	int err = sensor_request_calibration_sens(received_sens_auto_axis, received_sens_auto_revolutions);
+	int err = sensor_request_calibration_sens(executing_sens_auto_axis, executing_sens_auto_revolutions);
 	if (err) {
 		LOG_ERR("Sensitivity calibration request rejected: %d", err);
 	}
@@ -2325,14 +2330,24 @@ static void esb_receive_pong(const struct esb_payload *payload)
 #endif
 			bool channel_changed = pong_flags == ESB_PONG_FLAG_SET_CHANNEL
 				&& sys_get_be32(&payload->data[8]) != received_channel_value;
+			/* Like the channel, new sensitivity parameters are a new request
+			 * even when the flag is unchanged. */
+			bool sens_changed = (pong_flags == ESB_PONG_FLAG_SENS_SET
+				&& memcmp(pong_sens_data, received_sens_data, sizeof(received_sens_data)) != 0)
+				|| (pong_flags == ESB_PONG_FLAG_SENS_AUTO
+				&& (pong_sens_auto_axis != received_sens_auto_axis
+				    || pong_sens_auto_revolutions != received_sens_auto_revolutions));
 			if (received_remote_command == ESB_PONG_FLAG_NORMAL
-			    || test_rate_changed || channel_changed
+			    || test_rate_changed || channel_changed || sens_changed
 #if CONFIG_CONNECTION_RAW_COLLECTION
 			    || batch_rate_changed
 #endif
 			    || ((received_remote_command == acked_remote_command || remote_command_rejected)
 			        && pong_flags != received_remote_command)) {
 				if (channel_changed && acked_remote_command == ESB_PONG_FLAG_SET_CHANNEL) {
+					acked_remote_command = ESB_PONG_FLAG_NORMAL;
+				}
+				if (sens_changed && acked_remote_command == pong_flags) {
 					acked_remote_command = ESB_PONG_FLAG_NORMAL;
 				}
 				received_remote_command = pong_flags;
@@ -4866,6 +4881,11 @@ static void esb_thread(void)
 		int64_t now_idle = k_uptime_get();
 		esb_wom_process();
 
+		/* Written by the RX ISR; a 64-bit load is not atomic on Cortex-M. */
+		unsigned receive_time_key = irq_lock();
+		int64_t command_receive_time = remote_command_receive_time;
+		irq_unlock(receive_time_key);
+
 		bool command_pending = (channel_confirmed || channel_legacy_peer) && !atomic_get(&channel_redirect_pending)
 			&& received_remote_command != ESB_PONG_FLAG_NORMAL
 #if CONFIG_CONNECTION_RAW_COLLECTION
@@ -4873,7 +4893,7 @@ static void esb_thread(void)
 #endif
 			&& !(remote_command_rejected && (received_remote_command == ESB_PONG_FLAG_RESET_BAT
 				|| !esb_remote_command_supported(received_remote_command)))
-			&& remote_command_receive_time > 0;
+			&& command_receive_time > 0;
 		if (command_pending) {
 			if (received_remote_command == ESB_PONG_FLAG_TEST_MODE_ON) {
 				command_pending = acked_remote_command != ESB_PONG_FLAG_TEST_MODE_ON
@@ -4890,7 +4910,7 @@ static void esb_thread(void)
 		if (command_pending) {
 			bool is_ota_cmd = received_remote_command >= ESB_PONG_FLAG_OTA_QUERY_INFO
 				&& received_remote_command <= ESB_PONG_FLAG_OTA_UNSUPPRESS;
-			if (is_ota_cmd || now_idle - remote_command_receive_time >= 100) {
+			if (is_ota_cmd || now_idle - command_receive_time >= 100) {
 				unsigned key = irq_lock();
 				uint8_t executing_command = received_remote_command;
 				uint32_t executing_generation = remote_command_generation;
@@ -4900,6 +4920,11 @@ static void esb_thread(void)
 				else if (executing_command == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON) executing_batch_rate_hz = received_batch_rate_hz;
 #endif
 				else if (executing_command == ESB_PONG_FLAG_SET_CHANNEL) executing_channel_value = received_channel_value;
+				else if (executing_command == ESB_PONG_FLAG_SENS_SET) memcpy(executing_sens_data, received_sens_data, sizeof(executing_sens_data));
+				else if (executing_command == ESB_PONG_FLAG_SENS_AUTO) {
+					executing_sens_auto_axis = received_sens_auto_axis;
+					executing_sens_auto_revolutions = received_sens_auto_revolutions;
+				}
 				irq_unlock(key);
 				int err = esb_remote_command_execute(executing_command);
 				key = irq_lock();

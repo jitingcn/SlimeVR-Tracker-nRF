@@ -220,6 +220,7 @@ static void relay_store(uint8_t child, const struct relay_rx_frame *frame, uint8
 		 i++) {
 		if (!records[i].valid) {
 			slot = &records[i];
+			break;
 		}
 	}
 	if (slot != NULL) {

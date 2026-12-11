@@ -1987,13 +1987,14 @@ static void console_cmd_tcal(size_t argc, char **argv)
 			if (endptr == temp_str || *endptr != '\0' || errno == ERANGE || !isfinite(test_temp)) {
 				printk("Error: Invalid temperature '%s'. Use: tcal test <temp>\n", temp_str);
 				printk("Example: tcal test 25.5\n");
+				console_reject();
 			} else {
 				sensor_tcal_test_methods(test_temp);
 			}
 		}
 	} else if (strcmp(subcmd, "check") == 0) {
 		float current_temp = sensor_get_current_imu_temperature();
-		if (isnan(current_temp)) {
+		if (!isfinite(current_temp)) {
 			printk("Error: Cannot read current temperature.\n");
 		} else {
 			float closest_temp, distance_c;
@@ -2143,8 +2144,13 @@ static void console_cmd_set(size_t argc, char **argv)
 	char *arg = argv[1];
 	uint64_t addr = parse_u64(arg, 16);
 	char buf[17];
-	snprintk(buf, 17, "%016llx", addr);
-	if (addr != 0 && strcmp(buf, arg) == 0) {
+	snprintk(buf, sizeof(buf), "%016llx", addr);
+	/* Round-trip check rejects junk and overflow; accept either hex case. */
+	bool round_trip = strlen(arg) == 16;
+	for (size_t i = 0; round_trip && i < 16; i++) {
+		round_trip = buf[i] == (char)tolower((unsigned char)arg[i]);
+	}
+	if (addr != 0 && round_trip) {
 		esb_set_pair(addr);
 	} else {
 		printk("Invalid address\n");
