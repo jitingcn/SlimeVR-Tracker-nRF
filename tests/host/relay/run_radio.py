@@ -44,7 +44,8 @@ enum {NRF_RADIO_STATE_DISABLED,NRF_RADIO_STATE_RXIDLE,NRF_RADIO_STATE_RX};
 enum {NRF_RADIO_TASK_DISABLE,NRF_RADIO_TASK_RXEN,NRF_RADIO_TASK_START};
 static struct {uint32_t shorts,inten,state,frequency;void *ptr;uint8_t addresses;bool event[8];} radio;
 #define NRF_RADIO (&radio)
-static uint32_t now_us, starts, rxen_us;
+static uint64_t now_us, rxen_us;
+static uint32_t starts;
 static bool irq_locked, inject_irq;
 static bool inject_dma;
 static unsigned irq_lock(void) {unsigned old=irq_locked;irq_locked=true;return old;}
@@ -53,8 +54,15 @@ static void NVIC_ClearPendingIRQ(unsigned n) {(void)n;}
 static void k_busy_wait(unsigned n) {now_us+=n;}
 static int reboot_requests;
 static int sys_request_system_reboot(void) {return ++reboot_requests, 0;}
-static uint32_t sys_clock_tick_get_32(void) {return now_us;}
-static uint32_t k_ticks_to_us_floor32(uint32_t n) {return n;}
+#if defined(CONFIG_SOC_SERIES_NRF54L)
+enum {CYCLE_HZ=1000000, TICK_HZ=31250};
+#else
+enum {CYCLE_HZ=32768, TICK_HZ=32768};
+#endif
+static uint32_t k_cycle_get_32(void) {return now_us*CYCLE_HZ/1000000;}
+static uint32_t k_cyc_to_us_floor32(uint32_t n) {return (uint64_t)n*1000000/CYCLE_HZ;}
+static uint32_t sys_clock_tick_get_32(void) {return 100+now_us*TICK_HZ/1000000;}
+static uint32_t k_ticks_to_us_floor32(uint32_t n) {return (uint64_t)n*1000000/TICK_HZ;}
 #define nrf_radio_shorts_get(r) ((r)->shorts)
 #define nrf_radio_int_enable_check(r,m) ((r)->inten&(m))
 #define nrf_radio_packetptr_get(r) ((r)->ptr)
@@ -91,13 +99,14 @@ static void nrf_radio_task_trigger(void *unused,unsigned t) {
 }
 '''
 CASES = r'''
-static void setup(void) {
- memset(&radio,0,sizeof(radio));now_us=starts=0;inject_dma=inject_irq=irq_locked=false;
+static void setup_at(uint64_t start_us) {
+ memset(&radio,0,sizeof(radio));now_us=start_us;starts=0;inject_dma=inject_irq=irq_locked=false;
  radio.shorts=0x100;radio.inten=0x400;radio.addresses=4;radio.frequency=2443;
  radio.ptr=(void *)(uintptr_t)0x1234;
  relay_radio_start(43,0xFE,false);
  assert(radio.inten==0 && radio.addresses==0xFE);
 }
+static void setup(void) {setup_at(0);}
 static void completed(void) {
  rx_buffer[0]=13;rx_buffer[1]=0;rx_buffer[2]=0xF1;
  radio.state=NRF_RADIO_STATE_RXIDLE;
@@ -136,6 +145,34 @@ int main(int argc,char **argv) {
   assert(!relay_radio_poll(&frame) && "delayed polling timestamp was accepted as END");
   assert(starts==1);relay_radio_stop();
   puts("PASS radio: delayed END observation is dropped and RX rearms");
+#if defined(CONFIG_SOC_SERIES_NRF54L)
+  setup();now_us=29;assert(!relay_radio_poll(&frame));
+  now_us=34;completed();
+  assert(relay_radio_poll(&frame) && frame.end_kernel_ticks==101);
+  relay_radio_stop();
+
+  setup();now_us=30;completed();
+  assert(relay_radio_poll(&frame) && frame.end_kernel_ticks==100);
+  relay_radio_stop();
+
+  setup_at(UINT32_MAX-2U);now_us+=5;completed();
+  assert(relay_radio_poll(&frame) && frame.end_kernel_ticks==100+(1U<<27));
+  relay_radio_stop();
+
+  setup();now_us=31;
+#else
+  setup();now_us=31;completed();
+  assert(relay_radio_poll(&frame) && frame.end_kernel_ticks==101);
+  relay_radio_stop();
+
+  setup();now_us=62;
+#endif
+  completed();assert(!relay_radio_poll(&frame));
+  assert(!relay_radio_ended() && starts==1 && radio.state==NRF_RADIO_STATE_RX);
+  now_us+=5;completed();
+  assert(relay_radio_poll(&frame) && frame.end_kernel_ticks==sys_clock_tick_get_32());
+  relay_radio_stop();
+  puts("PASS radio: poll gap uses hardware cycles; END stays in kernel ticks");
  }
  if(argc==1 || !strcmp(argv[1],"cleanup")) {
   setup();radio.event[NRF_RADIO_EVENT_ADDRESS]=true;
@@ -143,7 +180,7 @@ int main(int argc,char **argv) {
   relay_radio_stop();relay_radio_stop();
   assert(radio.state==0 && radio.shorts==0x100 && radio.inten==0x400);
   setup();completed();now_us=7;
-  assert(relay_radio_take(&frame) && frame.end_kernel_ticks==7);
+  assert(relay_radio_take(&frame) && frame.end_kernel_ticks==100);
   relay_radio_stop();
   puts("PASS radio: incomplete and completed single-window cleanup");
  }

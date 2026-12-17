@@ -37,7 +37,7 @@
 #define RR_DISABLE_SPINS 200
 
 static uint8_t rx_buffer[RR_DPL_HEADER + CONFIG_ESB_MAX_PAYLOAD_LENGTH] __aligned(4);
-static uint32_t last_poll_ticks;
+static uint32_t last_poll_cycles;
 /* A disable timeout fences both owners and reboots; never recycle DMA that
  * RADIO may still own, and never leave a battery tracker silently offline. */
 static bool radio_fault;
@@ -49,9 +49,8 @@ static bool rr_fault(void)
 	(void)sys_request_system_reboot();
 	return false;
 }
-/* The passive clock gate admits at most four network ticks of innovation.
- * Discard a delayed observation rather than assigning it a misleading END
- * timestamp. One 32 kHz kernel tick rounds down to 30 us. */
+/* Bound END detection latency in hardware cycles: one nRF54L kernel tick
+ * already spans 32 us, while one nRF52 RTC cycle rounds down to 30 us. */
 #define RR_MAX_POLL_GAP_US 30U
 
 static struct {
@@ -140,7 +139,7 @@ bool relay_radio_receive(void)
 		irq_unlock(key);
 		return false;
 	}
-	last_poll_ticks = sys_clock_tick_get_32();
+	last_poll_cycles = k_cycle_get_32();
 	__DMB();
 	nrf_radio_task_trigger(NRF_RADIO, NRF_RADIO_TASK_RXEN);
 	irq_unlock(key);
@@ -177,21 +176,23 @@ static bool rr_copy(struct relay_rx_frame *frame)
 bool relay_radio_poll(struct relay_rx_frame *frame)
 {
 	unsigned key = irq_lock();
-	uint32_t ticks = sys_clock_tick_get_32();
-	bool timely = k_ticks_to_us_floor32(ticks - last_poll_ticks) <= RR_MAX_POLL_GAP_US;
-	last_poll_ticks = ticks;
+	uint32_t poll_cycles = k_cycle_get_32();
+	uint32_t gap_cycles = poll_cycles - last_poll_cycles;
+	last_poll_cycles = poll_cycles;
 	if (!nrf_radio_event_check(NRF_RADIO, RR_EVENT_END)) {
 		irq_unlock(key);
 		return false;
 	}
+	uint32_t end_kernel_ticks = sys_clock_tick_get_32();
 	nrf_radio_event_clear(NRF_RADIO, RR_EVENT_END);
+	bool timely = k_cyc_to_us_floor32(gap_cycles) <= RR_MAX_POLL_GAP_US;
 	bool ok = timely && rr_copy(frame);
 	nrf_radio_event_clear(NRF_RADIO, NRF_RADIO_EVENT_ADDRESS);
 	nrf_radio_event_clear(NRF_RADIO, NRF_RADIO_EVENT_PAYLOAD);
 	__DMB();
 	nrf_radio_task_trigger(NRF_RADIO, NRF_RADIO_TASK_START);
 	irq_unlock(key);
-	frame->end_kernel_ticks = ticks;
+	frame->end_kernel_ticks = end_kernel_ticks;
 	return ok;
 }
 
