@@ -25,13 +25,14 @@ SCAN_HEADERS := $(wildcard zephyr/*.h zephyr/*/*.h) app_version.h fw_build_stamp
 HEADERS := $(SCAN_HEADERS) $(IMU_MAPPING)
 
 FULL_CONFIG := -DCONFIG_SENSOR_DRV_ICM42688=1 -DCONFIG_SENSOR_DRV_ICM42686=1 \
-	-DCONFIG_SENSOR_DRV_ICM45686=1 -DCONFIG_SENSOR_DRV_LSM6DSM=1 \
+	-DCONFIG_SENSOR_DRV_ICM45686=1 -DCONFIG_SENSOR_DRV_ICM56686=1 -DCONFIG_SENSOR_DRV_LSM6DSM=1 \
 	-DCONFIG_SENSOR_DRV_LSM6DSO=1 -DCONFIG_SENSOR_DRV_LSM6DSV=1
 MINIMAL_CONFIG := -DCONFIG_SENSOR_IMU_DRIVERS_MINIMAL=1
 MIXED_CONFIG := $(MINIMAL_CONFIG) -DCONFIG_SENSOR_DRV_ICM42688=1 \
 	-DCONFIG_SENSOR_DRV_ICM45686=1 -DCONFIG_SENSOR_DRV_LSM6DSV=1
 GROUP_A_CONFIG := $(MINIMAL_CONFIG) -DCONFIG_SENSOR_DRV_ICM42686=1
 GROUP_B_CONFIG := $(MINIMAL_CONFIG) -DCONFIG_SENSOR_DRV_LSM6DSO=1
+ICM_TESTS := test_minimal_icm45686 test_minimal_icm56686
 
 MAG_SPI_CONFIG := -UCONFIG_SENSOR_USE_MAGNETOMETER -DCONFIG_SENSOR_USE_MAGNETOMETER=1
 MAG_I2C_DRIVERS := -DCONFIG_SENSOR_DRV_QMC6309=1 -DCONFIG_SENSOR_DRV_QMC5883P=1 \
@@ -57,13 +58,15 @@ PROBE_HEADERS := $(wildcard ../../../src/sensor/*.h ../../../src/sensor/imu/*.h)
 
 .PHONY: check clean
 
-check: test_full test_minimal_mixed test_minimal_group_a test_minimal_group_b \
+check: test_full test_minimal_mixed test_minimal_group_a test_minimal_group_b $(ICM_TESTS) \
 	test_ext_dso test_ext_dsv test_ext_icm $(MAG_SPI_TESTS)
 	python3 test_scan_retry.py
 	./test_full
 	./test_minimal_mixed
 	./test_minimal_group_a
 	./test_minimal_group_b
+	./test_minimal_icm45686
+	./test_minimal_icm56686
 	./test_ext_dso
 	./test_ext_dsv
 	./test_ext_icm
@@ -83,6 +86,11 @@ test_minimal_group_a: $(SOURCES) $(HEADERS) Makefile
 
 test_minimal_group_b: $(SOURCES) $(HEADERS) Makefile
 	$(CC) $(CPPFLAGS) $(GROUP_B_CONFIG) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
+
+test_minimal_icm45686: MINIMAL_CONFIG += -DCONFIG_SENSOR_DRV_ICM45686=1
+test_minimal_icm56686: MINIMAL_CONFIG += -DCONFIG_SENSOR_DRV_ICM56686=1
+$(ICM_TESTS): $(SOURCES) $(HEADERS) Makefile
+	$(CC) $(CPPFLAGS) $(MINIMAL_CONFIG) $(CFLAGS) $(SOURCES) $(LDFLAGS) $(LDLIBS) -o $@
 
 test_mag_spi_full: MAG_SPI_CONFIG += $(MAG_I2C_DRIVERS) $(MAG_SPI_ALL)
 test_mag_spi_minimal: MAG_SPI_CONFIG += $(MAG_I2C_DRIVERS) $(MAG_SPI_SUBSET) -DCONFIG_SENSOR_MAG_DRIVERS_MINIMAL=1
@@ -112,6 +120,6 @@ test_ext_icm: $(PROBE_SOURCES) $(PROBE_HEADERS) ../sensor_drivers/test_icm45686.
 		$(PROBE_SOURCES) ../../../src/sensor/imu/ICM45686.c $(LDFLAGS) -Wl,--gc-sections -lm -o $@
 
 clean:
-	$(RM) test_full test_minimal_mixed test_minimal_group_a test_minimal_group_b \
+	$(RM) test_full test_minimal_mixed test_minimal_group_a test_minimal_group_b $(ICM_TESTS) \
 		test_ext_dso test_ext_dsv test_ext_icm $(MAG_SPI_TESTS)
 	$(RM) $(IMU_MAPPING)

@@ -32,6 +32,11 @@ config SENSOR_DRV_ICM45686
 	default y if !SENSOR_IMU_DRIVERS_MINIMAL
 	default n
 
+config SENSOR_DRV_ICM56686
+	bool "ICM-56686"
+	default y if !SENSOR_IMU_DRIVERS_MINIMAL
+	default n
+
 config SENSOR_DRV_LSM6DSM
 	bool "LSM6DSM family (DS3 / DSM)"
 	default y if !SENSOR_IMU_DRIVERS_MINIMAL

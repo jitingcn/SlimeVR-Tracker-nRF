@@ -38,6 +38,9 @@
 #if IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686)
 #include "imu/ICM45686.h"
 #endif
+#if IS_ENABLED(CONFIG_SENSOR_DRV_ICM56686)
+#include "imu/ICM56686.h"
+#endif
 #if IS_ENABLED(CONFIG_SENSOR_DRV_LSM6DSM)
 #include "imu/LSM6DSM.h"
 #endif
@@ -99,7 +102,7 @@
 #include "sensors_enum.h"
 
 /* Sized so ARRAY_SIZE() works for callers; keep in sync with sensors_tables.c. */
-#define SENSOR_DEV_IMU_COUNT (IMU_ISM330BX + 1)
+#define SENSOR_DEV_IMU_COUNT (IMU_ICM56686 + 1)
 #define SENSOR_DEV_MAG_COUNT (MAG_QMC5883P + 1)
 
 extern const char *dev_imu_names[SENSOR_DEV_IMU_COUNT];

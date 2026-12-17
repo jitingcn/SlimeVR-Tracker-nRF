@@ -26,6 +26,8 @@ static int fail_read_reg = -1;
 static size_t interval_bytes;
 static uint8_t fifo_count_reg;
 static bool fifo_count_is_bytes;
+static const uint8_t *fifo_data;
+static size_t fifo_bytes;
 static unsigned gyro_discontinuities;
 
 /* Opt-in LSM6DSM word FIFO. Other driver fixtures retain register-only reads. */
@@ -64,6 +66,11 @@ unsigned host_bus_gyro_discontinuities(void) { return gyro_discontinuities; }
 void host_bus_fail_read(int reg) { fail_read_reg = reg; }
 size_t host_bus_interval_bytes(void) { return interval_bytes; }
 void host_bus_fifo(uint8_t reg, bool bytes) { fifo_count_reg = reg; fifo_count_is_bytes = bytes; }
+void host_bus_fifo_load(const uint8_t *data, size_t bytes)
+{
+	fifo_data = data;
+	fifo_bytes = bytes;
+}
 uint8_t host_bus_register(uint8_t reg) { return registers[reg]; }
 
 void host_bus_reset(void)
@@ -75,6 +82,7 @@ void host_bus_reset(void)
 	icm_bank = 0;
 	fail_read_reg = -1;
 	interval_bytes = 0;
+	fifo_data = NULL;
 	gyro_discontinuities = 0;
 	dsm_fifo_enabled = false;
 	dsm_head = dsm_count = 0;
@@ -184,6 +192,8 @@ int ssi_burst_read_dummy(enum sensor_interface_dev dev, uint8_t reg, uint8_t dum
 int ssi_burst_write(enum sensor_interface_dev dev, uint8_t reg, const uint8_t *buf, uint32_t len)
 {
 	(void)dev;
+	if (++transaction_count == fail_transaction)
+		return -1;
 	for (uint32_t i = 0; i < len; ++i) registers[(uint8_t)(reg + i)] = buf[i];
 	return 0;
 }
@@ -224,7 +234,14 @@ int ssi_burst_read_interval(enum sensor_interface_dev dev, uint8_t reg, uint8_t 
 		return -1;
 	interval_bytes += len;
 	/* Deliberately write every requested byte: canaries expose oversized transfers. */
-	memset(buf, 0xA5, len);
+	if (fifo_data) {
+		assert(len <= fifo_bytes);
+		memcpy(buf, fifo_data, len);
+		fifo_data += len;
+		fifo_bytes -= len;
+	} else {
+		memset(buf, 0xA5, len);
+	}
 	uint16_t count = fifo_count_is_bytes
 		? registers[fifo_count_reg] | (registers[(uint8_t)(fifo_count_reg + 1)] << 8)
 		: (registers[fifo_count_reg] << 8) | registers[(uint8_t)(fifo_count_reg + 1)];

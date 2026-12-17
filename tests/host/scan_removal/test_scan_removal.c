@@ -25,6 +25,7 @@ static int modeled_init(float clock, float accel, float gyro, float *actual_acce
 const sensor_imu_t sensor_imu_icm42688 = {.init = modeled_init};
 const sensor_imu_t sensor_imu_icm42686 = {.init = modeled_init};
 const sensor_imu_t sensor_imu_icm45686 = {.init = modeled_init};
+const sensor_imu_t sensor_imu_icm56686 = {.init = modeled_init};
 const sensor_imu_t sensor_imu_lsm6dsm = {.init = modeled_init};
 const sensor_imu_t sensor_imu_lsm6dso = {.init = modeled_init};
 const sensor_imu_t sensor_imu_lsm6dsv = {.init = modeled_init};
@@ -75,6 +76,7 @@ static const struct identity identities[] = {
 	{IMU_LSM6DST,  16,  0, &sensor_imu_none},
 	{IMU_LSM6DSV,  17, 13, DRIVER_IF(CONFIG_SENSOR_DRV_LSM6DSV, sensor_imu_lsm6dsv)},
 	{IMU_ISM330BX, 18, 20, DRIVER_IF(CONFIG_SENSOR_DRV_LSM6DSV, sensor_imu_lsm6dsv)},
+	{IMU_ICM56686, 19, 19, DRIVER_IF(CONFIG_SENSOR_DRV_ICM56686, sensor_imu_icm56686)},
 };
 
 #define KEEP_UNIMPLEMENTED (!IS_ENABLED(CONFIG_SENSOR_IMU_DRIVERS_MINIMAL))
@@ -98,6 +100,7 @@ static const struct scan_row rows[] = {
 	{"BMI323",         0x68, 0x00, 0x43, IMU_BMI323, KEEP_UNIMPLEMENTED},
 	{"ICM45686",       0x68, 0x72, 0xE9, IMU_ICM45686, IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686)},
 	{"ICM45688",       0x68, 0x72, 0xE7, IMU_ICM45688, IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686)},
+	{"ICM56686",       0x68, 0x72, 0x08, IMU_ICM56686, IS_ENABLED(CONFIG_SENSOR_DRV_ICM56686)},
 	{"MPU6050",        0x68, 0x75, 0x68, IMU_MPU6050, KEEP_UNIMPLEMENTED},
 	{"MPU6500",        0x68, 0x75, 0x70, IMU_MPU6500, KEEP_UNIMPLEMENTED},
 	{"MPU9250",        0x68, 0x75, 0x71, IMU_MPU9250, KEEP_UNIMPLEMENTED},
@@ -187,8 +190,8 @@ int spi_transceive_dt(const struct spi_dt_spec *spec, const struct spi_buf_set *
 
 static void check_identities(void)
 {
-	CHECK(ARRAY_SIZE(identities) == 19);
-	CHECK(SENSOR_DEV_IMU_COUNT == 19);
+	CHECK(ARRAY_SIZE(identities) == SENSOR_DEV_IMU_COUNT);
+	CHECK(strcmp(dev_imu_names[IMU_ICM56686], "ICM-56686") == 0);
 	for (size_t i = 0; i < ARRAY_SIZE(identities); ++i) {
 		const struct identity *identity = &identities[i];
 		CHECK(identity->enum_id == identity->raw_slot);
@@ -259,7 +262,8 @@ static void scan_i2c_case(const struct scan_row *row, uint16_t addr, uint16_t pr
 static void check_i2c_pruned_rows(void)
 {
 	if (!IS_ENABLED(CONFIG_SENSOR_IMU_DRIVERS_MINIMAL)
-		|| !IS_ENABLED(CONFIG_SENSOR_DRV_ICM42686) || IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686))
+		|| !IS_ENABLED(CONFIG_SENSOR_DRV_ICM42686) || IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686)
+		|| IS_ENABLED(CONFIG_SENSOR_DRV_ICM56686))
 		return;
 
 	const struct scan_row row = {"ICM42686", 0x68, 0x75, 0x44, IMU_ICM42686, true};

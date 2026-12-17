@@ -9,6 +9,7 @@ LDLIBS += -lm
 IMU_SOURCES := \
 	../../../src/sensor/imu/icm426xx.c \
 	../../../src/sensor/imu/ICM45686.c \
+	../../../src/sensor/imu/ICM56686.c \
 	../../../src/sensor/imu/LSM6DSM.c \
 	../../../src/sensor/imu/LSM6DSO.c
 LSM6DSV_SOURCE := ../../../src/sensor/imu/LSM6DSV.c

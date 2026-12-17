@@ -6,6 +6,7 @@
 #include "sensor/imu/ICM42686.h"
 #include "sensor/imu/ICM42688.h"
 #include "sensor/imu/ICM45686.h"
+#include "sensor/imu/ICM56686.h"
 
 void host_bus_reset(void);
 size_t host_bus_write_count(void);
@@ -175,6 +176,8 @@ int main(void)
 		 (GYRO_MODE_LN << 2) | ACCEL_MODE_LN,
 		 (GYRO_MODE_OFF << 2) | ACCEL_MODE_OFF,
 		 (GYRO_MODE_STANDBY << 2) | ACCEL_MODE_OFF},
+		{"ICM56686", sensor_imu_icm56686.update_odr, 0x1f, 0x20, 0x14, 0x0f, 0x0f,
+		 0x0c, 0x0b, 0x09, 0x08, 0x06, 800.0f, 0x0f, 0x00, 0x04},
 	};
 	for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
 		test_icm(&cases[i]);

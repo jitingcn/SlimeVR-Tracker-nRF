@@ -35,7 +35,7 @@ LOG_MODULE_DECLARE(sensor_scan, LOG_LEVEL_INF);
 
 #define SENSOR_IMU_DRV_COUNT                                                                                           \
 	(SLIME_DRV1(CONFIG_SENSOR_DRV_ICM42688) + SLIME_DRV1(CONFIG_SENSOR_DRV_ICM42686)                                   \
-	 + SLIME_DRV1(CONFIG_SENSOR_DRV_ICM45686)                                                                         \
+	 + SLIME_DRV1(CONFIG_SENSOR_DRV_ICM45686) + SLIME_DRV1(CONFIG_SENSOR_DRV_ICM56686)                                   \
 	 + SLIME_DRV1(CONFIG_SENSOR_DRV_LSM6DSM) + SLIME_DRV1(CONFIG_SENSOR_DRV_LSM6DSO)                                   \
 	 + SLIME_DRV1(CONFIG_SENSOR_DRV_LSM6DSV))
 
@@ -58,8 +58,9 @@ LOG_MODULE_DECLARE(sensor_scan, LOG_LEVEL_INF);
 // A packed address group is emitted only if at least one of its WHO_AM_I rows
 // survives gating. *_addr_count must equal the number of emitted groups.
 #define SLIME_IMU_GROUP_A                                                                                              \
-	(IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686) || IS_ENABLED(CONFIG_SENSOR_DRV_ICM42686)                                   \
-	 || IS_ENABLED(CONFIG_SENSOR_DRV_ICM42688) || SLIME_IMU_KEEP_UNIMPL)
+	(IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686) || IS_ENABLED(CONFIG_SENSOR_DRV_ICM56686)                                   \
+	 || IS_ENABLED(CONFIG_SENSOR_DRV_ICM42686) || IS_ENABLED(CONFIG_SENSOR_DRV_ICM42688)                               \
+	 || SLIME_IMU_KEEP_UNIMPL)
 #define SLIME_IMU_GROUP_B                                                                                              \
 	(IS_ENABLED(CONFIG_SENSOR_DRV_LSM6DSM) || IS_ENABLED(CONFIG_SENSOR_DRV_LSM6DSO)                                    \
 	 || IS_ENABLED(CONFIG_SENSOR_DRV_LSM6DSV) || SLIME_IMU_KEEP_UNIMPL)
@@ -105,7 +106,8 @@ const char *dev_imu_names[SENSOR_DEV_IMU_COUNT]
 	   "LSM6DSO",
 	   "LSM6DST",
 	   "LSM6DSV",
-	   "LSM6DSV16B/ISM330BX"};
+	   "LSM6DSV16B/ISM330BX",
+	   "ICM-56686"};
 const sensor_imu_t *sensor_imus[SENSOR_DEV_IMU_COUNT] = {
 	&sensor_imu_none, // will not implement, too low quality
 	&sensor_imu_none, // BMI270: reserved historical ID, no driver
@@ -162,9 +164,14 @@ const sensor_imu_t *sensor_imus[SENSOR_DEV_IMU_COUNT] = {
 	&sensor_imu_none,
 #endif
 #if IS_ENABLED(CONFIG_SENSOR_DRV_LSM6DSV)
-	&sensor_imu_lsm6dsv // compatible with driver
+	&sensor_imu_lsm6dsv, // compatible with driver
 #else
-	&sensor_imu_none
+	&sensor_imu_none,
+#endif
+#if IS_ENABLED(CONFIG_SENSOR_DRV_ICM56686)
+	&sensor_imu_icm56686,
+#else
+	&sensor_imu_none,
 #endif
 };
 // I2C/EXT scan tables are packed as below (the SPI IMU scan reuses reg/id/dev):
@@ -212,10 +219,13 @@ static const uint8_t i2c_dev_imu_id[] = {
 	0x43, // BMI323
 #endif
 	// reg 0x72
-	(IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686) * 2),
+	(IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686) * 2 + IS_ENABLED(CONFIG_SENSOR_DRV_ICM56686)),
 #if IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686)
 	0xE9,
 	0xE7, // ICM45686, ICM45688
+#endif
+#if IS_ENABLED(CONFIG_SENSOR_DRV_ICM56686)
+	0x08, // ICM56686
 #endif
 	// reg 0x75
 	(SLIME_IMU_KEEP_UNIMPL * 3 + IS_ENABLED(CONFIG_SENSOR_DRV_ICM42686) + IS_ENABLED(CONFIG_SENSOR_DRV_ICM42688) * 2),
@@ -268,6 +278,9 @@ static const int i2c_dev_imu[] = {
 // reg 0x72
 #if IS_ENABLED(CONFIG_SENSOR_DRV_ICM45686)
 	IMU_ICM45686, IMU_ICM45688,
+#endif
+#if IS_ENABLED(CONFIG_SENSOR_DRV_ICM56686)
+	IMU_ICM56686,
 #endif
 // reg 0x75
 #if SLIME_IMU_KEEP_UNIMPL

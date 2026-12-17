@@ -1,4 +1,5 @@
 #include <assert.h>
+#include <errno.h>
 #include <math.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -8,6 +9,7 @@
 
 #include "sensor/imu/ICM42686.h"
 #include "sensor/imu/ICM42688.h"
+#include "sensor/imu/ICM56686.h"
 #include "sensor/imu/LSM6DSM.h"
 #include "sensor/imu/LSM6DSO.h"
 
@@ -27,6 +29,7 @@ size_t host_bus_transaction_count(void);
 void host_bus_icm_banked(bool applied_on_failure);
 uint8_t host_bus_current_bank(void);
 void host_bus_fifo(uint8_t reg, bool bytes);
+void host_bus_fifo_load(const uint8_t *data, size_t bytes);
 size_t host_bus_interval_bytes(void);
 unsigned host_bus_gyro_discontinuities(void);
 
@@ -102,6 +105,104 @@ static void test_icm(const struct icm_case *d)
 	assert(d->fifo_read(guarded + 1, 41) == 2);
 	assert(host_bus_interval_bytes() == 40);
 	assert(guarded[0] == 0xCC && guarded[41] == 0xCC && guarded[42] == 0xCC);
+}
+
+static void test_icm56686_clock(void)
+{
+	const sensor_imu_t *imu = &sensor_imu_icm56686;
+	float a, g;
+	host_bus_reset();
+	imu->update_fs(8, 1000, &a, &g);
+	assert(a == 32 && g == 4000);
+	host_bus_set_register(0x72, 0xe9);
+	assert(imu->init(0, .01f, .0025f, &a, &g) == -ENODEV);
+	host_bus_set_register(0x72, 0x08);
+	host_bus_set_register(0x1d, 0x80);
+	host_bus_fail_read(0x1d);
+	assert(imu->shutdown() == -1);
+	host_bus_fail_read(-1);
+	assert(imu->shutdown() == 0);
+	host_bus_fail_read(0x16);
+	assert(imu->init(32768, .01f, .0025f, &a, &g) == -1);
+
+	host_bus_fail_read(-1);
+	assert(imu->init(32768, .01f, .0025f, &a, &g) == 0);
+	assert(fabsf(a - .01f) < 1e-7f && fabsf(g - .0025f) < 1e-7f);
+	host_bus_set_register(0x17, 1);
+	assert(imu->init(32768, .01f, .0025f, &a, &g) == 0);
+	assert(host_bus_register(0x1f) == 9 && host_bus_register(0x20) == 7);
+	assert(fabsf(a - 1 / 102.4f) < 1e-7f && fabsf(g - 1 / 409.6f) < 1e-7f);
+}
+
+static void test_icm56686_fifo(void)
+{
+	const sensor_imu_t *imu = &sensor_imu_icm56686;
+	static const uint8_t frame[20] = {
+		[0] = 0x78, [1] = 0x40, [7] = 0xc0, [13] = 0xff, [14] = 0x40, [18] = 0x84,
+	};
+	uint8_t data[41] = {0};
+	float a[3], g[3], at, gt;
+	host_bus_reset();
+	host_bus_set_register(0x72, 0x08);
+	host_bus_set_register(0x1d, 0x80);
+	assert(imu->init(0, .01f, .0025f, &at, &gt) == 0);
+	assert(host_bus_register(0x21) == 0x8f && host_bus_register(0x25) == 0x0f);
+	host_bus_fifo(0x16, false);
+	host_bus_set_register(0x17, 1);
+	host_bus_fifo_load(frame, sizeof(frame));
+	assert(imu->fifo_read(data, sizeof(data)) == 1);
+	assert(host_bus_interval_bytes() == 20 && host_bus_register(0x17) == 0);
+	assert(imu->temp_read() == 23.5f);
+	for (uint8_t header = 0x78; header <= 0x7b; header++) {
+		data[0] = header;
+		assert(imu->fifo_process(0, data, a, g) == (SENSOR_FIFO_ACCEL | SENSOR_FIFO_GYRO));
+		assert(a[0] == 16 && g[0] == -2000);
+		assert(a[1] == 8 * 32.0f / 524288 && g[1] == 4 * 4000.0f / 524288);
+	}
+	/* Start a new ODR epoch 156 ticks before wrap (one 400 Hz period). */
+	data[0] = 0x79;
+	for (int i = 1; i <= 5; i += 2)
+		data[i] = 0x80;
+	data[15] = 0xff;
+	data[16] = 0x64;
+	assert(imu->fifo_process(0, data, a, g) == SENSOR_FIFO_GYRO);
+	assert(a[0] == 0 && g[0] == -2000);
+	data[0] = 0x78;
+	data[15] = data[16] = 0;
+	assert(imu->fifo_process(0, data, a, g) == SENSOR_FIFO_GYRO);
+	assert(host_bus_gyro_discontinuities() == 0);
+	memcpy(data + 20, frame, sizeof(frame));
+	data[20 + 15] = 0x20;
+	assert(imu->fifo_process(1, data, a, g) == (SENSOR_FIFO_ACCEL | SENSOR_FIFO_GYRO));
+	assert(host_bus_gyro_discontinuities() == 1);
+	data[0] = 0x7c;
+	assert(imu->fifo_process(0, data, a, g) == 0);
+	assert(host_bus_gyro_discontinuities() == 2);
+
+	assert(imu->fifo_read(data, sizeof(data)) == 0);
+	host_bus_set_register(0x0c, 1);
+	assert(imu->temp_read() == 27);
+	host_bus_set_register(0x17, 1);
+	host_bus_fail_read(0x18);
+	assert(imu->fifo_read(data, sizeof(data)) == 0);
+	assert(host_bus_gyro_discontinuities() == 3);
+}
+
+static void test_icm56686_interrupts(void)
+{
+	const sensor_imu_t *imu = &sensor_imu_icm56686;
+	const uint8_t active_low = NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW;
+	host_bus_reset();
+	host_bus_set_register(0x1d, 0x80);
+	host_bus_fail_transaction(1);
+	assert(imu->setup_DRDY(0x123) == 0);
+	assert(imu->setup_DRDY(0x123) == active_low);
+	assert(host_bus_register(0x22) == 0x23 && host_bus_register(0x23) == 1);
+	assert(host_bus_register(0x1a) == 0x02);
+	host_bus_fail_transaction(host_bus_transaction_count() + 1);
+	assert(imu->setup_WOM() == 0xff);
+	assert(imu->setup_WOM() == active_low);
+	assert(host_bus_register(0x1b) == 0x0e);
 }
 
 static void test_icm_state_isolation(void)
@@ -442,6 +543,9 @@ int main(int argc, char **argv)
 	if (argc == 1 || !strcmp(argv[1], "icm")) {
 		for (unsigned i = 0; i < sizeof(drivers) / sizeof(drivers[0]); i++) test_icm(&drivers[i]);
 		test_icm_state_isolation();
+		test_icm56686_clock();
+		test_icm56686_fifo();
+		test_icm56686_interrupts();
 	}
 
 	if (argc == 1 || !strcmp(argv[1], "lsm")) {
