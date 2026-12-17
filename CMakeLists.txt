@@ -251,7 +251,11 @@ if(CONFIG_SENSOR_USE_VQF)
   endif()
   target_sources(app PRIVATE vqf-c/src/vqf.c)
   target_include_directories(app PRIVATE vqf-c/src)
-  set_property(SOURCE vqf-c/src/vqf.c APPEND PROPERTY COMPILE_OPTIONS -Wno-double-promotion)
+  set_property(SOURCE vqf-c/src/vqf.c APPEND PROPERTY COMPILE_DEFINITIONS
+    VQF_EXACT_LP VQF_EXACT_INV VQF_EXACT_MEAN)
+  # The exact kernels rely on NaN sentinels and separate rounding of products and sums.
+  set_property(SOURCE vqf-c/src/vqf.c APPEND PROPERTY COMPILE_OPTIONS
+    -Wno-double-promotion -fno-fast-math -ffp-contract=off)
 endif()
 
 # One UTC stamp for the app sources and generated configuration; a no-op build keeps it.

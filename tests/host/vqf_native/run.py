@@ -638,17 +638,18 @@ def main():
             if dwell is not None:
                 common += ['-DVQF_BOUNDED_OSCILLATION_REST',
                            f'-DVQF_OSCILLATION_DWELL_S={dwell}']
-            subprocess.run(cc + common + [str(source), str(ROOT/'vqf-c/src/vqf.c'),
-                                         '-lm', '-o', str(binary)], check=True)
+            core = directory / f'core-{name}.o'
+            subprocess.run(cc + common + ['-DVQF_EXACT_LP', '-DVQF_EXACT_INV', '-DVQF_EXACT_MEAN',
+                                          '-fno-fast-math', '-ffp-contract=off',
+                                          '-c', str(ROOT/'vqf-c/src/vqf.c'), '-o', str(core)], check=True)
+            subprocess.run(cc + common + [str(source), str(core), '-lm', '-o', str(binary)], check=True)
             subprocess.run(['rtk', 'proxy', str(binary)], check=True)
             # Only the application uses fast-math; preserve native NaN startup arithmetic.
             fast_source = directory / 'fast-wrapper.c'
             fast_source.write_text(translation_unit().split('static void scalar_filter_native(void)', 1)[0]
                                    + FAST_MATH_TEST)
-            core = directory / f'core-{name}.o'
             wrapper = directory / f'fast-wrapper-{name}.o'
             fast_binary = directory / f'fast-check-{name}'
-            subprocess.run(cc + common + ['-c', str(ROOT/'vqf-c/src/vqf.c'), '-o', str(core)], check=True)
             subprocess.run(cc + common + ['-ffast-math', '-c', str(fast_source),
                                           '-o', str(wrapper)], check=True)
             subprocess.run(cc + common + [str(wrapper), str(core), '-lm', '-o', str(fast_binary)], check=True)
