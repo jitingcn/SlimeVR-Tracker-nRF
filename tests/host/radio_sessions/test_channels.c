@@ -22,9 +22,10 @@ static void debug_log(const char *format, ...) { (void)format; }
 #define LOG_DBG(...) debug_log(__VA_ARGS__)
 #define LOG_ERR(...) ((void)0)
 #define USER_SHUTDOWN_ENABLED 1
-#define CONFIG_CONNECTION_TIMEOUT_DELAY 120000
+#define CONFIG_CONNECTION_TIMEOUT_DELAY 180000
 #define WDT_CHANNEL_ESB 0
 #define ESB_ST_RECOVERING 2
+#define ESB_ST_SUSPENDED 3
 #define TX_ERROR_THRESHOLD 300
 #define ESB_ST_PAIRED 1
 #define PAIRED_ID 32
@@ -202,12 +203,21 @@ static uint8_t crc8_ccitt(uint8_t seed, const uint8_t *data, size_t size) {
     }
     return seed;
 }
-static void watchdog_feed(int channel) { (void)channel; assert(now < 100000); }
+static void watchdog_feed(int channel) { (void)channel; assert(now < 2 * CONFIG_CONNECTION_TIMEOUT_DELAY); }
+static bool expire_discovery, collecting, batch_active, suppress_ota, testing;
+static bool connection_get_data_collection(void) { return collecting; }
+static bool connection_get_data_collection_batch(void) { return batch_active; }
+static bool connection_get_ota_suppressed(void) { return suppress_ota; }
+static bool test_mode_get(void) { return testing; }
 static bool cancel_pair_after_ack, clear_at_pair_retry;
 int esb_clear_pair(void);
 void esb_deinitialize(void);
 static void k_msleep(int delay) {
     now += delay;
+    if (expire_discovery && delay == 20) {
+        expire_discovery = false;
+        now += CONFIG_CONNECTION_TIMEOUT_DELAY;
+    }
     if (interrupt_pair_sleep && (delay == 20 || delay == 2 || (delay >= 60 && delay <= 82))) {
         ++pair_sleep_attempts;
         clocks_stop();
@@ -229,7 +239,8 @@ static void k_msleep(int delay) {
         assert(esb_clear_pair() == 0);
     }
 }
-static int sys_request_system_off(void) { return 0; }
+static unsigned off_requests;
+static int sys_request_system_off(void) { ++off_requests; return 0; }
 static int esb_initialize(bool tx) {
     (void)tx;
     esb_initialized = !radio_init_error;
@@ -340,7 +351,6 @@ enum { ESB_EVENT_TX_SUCCESS, ESB_EVENT_TX_FAILED };
 struct esb_evt { int evt_id; unsigned tx_attempts; };
 static int consecutive_enomem_errors;
 static struct { uint8_t type, length; bool noack; int64_t timestamp; } last_tx;
-static bool connection_get_data_collection(void) { return false; }
 static void drop_failed_tx_payload(void) {}
 static void esb_start_queued_tx(void) {}
 #include "tx_failures.inc"
@@ -377,6 +387,7 @@ static void reset(uint8_t home) {
     ++radio_session_generation;
     esb_conn_state = ESB_ST_PAIRED; connection_error_start_time = 0;
     ping_pending = false; ping_send_time = 0;
+    shutdown_requested = false; off_requests = 0;
     ping_success_streak = 0; ping_counter = 0; ping_ctr_sent = 0;
     memset(ping_history, 0, sizeof(ping_history)); ping_history_idx = 0;
     warning_count = timeout_warnings = 0; last_tx.type = ESB_PING_TYPE;
@@ -839,6 +850,104 @@ static void reset_pair_boot(void) {
     pair_target = 0xff;
     registered_at = -1;
     pair_probe_limit = 1;
+}
+
+static void radio_timeout(void) {
+    reset_pair_boot();
+    status_state = SYS_STATUS_PLUGGED;
+    expire_discovery = true;
+    pair_probe_limit = 2;
+    poll_pair(now - 1000);
+    assert(esb_conn_state == ESB_ST_SUSPENDED && !esb_initialized && !clock_status);
+    assert(!pairing_search_active && !pair_ack_pending && !off_requests && !esb_radio_lock);
+    assert(pair_payload_writes == 3 && disables == 1);
+    for (int i = 0; i < 30; ++i) poll_pair(0);
+    assert(pair_payload_writes == 3 && disables == 1 && !esb_initialized);
+    set_status(SYS_STATUS_PLUGGED, false);
+    poll_pair(0);
+    assert(pair_payload_writes == 6 && !off_requests && !address_writes);
+
+    enum { UNPLUG, DISABLE, ENABLE, REPAIR, BATTERY, LATE_PONG };
+    for (int action = UNPLUG; action <= LATE_PONG; ++action) {
+        reset(84);
+        memcpy(paired_addr, storage.paired_addr, sizeof(paired_addr));
+        status_state = SYS_STATUS_PLUGGED | SYS_STATUS_SENSOR_ERROR;
+        esb_conn_state = ESB_ST_RECOVERING;
+        connection_error_start_time = now;
+        ping_failures = TX_ERROR_THRESHOLD;
+        ping_pending = clock_status = true;
+        now += CONFIG_CONNECTION_TIMEOUT_DELAY;
+        poll_loss();
+        assert(esb_ready() && !off_requests);
+        ++now;
+        const enum sys_status vetoes[] = {SYS_STATUS_SERIAL_ACTIVE, SYS_STATUS_USB_CONNECTED,
+                                          SYS_STATUS_CALIBRATION_RUNNING};
+        for (unsigned i = 0; i < sizeof(vetoes) / sizeof(vetoes[0]); ++i) {
+            set_status(vetoes[i], true);
+            poll_loss();
+            assert(esb_ready() && !off_requests);
+            set_status(vetoes[i], false);
+        }
+        bool *holds[] = {&ota_active, &suppress_ota, &collecting, &batch_active, &testing};
+        for (unsigned i = 0; i < sizeof(holds) / sizeof(holds[0]); ++i) {
+            *holds[i] = true;
+            poll_loss();
+            assert(esb_ready() && !off_requests);
+            *holds[i] = false;
+        }
+        atomic_set(&ota_rx_head, 1);
+        poll_loss();
+        assert(esb_ready() && !off_requests);
+        atomic_set(&ota_rx_tail, 1);
+        if (action == LATE_PONG) {
+            channel_confirmed = true;
+            record_ping_admission(ping_counter);
+            pong_after_clock_read = true;
+            poll_loss();
+            assert(delivered_pongs == 1 && esb_ready() && !off_requests && !disables);
+            assert(!ping_failures && !connection_error_start_time);
+            continue;
+        }
+        if (action == BATTERY) {
+            set_status(SYS_STATUS_PLUGGED, false);
+            poll_loss();
+            poll_loss();
+            assert(shutdown_requested && off_requests == 1 && !disables);
+            continue;
+        }
+        poll_loss();
+        assert(!esb_ready() && !esb_initialized && !clock_status && !ping_pending);
+        assert(!ping_failures && !connection_error_start_time && !off_requests);
+        assert(status_state == (SYS_STATUS_PLUGGED | SYS_STATUS_SENSOR_ERROR));
+        struct led_connection_facts facts = {0};
+        esb_led_connection_facts(&facts);
+        assert(facts.paired && !facts.radio_required && !facts.pairing);
+        assert(esb_reinitialize() == 0);
+        for (int i = 0; i < 30; ++i) {
+            poll_loss();
+            poll_pair(0);
+            assert(!esb_channel_search_poll(false));
+        }
+        assert(!esb_initialized && !probes && !pair_payload_writes && disables == 1);
+        if (action == DISABLE) assert(!esb_user_set_enabled(false));
+        if (action == ENABLE) assert(!esb_user_set_enabled(true));
+        if (action == REPAIR) {
+            assert(!esb_user_pair());
+            pair_probe_limit = 1;
+            poll_pair(0);
+            assert(pair_payload_writes == 3 && !paired_addr[0]);
+            continue;
+        }
+        if (action != ENABLE) set_status(SYS_STATUS_PLUGGED, false);
+        poll_pair(0);
+        if (action == DISABLE) {
+            assert(!esb_initialized && radio_user_disabled && !off_requests);
+            continue;
+        }
+        assert(esb_ready() && !pair_payload_writes && !off_requests && !address_writes);
+        assert(!memcmp(paired_addr, storage.paired_addr, sizeof(paired_addr)));
+        assert(!connection_error_start_time && !ping_failures && !esb_radio_lock);
+    }
 }
 
 static void pairing_user_intent(void) {
@@ -1359,6 +1468,7 @@ int main(int argc, char **argv) {
 #if CONFIG_CONNECTION_OVER_HID
     if (argc == 2 && strcmp(argv[1], "--pairing") == 0) {
         pairing_user_intent();
+        radio_timeout();
         return 0;
     }
 #endif

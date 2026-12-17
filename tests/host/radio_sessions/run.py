@@ -214,14 +214,18 @@ end = pong.index("\n\n\t\tif (pong_flags == ESB_PONG_FLAG_WOM_CONTROL)", start)
 channels += "\nstatic void receive_schedule(uint8_t pong_flags) {\nconst struct esb_payload *payload = &rx_payload;\n" + pong[start:end] + "\n}\n"
 channels += "\n" + function(esb, "esb_send_pair_step")
 channels += "\n" + "\n".join(function(esb, name) for name in (
-    "esb_reset_pair", "esb_set_pair", "esb_pair", "esb_clear_pair", "esb_user_pair"))
+    "esb_reset_pair", "esb_set_pair", "esb_timeout_locked", "esb_pair", "esb_clear_pair", "esb_user_pair",
+    "esb_reinitialize", "esb_user_set_enabled", "esb_ready"))
 owner = function(esb, "esb_thread")
 restore_start = owner.index("\tk_mutex_lock(&esb_radio_lock")
 restore_end = owner.index("\n\tif (IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH)", restore_start)
-pair_poll = block(owner, r"^\t\tif \(!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING\) \{")
+pair_poll = block(owner, r"^\t\tif \(esb_conn_state == ESB_ST_SUSPENDED\) \{")
+pair_poll += "\n" + block(owner, r"^\t\tif \(!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING\) \{")
+loss_poll = block(owner, r"^\t\tif \(ping_failures >= TX_ERROR_THRESHOLD && !test_mode_get\(\)\) \{")
 channels += "\n#if CONFIG_CONNECTION_OVER_HID\n"
 channels += "static void restore_pair(void) {\n" + owner[restore_start:restore_end] + "}\n"
-channels += "static void poll_pair(int64_t start_time) {\n" + pair_poll + "\n}\n#endif\n"
+channels += "static void poll_pair(int64_t start_time) {\n" + pair_poll + "\n}\n"
+channels += "static void poll_loss(void) {\n" + loss_poll + "\n}\n#endif\n"
 channels += "\n" + function(esb, "esb_led_connection_facts")
 channels += "\nstatic void host_receiver_restart_body(unsigned *detections, unsigned *continued) {\n"
 channels += "bool receiver_clock_restarted = true;\n#define receiver_restart_detections (*detections)\n"

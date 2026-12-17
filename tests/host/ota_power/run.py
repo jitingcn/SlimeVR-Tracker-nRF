@@ -126,15 +126,7 @@ for name in ("esb_remote_cmd_tcal_auto_on", "esb_remote_cmd_tcal_auto_off"):
     parts.append(function(radio, name))
 for name in ("esb_remote_cmd_ota_suppress", "esb_remote_cmd_ota_unsuppress"):
     parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION\n" + function(radio, name) + "\n#endif")
-start = radio.index("\t\t// Check for shutdown timeout if connection errors persist")
-end = radio.index("\t\tint64_t now_idle", start)
-parts.append("static void lost_link_timeout(void) {\n" + radio[start:end] + "\n}")
-start = radio.index("\t\t\t// During pairing, only use connection timeout")
-end = radio.index("#endif", start)
-# The outer USER_SHUTDOWN_ENABLED block encloses the calibration feature guard.
-end = radio.index("\n\t\t\tif (paired_addr[0])", end)
-parts.append("static void pairing_timeout(void) {\n#if USER_SHUTDOWN_ENABLED\n" +
-             radio[start:end] + "\n}")
+parts.append(function(radio, "esb_timeout_locked"))
 
 with tempfile.TemporaryDirectory(prefix="tracker-ota-power-") as directory:
     temporary = Path(directory)

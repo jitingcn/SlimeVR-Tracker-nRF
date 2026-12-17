@@ -38,7 +38,7 @@
 #define led_maintenance_publish(...) do { } while (0)
 #define led_request_event(...) do { } while (0)
 
-enum { ESB_ST_PAIRING, ESB_ST_PAIRED };
+enum { ESB_ST_PAIRING, ESB_ST_PAIRED, ESB_ST_SUSPENDED };
 enum start_mode { START_TIMED, START_MANUAL, START_SYNC_OK, START_SYNC_ERROR };
 
 static enum start_mode start_mode;

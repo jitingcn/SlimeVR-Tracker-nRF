@@ -84,18 +84,20 @@ static uint8_t paired_addr[8] = {0};
  *
  * Explicit state replaces the implicit esb_paired/ping_failures matrix so
  * pairing, connection, and error recovery transitions are visible in one
- * place. Radio/data readiness is unchanged: esb_ready() == PAIRED.
+ * place. Recovery still needs the normal TX path for channel probes.
  *
  *   PAIRING    - apply a stored address or wait for discovery to start
  *   PAIRED     - paired address active, normal operation
  *   RECOVERING - ping loss detected; ping counter keeps accumulating
  *                failures for the shutdown watchdog, while the flag
  *                gates repeated recovery bursts from esb_thread
+ *   SUSPENDED  - unplugging restarts discovery or reapplies the paired address
  * ------------------------------------------------------------------------- */
 typedef enum {
 	ESB_ST_PAIRING,
 	ESB_ST_PAIRED,
 	ESB_ST_RECOVERING,
+	ESB_ST_SUSPENDED,
 } esb_conn_state_t;
 
 static esb_conn_state_t esb_conn_state = ESB_ST_PAIRING;
@@ -3318,6 +3320,9 @@ void esb_deinitialize(void)
 
 int esb_reinitialize(void)
 {
+	if (esb_conn_state == ESB_ST_SUSPENDED) {
+		return 0; /* Apply the stored channel when the radio wakes. */
+	}
 	esb_deinitialize();
 	k_msleep(10);
 	return esb_initialize(true);
@@ -3417,6 +3422,56 @@ int esb_set_pair(uint64_t addr)
 	return err;
 }
 
+#if USER_SHUTDOWN_ENABLED
+/* The radio mutex excludes writers. Drain any relay window before deciding
+ * whether a late delivery has already ended this outage. */
+static bool esb_timeout_locked(int64_t started, bool pairing)
+{
+	if (shutdown_requested || radio_user_disabled || !esb_initialized
+	    || k_uptime_get() - started <= CONFIG_CONNECTION_TIMEOUT_DELAY
+	    || get_status(SYS_STATUS_SERIAL_ACTIVE) || get_status(SYS_STATUS_CALIBRATION_RUNNING)
+#if CONFIG_CONNECTION_OVER_HID
+	    || get_status(SYS_STATUS_USB_CONNECTED)
+#endif
+#if CONFIG_SENSOR_USE_TCAL
+	    || sensor_tcal_get_auto_calibration()
+#endif
+#if CONFIG_SENSOR_TCAL_HEATED
+	    || sensor_tcal_heated_busy()
+#endif
+	    || test_mode_get() || connection_get_data_collection() || connection_get_data_collection_batch()
+	    || connection_get_ota_suppressed() || esb_ota_is_active() || esb_raw_rx_quiesce()) {
+		return false;
+	}
+	bool idle = esb_is_idle();
+	bool still_lost = pairing ? !paired_addr[0] :
+		esb_conn_state == ESB_ST_RECOVERING && ping_failures >= TX_ERROR_THRESHOLD
+		&& started > 0 && started == connection_error_start_time;
+	if (!idle || !still_lost || atomic_get(&ota_rx_head) != atomic_get(&ota_rx_tail)) {
+		esb_raw_rx_resume();
+		return false;
+	}
+
+	if (get_status(SYS_STATUS_PLUGGED)) {
+		esb_deinitialize();
+		esb_conn_state = ESB_ST_SUSPENDED;
+		ping_failures = 0;
+		ping_success_streak = 0;
+		connection_error_start_time = 0;
+		set_status(SYS_STATUS_CONNECTION_ERROR, false);
+		clocks_stop();
+		LOG_INF("Connection timeout on external power, ESB suspended");
+	} else {
+		shutdown_requested = sys_request_system_off() == 0;
+		if (shutdown_requested) {
+			LOG_WRN("Connection timeout after %dm, shutting down", CONFIG_CONNECTION_TIMEOUT_DELAY / 60000);
+		}
+	}
+	esb_raw_rx_resume();
+	return shutdown_requested || esb_conn_state == ESB_ST_SUSPENDED;
+}
+#endif
+
 static void esb_pair(bool allow_automatic_pair)
 {
 	k_mutex_lock(&esb_radio_lock, K_FOREVER);
@@ -3458,7 +3513,6 @@ static void esb_pair(bool allow_automatic_pair)
 		pairing_request = 0;
 		pairing_search_active = true;
 #if USER_SHUTDOWN_ENABLED
-		bool timeout_reported = false;
 		int64_t pair_start_time = k_uptime_get();
 #endif
 		uint8_t pair_home = radio_channel;
@@ -3495,20 +3549,12 @@ static void esb_pair(bool allow_automatic_pair)
 			++pair_bursts;
 
 #if USER_SHUTDOWN_ENABLED
-			// During pairing, only use connection timeout to decide shutdown
-			if (!shutdown_requested
-#if CONFIG_CONNECTION_OVER_HID
-				&& !get_status(SYS_STATUS_USB_CONNECTED)
-#endif
-#if CONFIG_SENSOR_USE_TCAL
-				&& !sensor_tcal_get_auto_calibration()
-#endif
-				&& (k_uptime_get() - pair_start_time) > CONFIG_CONNECTION_TIMEOUT_DELAY) {
-				LOG_WRN("Pairing timeout after %dm", CONFIG_CONNECTION_TIMEOUT_DELAY / 60000);
-				shutdown_requested = sys_request_system_off() == 0;
-				if (shutdown_requested && !timeout_reported) {
-					led_result(pairing, led_event_id(), LED_FAILED);
-					timeout_reported = true;
+			if (esb_timeout_locked(pair_start_time, true)) {
+				led_result(pairing, led_event_id(), LED_FAILED);
+				if (esb_conn_state == ESB_ST_SUSPENDED) {
+					pairing_search_active = false;
+					k_mutex_unlock(&esb_radio_lock);
+					return;
 				}
 			}
 #endif
@@ -3623,7 +3669,11 @@ int esb_user_set_enabled(bool enabled)
 	k_mutex_lock(&esb_radio_lock, K_FOREVER);
 	int err = 0;
 	if (enabled) {
-		err = esb_reinitialize();
+		if (esb_conn_state == ESB_ST_SUSPENDED) {
+			esb_conn_state = ESB_ST_PAIRING;
+		} else {
+			err = esb_reinitialize();
+		}
 	} else {
 		esb_deinitialize();
 		if (esb_initialized) {
@@ -4629,7 +4679,7 @@ void esb_led_connection_facts(struct led_connection_facts *facts)
 		&& (IS_ENABLED(CONFIG_CONNECTION_RELAY)
 			? (own_pong_seen || link.relayed_age_ms < LINK_RELAYED_TIMEOUT_MS) && link_delivering(&link)
 			: own_pong_seen && ping_failures < 3 && (uint32_t)(k_uptime_get_32() - own_pong_time) < 4500);
-	facts->radio_required = !radio_user_disabled;
+	facts->radio_required = !radio_user_disabled && esb_conn_state != ESB_ST_SUSPENDED;
 	facts->paired = paired_addr[0] != 0 && !pair_provisional;
 	facts->pairing = pairing_search_active;
 	irq_unlock(key);
@@ -4816,6 +4866,16 @@ static void esb_thread(void)
 	}
 
 	while (1) {
+#if USER_SHUTDOWN_ENABLED
+		if (esb_conn_state == ESB_ST_SUSPENDED) {
+			k_mutex_lock(&esb_radio_lock, K_FOREVER);
+			if (esb_conn_state == ESB_ST_SUSPENDED && !radio_user_disabled
+			    && !get_status(SYS_STATUS_PLUGGED)) {
+				esb_conn_state = ESB_ST_PAIRING;
+			}
+			k_mutex_unlock(&esb_radio_lock);
+		}
+#endif
 		if (!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING) {
 #if CONFIG_CONNECTION_OVER_HID
 			esb_pair(k_uptime_get() - start_time > 750);
@@ -4846,21 +4906,9 @@ static void esb_thread(void)
 #endif
 				set_status(SYS_STATUS_CONNECTION_ERROR, true);
 #if USER_SHUTDOWN_ENABLED
-			if (!shutdown_requested && connection_error_start_time > 0
-				&& !connection_get_ota_suppressed()
-#if CONFIG_CONNECTION_OVER_HID
-				&& !get_status(SYS_STATUS_USB_CONNECTED)
-#endif
-				&& !connection_get_data_collection() && !connection_get_data_collection_batch()
-#if CONFIG_SENSOR_USE_TCAL
-				&& !sensor_tcal_get_auto_calibration()
-#endif
-				&& k_uptime_get() - connection_error_start_time
-					   > CONFIG_CONNECTION_TIMEOUT_DELAY && get_status(SYS_STATUS_CALIBRATION_RUNNING) == false) // shutdown if receiver is not detected and not in calibrating
-			{
-				LOG_WRN("No response from receiver in %dm", CONFIG_CONNECTION_TIMEOUT_DELAY / 60000);
-				shutdown_requested = sys_request_system_off() == 0;
-			}
+			k_mutex_lock(&esb_radio_lock, K_FOREVER);
+			esb_timeout_locked(connection_error_start_time, false);
+			k_mutex_unlock(&esb_radio_lock);
 #endif
 		}
 		int64_t now_idle = k_uptime_get();

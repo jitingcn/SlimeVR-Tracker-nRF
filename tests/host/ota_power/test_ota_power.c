@@ -16,8 +16,6 @@
 #include "connection/raw_retx.h"
 #include "system/esb_ota_flash.h"
 #include "../led_feedback_stub.h"
-static struct led_token pairing;
-static bool timeout_reported;
 
 static inline void log_info(const char *format, ...) { (void)format; }
 #define LOG_INF(...) log_info(__VA_ARGS__)
@@ -103,6 +101,8 @@ static uint32_t crc32_ieee(const uint8_t *data, size_t len)
 #define CONFIG_USER_SHUTDOWN 1
 #define SYS_STATUS_CALIBRATION_RUNNING 1
 #define SYS_STATUS_CONNECTION_ERROR 2
+#define SYS_STATUS_SERIAL_ACTIVE 128
+#define SYS_STATUS_PLUGGED 16
 #define SYS_STATUS_SENSOR_ERROR 3
 #define SYS_STATUS_SYSTEM_ERROR 4
 #define USER_SHUTDOWN_ENABLED 1
@@ -110,7 +110,16 @@ static uint32_t crc32_ieee(const uint8_t *data, size_t len)
 #define TX_ERROR_THRESHOLD 5
 static bool shutdown_requested, connection_error;
 static int ping_failures;
-static int64_t connection_error_start_time, pair_start_time;
+static int64_t connection_error_start_time;
+enum { ESB_ST_RECOVERING, ESB_ST_SUSPENDED };
+static int esb_conn_state;
+static bool radio_user_disabled, esb_initialized = true;
+static uint8_t paired_addr[8];
+static int ping_success_streak;
+static atomic_t ota_rx_head, ota_rx_tail;
+static bool esb_is_idle(void) { return true; }
+static void esb_deinitialize(void) { assert(false); }
+static void clocks_stop(void) { assert(false); }
 static void set_status(int status, bool value) { assert(status == SYS_STATUS_CONNECTION_ERROR); connection_error = value; }
 #if CONFIG_SENSOR_USE_TCAL
 static unsigned boot_cal_resets;
@@ -135,7 +144,10 @@ static bool sensor_tcal_heated_busy(void) { return heated_pending; }
 static atomic_t main_suspended;
 static int64_t last_data_time, last_suspend_attempt_time;
 static bool test_mode_get(void) { return test_active; }
-static bool get_status(int status) { return status == SYS_STATUS_CONNECTION_ERROR ? connection_error : calibration_active; }
+static bool get_status(int status) {
+	return status == SYS_STATUS_CONNECTION_ERROR ? connection_error :
+		status == SYS_STATUS_CALIBRATION_RUNNING && calibration_active;
+}
 #define ADAFRUIT_DFU_MAGIC_UF2_RESET 0x57
 static struct { uint32_t GPREGRET; } power_registers;
 #define NRF_POWER (&power_registers)
@@ -235,6 +247,9 @@ static int esb_raw_rx_quiesce(void)
 }
 static void esb_raw_rx_resume(void) { assert(raw_quiesced); raw_quiesced = false; }
 static void esb_disable(void) { assert(raw_quiesced); radio_disables++; }
+#else
+static int esb_raw_rx_quiesce(void) { return 0; }
+static void esb_raw_rx_resume(void) {}
 #endif
 static uint8_t notice_phase, notice_detail;
 static int wom_pin;
@@ -473,8 +488,7 @@ static void fixture(void)
 	test_active = calibration_active = ota_suppressed = false;
 	shutdown_requested = connection_error = false;
 	ping_failures = 0;
-	connection_error_start_time = pair_start_time = 0;
-	timeout_reported = false;
+	connection_error_start_time = 0;
 	memset(led_test_events, 0, sizeof(led_test_events));
 	led_test_quiesced = false;
 	ota_feedback = led_begin(LED_OWNER_RADIO, led_request_id());
@@ -1902,15 +1916,15 @@ static void tcal_sleep_policy(void)
 	assert(sensor_mode == SENSOR_SENSOR_MODE_LOW_NOISE && !wom_planned);
 #endif
 	ping_failures = TX_ERROR_THRESHOLD;
-	connection_error_start_time = pair_start_time = 1;
-	lost_link_timeout();
+	connection_error_start_time = 1;
+	esb_timeout_locked(connection_error_start_time, false);
 #if CONFIG_SENSOR_USE_TCAL
 	assert(!shutdown_requested);
-	pairing_timeout();
+	esb_timeout_locked(0, true);
 	assert(!shutdown_requested);
 	esb_remote_cmd_tcal_auto_off();
 	assert(!sensor_tcal_get_auto_calibration() && accum_resets == 1);
-	lost_link_timeout();
+	esb_timeout_locked(connection_error_start_time, false);
 #else
 	esb_remote_cmd_tcal_auto_off();
 #endif
@@ -1922,11 +1936,11 @@ static void tcal_sleep_policy(void)
 	now_ms = CONFIG_CONNECTION_TIMEOUT_DELAY + 1;
 	esb_remote_cmd_tcal_auto_on();
 #if CONFIG_SENSOR_USE_TCAL
-	pairing_timeout();
+	esb_timeout_locked(0, true);
 	assert(!shutdown_requested);
 	sensor_tcal_set_auto_calibration(false);
 #endif
-	pairing_timeout();
+	esb_timeout_locked(0, true);
 	assert(shutdown_requested);
 	power_iteration();
 	assert(physical_offs == 1);
