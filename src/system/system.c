@@ -91,6 +91,7 @@ void k_sys_fatal_error_handler(unsigned int reason, const struct arch_esf *esf)
  * independently of whether task watchdog support is enabled. */
 static uint32_t boot_reset_reason;
 #if ADAFRUIT_FAULT_RECOVERY
+static uint32_t bootloader_version;
 static bool bootloader_supports_recovery;
 #endif
 
@@ -106,7 +107,8 @@ bool sys_bootloader_supports_recovery(void)
 static int sys_reset_reason_init(void)
 {
 #if ADAFRUIT_FAULT_RECOVERY
-	/* Consume the handoff before ESB reuses TIMER2; CC[0] is version data. */
+	/* Older UF2 loaders publish CC[0] without the recovery token in CC[1]. */
+	bootloader_version = NRF_TIMER2->CC[0];
 	bootloader_supports_recovery = NRF_TIMER2->CC[1] == ADAFRUIT_RECOVERY_CAPABILITY;
 	NRF_TIMER2->CC[1] = 0;
 #endif
@@ -306,6 +308,24 @@ static const struct pwm_dt_spec clk_out = {0};
 #if NRF5_BOOTLOADER
 static const struct device *gpio_dev = DEVICE_DT_GET(DT_NODELABEL(gpio0));
 #endif
+
+void sys_print_bootloader(void)
+{
+#if CONFIG_BOOTLOADER_MCUBOOT
+	printk("Bootloader: MCUboot\n");
+#elif ADAFRUIT_FAULT_RECOVERY
+	if (bootloader_version != 0 && bootloader_version <= 0xffffffu) {
+		printk("Bootloader: UF2 Bootloader %u.%u.%u\n", bootloader_version >> 16,
+		       (bootloader_version >> 8) & 0xffu, bootloader_version & 0xffu);
+	} else {
+		printk("Bootloader: UF2 Bootloader (version unknown)\n");
+	}
+#elif NRF5_BOOTLOADER
+	printk("Bootloader: NRF5 Bootloader\n");
+#else
+	printk("Bootloader: None\n");
+#endif
+}
 
 void configure_sense_pins(void)
 {

@@ -59,11 +59,16 @@ snapshot = re.search(r"^static uint32_t boot_reset_reason;", system, re.MULTILIN
 if snapshot:
     parts += ["#define HAS_RESET_SNAPSHOT 1", snapshot.group(),
               "#if ADAFRUIT_FAULT_RECOVERY",
+              *re.findall(r"^static uint32_t bootloader_version;", system, re.MULTILINE),
               re.search(r"^static bool bootloader_supports_recovery;", system, re.MULTILINE).group(),
               "#endif", function(system, "sys_bootloader_supports_recovery"),
               function(system, "sys_reset_reason_init"),
               function(system, "sys_get_reset_reason"),
               registration(system, "sys_reset_reason_init")]
+    if not os.environ.get("SOURCE_ROOT") or "void sys_print_bootloader(" in system:
+        parts += ["#define HAS_BOOTLOADER_INFO 1",
+                  re.search(r"^#define NRF5_BOOTLOADER .*$", system, re.MULTILINE).group(),
+                  function(system, "sys_print_bootloader")]
 # The complete live public header also compiles its CONFIG_TASK_WDT=n branch.
 parts.append('#include "system/watchdog.h"')
 reset_body = function(watchdog, "watchdog_caused_reset")
@@ -111,9 +116,11 @@ with tempfile.TemporaryDirectory(prefix="tracker-reset-reason-") as directory:
     (temporary / "zephyr/kernel.h").write_text("#pragma once\n#include <stdint.h>\n")
     (temporary / "production.inc").write_text("\n\n".join(parts))
     for soc in socs:
-        variants = [(wdt, mcuboot) for wdt in wdts
+        variants = [(wdt, mcuboot, 0) for wdt in wdts
                     for mcuboot in ((None,) if args.autoconf else (0, 1))]
-        for wdt, mcuboot in variants:
+        if soc == 52 and not args.autoconf:
+            variants.append((0, 0, 1))
+        for wdt, mcuboot, nrf5 in variants:
             for ignore_reset in (0, 1):
                 binary = temporary / f"reset-{soc}-wdt{wdt}-mcuboot{mcuboot}-ignore{ignore_reset}"
                 command = shlex.split(os.environ.get("CXX", "c++")) + [
@@ -129,7 +136,8 @@ with tempfile.TemporaryDirectory(prefix="tracker-reset-reason-") as directory:
                     command += ["-include", str(args.autoconf)]
                 else:
                     command += [f"-DCONFIG_SOC_SERIES_NRF52={int(soc == 52)}",
-                                f"-DCONFIG_BUILD_OUTPUT_UF2={int(soc == 52)}",
+                                f"-DCONFIG_BUILD_OUTPUT_UF2={int(soc == 52 and not nrf5)}",
+                                f"-DCONFIG_BOARD_HAS_NRF5_BOOTLOADER={nrf5}",
                                 f"-DCONFIG_BOOTLOADER_MCUBOOT={mcuboot}"]
                     if wdt:
                         command.append("-DCONFIG_TASK_WDT=1")

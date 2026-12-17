@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 #include "../led_feedback_stub.h"
 
@@ -144,7 +145,8 @@ struct arch_esf { struct { uint32_t pc; } basic; };
 #define __noinit
 static void __DMB() {}
 static void retained_dsb() {}
-#define printk(...) ((void)0)
+static char boot_info[96];
+#define printk(...) snprintf(boot_info, sizeof(boot_info), __VA_ARGS__)
 struct rebooted {};
 static unsigned barriers, panics;
 #define ARG_UNUSED(x) (void)(x)
@@ -177,7 +179,9 @@ int main(int argc, char **argv)
 	const bool supported = ADAFRUIT_FAULT_RECOVERY && token == ADAFRUIT_RECOVERY_CAPABILITY;
 	assert(!sys_bootloader_supports_recovery());
 	/* Even a valid unread token cannot authorize E3 before early init. */
-	timer2.CC[0] = 0x01020304;
+	const uint32_t version = reason == 0 ? 0 : reason == 1 ? 0x01020304 :
+				 token == 0 ? 0x000901 : 0x010203;
+	timer2.CC[0] = version;
 	timer2.CC[1] = token;
 	expected_fatal = 0x57;
 	try {
@@ -204,12 +208,31 @@ int main(int argc, char **argv)
 		return a.stage != b.stage ? a.stage < b.stage : a.priority < b.priority;
 	});
 	for (const auto &entry : init_entries) {
+		if (entry.stage == APPLICATION && current_stage != APPLICATION) {
+			assert(timer2.CC[0] == version);
+			timer2.CC[0] = 500; // ESB reuses TIMER2 before the first info command.
+		}
 		current_stage = entry.stage;
 		current_priority = entry.priority;
 		assert(entry.run() == 0);
 	}
 	assert(sys_bootloader_supports_recovery() == supported);
-	assert(timer2.CC[0] == 0x01020304);
+#ifdef HAS_BOOTLOADER_INFO
+	sys_print_bootloader();
+#if CONFIG_BOOTLOADER_MCUBOOT
+	assert(!strcmp(boot_info, "Bootloader: MCUboot\n"));
+#elif MODEL_SOC == 52 && CONFIG_BUILD_OUTPUT_UF2
+	const char *expected_info = version == 0x000901 ? "Bootloader: UF2 Bootloader 0.9.1\n" :
+				    version == 0x010203 ? "Bootloader: UF2 Bootloader 1.2.3\n" :
+							 "Bootloader: UF2 Bootloader (version unknown)\n";
+	assert(!strcmp(boot_info, expected_info));
+#elif CONFIG_BOARD_HAS_NRF5_BOOTLOADER
+	assert(!strcmp(boot_info, "Bootloader: NRF5 Bootloader\n"));
+#else
+	assert(!strcmp(boot_info, "Bootloader: None\n"));
+#endif
+	assert(timer2.CC[0] == 500);
+#endif
 	assert(timer2.CC[1] == (ADAFRUIT_FAULT_RECOVERY ? 0 : token));
 	/* Reused peripheral state must neither grant nor revoke cached support. */
 	timer2.CC[1] = supported ? 0 : ADAFRUIT_RECOVERY_CAPABILITY;

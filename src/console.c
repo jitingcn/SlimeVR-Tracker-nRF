@@ -830,6 +830,7 @@ static void print_board(void)
 	printk("\nBoard: " CONFIG_BOARD "\n");
 	printk("SOC: " CONFIG_SOC "\n");
 	printk("Target: " CONFIG_BOARD_TARGET "\n");
+	sys_print_bootloader();
 }
 
 static void print_sens_calibration_info(void)
