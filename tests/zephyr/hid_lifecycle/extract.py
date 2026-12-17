@@ -16,6 +16,7 @@ hid = (tracker / "src/hid.c").read_text()
 usb = (tracker / "src/usb.c").read_text()
 parts = [hid[hid.index("struct tracker_report {"):hid.index("LOG_MODULE_REGISTER(hid_event")],
          hid[hid.index("static uint32_t dropped_reports"):hid.index("static void send_report")]]
+parts.append(function((tracker / "src/system/system.c").read_text(), "sys_get_bootloader_info"))
 parts += [function(hid, name) for name in ("hid_set_configured", "hid_wait_for_idle",
           "packet_device_addr", "send_report", "input_report_done_cb", "iface_ready_cb",
           "hid_write_packet_n")]

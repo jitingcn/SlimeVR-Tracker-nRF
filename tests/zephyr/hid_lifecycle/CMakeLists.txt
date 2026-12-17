@@ -13,6 +13,7 @@ add_custom_command(
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract.py
           ${TRACKER_SOURCE_ROOT} ${ZEPHYR_BASE} ${CMAKE_CURRENT_BINARY_DIR}
   DEPENDS ${TRACKER_SOURCE_ROOT}/src/hid.c ${TRACKER_SOURCE_ROOT}/src/usb.c
+          ${TRACKER_SOURCE_ROOT}/src/system/system.c
           ${ZEPHYR_BASE}/drivers/usb/udc/udc_common.h
           ${ZEPHYR_BASE}/drivers/usb/udc/udc_common.c
           ${ZEPHYR_BASE}/drivers/usb/udc/udc_nrf.c

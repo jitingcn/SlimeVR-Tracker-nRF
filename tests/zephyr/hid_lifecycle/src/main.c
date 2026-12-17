@@ -59,6 +59,8 @@ static struct { uint32_t DEVICEADDR[2]; } ficr __aligned(sizeof(uint64_t));
 #define NRF_FICR (&ficr)
 static const struct device hid_device = { .name = "modeled-hid" };
 static int hid_device_submit_report(const struct device *dev, uint16_t size, const uint8_t *report);
+#define ADAFRUIT_FAULT_RECOVERY 1
+static uint32_t bootloader_version;
 #include "hid_lifecycle.inc"
 
 static atomic_t enqueue_calls;
@@ -255,6 +257,21 @@ static void queue_packet(uint8_t value)
 	uint8_t packet[PACKET_SIZE_BYTES];
 	memset(packet, value, sizeof(packet));
 	zassert_true(hid_write_packet_n(packet));
+}
+
+ZTEST(hid_lifecycle, test_address_bootloader_info)
+{
+	uint8_t packet[PACKET_SIZE_BYTES];
+	uint8_t expected[PACKET_SIZE_BYTES] = {255, 0, 1, 2, 3, 4, 5, 6, 0xb1, 0, 11, 0};
+	memcpy(ficr.DEVICEADDR, &expected[2], 6);
+	memset(packet, 0xff, sizeof(packet));
+	bootloader_version = 0x000b00;
+	packet_device_addr(packet);
+	zassert_mem_equal(packet, expected, sizeof(packet));
+	bootloader_version = 0;
+	memset(&expected[8], 0, 4);
+	packet_device_addr(packet);
+	zassert_mem_equal(packet, expected, sizeof(packet));
 }
 
 ZTEST(hid_lifecycle, test_packet_order_across_index_wrap)

@@ -23,6 +23,11 @@ service = fn(ota, 'ota_service_fw_info') if 'static void ota_service_fw_info(voi
 query = fn(ota, 'esb_ota_handle_query_info')
 # Compile the actual packet encoder as well as the deferred reply state machine.
 send = fn(ota, 'ota_send_fw_info')
+boot_info = fn((ROOT/'src/system/system.c').read_text(), 'sys_get_bootloader_info')
+headers = (ROOT/'src/system/esb_ota.h').read_text() + '\n' + (ROOT/'src/connection/esb.h').read_text()
+constants = '\n'.join(re.findall(
+    r'^#define (?:OTA_FW_INFO_\w+|ESB_OTA_FW_INFO_TYPE|OTA_BOARD_TARGET_MAX|OTA_PROTOCOL_VERSION|OTA_BOOTLOADER_ADAFRUIT_UF2)\b.*',
+    headers, re.MULTILINE))
 prefix = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -34,12 +39,13 @@ prefix = r'''
 #define LOG_ERR(...) ((void)0)
 #define LOG_INF(...) ((void)0)
 #define LOG_WRN(...) ((void)0)
-#define IS_ENABLED(x) (x)
-#define CONFIG_BOOTLOADER_MCUBOOT 0
-#define CONFIG_BUILD_OUTPUT_UF2 0
-#define CONFIG_BOARD_HAS_NRF5_BOOTLOADER 0
-#define OTA_FW_INFO_PACKET_SIZE 66
-#define ESB_OTA_FW_INFO_TYPE 0x25
+#include "connection/relay_protocol.h"
+#define crc8_ccitt relay_crc8
+#define IS_ENABLED(x) 0
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#define CONFIG_BUILD_OUTPUT_UF2 1
+#define ADAFRUIT_FAULT_RECOVERY 1
+static uint32_t bootloader_version;
 #define FW_VERSION_MAJOR 1
 #define FW_VERSION_MINOR 2
 #define FW_VERSION_PATCH 3
@@ -49,18 +55,15 @@ prefix = r'''
 #define BUILD_HOUR 1
 #define BUILD_MIN 2
 #define BUILD_SEC 4
-#define OTA_BOOTLOADER_MCUBOOT 1
-#define OTA_BOOTLOADER_NONE 0
-#define OTA_PROTOCOL_VERSION 1
-#define BOARD_TARGET_STRING "host"
-#define OTA_BOARD_TARGET_MAX 48
+#define BOARD_TARGET_STRING "0123456789012345678901234567890123456789/nrf528"
 #define OTA_FLASH_BASE 4096
 static char _flash_used[1];
-static void sys_put_be32(uint32_t n,uint8_t*p){(void)n;(void)p;}
-static void sys_put_le32(uint32_t n,uint8_t*p){(void)n;(void)p;}
-static void sys_put_be16(uint16_t n,uint8_t*p){(void)n;(void)p;}
+static void sys_put_be32(uint32_t n,uint8_t*p){p[0]=n>>24;p[1]=n>>16;p[2]=n>>8;p[3]=n;}
+static void sys_put_le32(uint32_t n,uint8_t*p){p[0]=n;p[1]=n>>8;p[2]=n>>16;p[3]=n>>24;}
+static void sys_put_be16(uint16_t n,uint8_t*p){p[0]=n>>8;p[1]=n;}
 static uint8_t connection_get_id(void){return 2;}
-static uint8_t crc8_ccitt(uint8_t seed,const void*p,size_t n){(void)p;(void)n;return seed;}
+static uint8_t reply[71];
+static size_t reply_len;
 static bool profile=true,ready=true,fw_info_pending;
 static int64_t now_ms=1000,fw_info_retry_time;
 static unsigned writes,queued,tx_clock_users=1;
@@ -70,10 +73,10 @@ static bool esb_ready(void){return ready;}
 static unsigned tdma_profile_get(void){return profile;}
 static int64_t k_uptime_get(void){return now_ms;}
 static int esb_write(uint8_t*p,bool noack,size_t len){
- assert(p[0]==ESB_OTA_FW_INFO_TYPE && !noack && len==66);writes++;
+ assert(p[0]==0x22 && !noack && len<=sizeof(reply));writes++;
  if(profile)return -EAGAIN;
  if(write_error)return write_error;
- queued++;return 0;
+ memcpy(reply,p,len);reply_len=len;queued++;return 0;
 }
 static void atomic_inc(unsigned*p){++*p;}
 static void atomic_dec(unsigned*p){--*p;}
@@ -100,6 +103,18 @@ int main(int argc,char**argv){
   ota_service_fw_info();assert(writes==1);
   now_ms+=100;write_error=0;ota_service_fw_info();assert(queued==1);
   now_ms+=100;ota_service_fw_info();assert(queued==1);
+  assert(reply_len==66 && reply[13]==1 && reply[14]==1);
+  assert(!memcmp(reply+15,BOARD_TARGET_STRING,48));
+  assert(reply[63]==0 && reply[64]==1 && reply[65]==relay_crc8(0,reply,65));
+  uint8_t legacy[66];memcpy(legacy,reply,sizeof(legacy));
+  bootloader_version=0x010b03;
+  esb_ota_handle_query_info();ota_service_fw_info();
+  assert(reply_len==71 && !memcmp(reply,legacy,66));
+  assert(!memcmp(reply+66,(uint8_t[]){0,0xb1,1,11,3},5));
+  bootloader_version=UINT32_MAX;
+  esb_ota_handle_query_info();ota_service_fw_info();
+  assert(reply_len==66 && !memcmp(reply,legacy,66));
+  now_ms+=100;ota_service_fw_info();assert(queued==3 && writes==4);
  }else{
   for(unsigned synth=0;synth<2;synth++){
    bool stream_clock_held=true;tx_clock_users=1;clock_status=true;clocks_hf_owned=true;lf_synth=synth;
@@ -115,8 +130,8 @@ int main(int argc,char**argv){
 '''.replace('CLOCK_GATE', clock_gate)
 with tempfile.TemporaryDirectory(prefix='review3-') as tmp:
     c=Path(tmp)/'test.c'; binary=Path(tmp)/'test'
-    c.write_text(prefix+fn(esb,'clocks_stop')+fn(esb,'esb_release_tx_clock')+fn(esb,'esb_relay_clock')+send+query+service+cases)
-    subprocess.run(shlex.split(os.environ.get('CC','cc'))+['-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-Wno-unused-function','-Wno-pointer-to-int-cast','-O1','-g','-fsanitize=address,undefined',str(c),'-o',str(binary)],check=True)
+    c.write_text(constants+prefix+fn(esb,'clocks_stop')+fn(esb,'esb_release_tx_clock')+fn(esb,'esb_relay_clock')+boot_info+send+query+service+cases)
+    subprocess.run(shlex.split(os.environ.get('CC','cc'))+['-I',str(ROOT/'src'),'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-Wno-unused-function','-Wno-pointer-to-int-cast','-O1','-g','-fsanitize=address,undefined',str(c),'-o',str(binary)],check=True)
     for case in sys.argv[1:] or ('query','clock'):
         subprocess.run([str(binary),case],check=True)
         print('PASS review3',case)

@@ -54,6 +54,7 @@
 #include "connection/tdma.h"
 #include "connection/connection.h"
 #include "system/power.h"
+#include "system/system.h"
 #include "system/watchdog.h"
 #include "system/led.h"
 #include "sensor/sensor.h"
@@ -819,7 +820,7 @@ static void ota_abort(void)
 
 static void ota_service_fw_info(void)
 {
-	/* The receiver stages profile 0 for QUERY_INFO. Its 66-byte reliable
+	/* The receiver stages profile 0 for QUERY_INFO. Its reliable
 	 * reply cannot fit a private direct slot, including the final slot. */
 	int64_t now = k_uptime_get();
 	if (fw_info_pending && !tdma_profile_get() && now >= fw_info_retry_time) {
@@ -958,7 +959,7 @@ static void ota_send_status(void)
 
 static int ota_send_fw_info(void)
 {
-	uint8_t pkt[OTA_FW_INFO_PACKET_SIZE];
+	uint8_t pkt[OTA_FW_INFO_UF2_PACKET_SIZE];
 	memset(pkt, 0, sizeof(pkt));
 
 	pkt[0] = ESB_OTA_FW_INFO_TYPE;
@@ -996,15 +997,16 @@ static int ota_send_fw_info(void)
 	pkt[14] = OTA_PROTOCOL_VERSION;
 
 	/* Board target string */
-	const char *board = BOARD_TARGET_STRING;
-	strncpy((char *)&pkt[15], board, OTA_BOARD_TARGET_MAX - 1);
+	memcpy(&pkt[15], BOARD_TARGET_STRING,
+	       MIN(sizeof(BOARD_TARGET_STRING) - 1, OTA_BOARD_TARGET_MAX - 1));
 
 	sys_put_be16((uint16_t)((IS_ENABLED(CONFIG_BOOTLOADER_MCUBOOT) ? 0 :
 		OTA_FLASH_BASE) >> 12), &pkt[63]);
 
 	pkt[65] = crc8_ccitt(0, pkt, 65);
 
-	return esb_write(pkt, false, OTA_FW_INFO_PACKET_SIZE);
+	sys_get_bootloader_info(&pkt[67]);
+	return esb_write(pkt, false, pkt[67] ? sizeof(pkt) : OTA_FW_INFO_PACKET_SIZE);
 }
 
 

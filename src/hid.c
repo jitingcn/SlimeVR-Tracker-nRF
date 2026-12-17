@@ -28,6 +28,7 @@
 #error "CONFIG_CONNECTION_OVER_HID requires USB_DEVICE_STACK_NEXT, UART_CONSOLE, and zephyr_udc0"
 #endif
 
+#include "system/system.h"
 #include <hal/nrf_ficr.h>
 #include <zephyr/kernel.h>
 #include <zephyr/logging/log.h>
@@ -110,7 +111,8 @@ static void packet_device_addr(uint8_t *report) // associate id and tracker addr
 	report[1] = 0;   // for hid on tracker, id is always 0
 	uint64_t *addr = (uint64_t *)NRF_FICR->DEVICEADDR;
 	memcpy(&report[2], addr, 6);
-	memset(&report[8], 0, 8); // last 8 bytes unused for now
+	sys_get_bootloader_info(&report[8]);
+	memset(&report[12], 0, 4);
 }
 
 static uint32_t dropped_reports = 0;

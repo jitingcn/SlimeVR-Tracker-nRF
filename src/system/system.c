@@ -309,14 +309,29 @@ static const struct pwm_dt_spec clk_out = {0};
 static const struct device *gpio_dev = DEVICE_DT_GET(DT_NODELABEL(gpio0));
 #endif
 
+void sys_get_bootloader_info(uint8_t info[4])
+{
+#if ADAFRUIT_FAULT_RECOVERY
+	if (bootloader_version != 0 && bootloader_version <= 0xffffffu) {
+		info[0] = 0xb1;
+		info[1] = bootloader_version >> 16;
+		info[2] = bootloader_version >> 8;
+		info[3] = bootloader_version;
+		return;
+	}
+#endif
+	memset(info, 0, 4);
+}
+
 void sys_print_bootloader(void)
 {
 #if CONFIG_BOOTLOADER_MCUBOOT
 	printk("Bootloader: MCUboot\n");
 #elif ADAFRUIT_FAULT_RECOVERY
-	if (bootloader_version != 0 && bootloader_version <= 0xffffffu) {
-		printk("Bootloader: UF2 Bootloader %u.%u.%u\n", bootloader_version >> 16,
-		       (bootloader_version >> 8) & 0xffu, bootloader_version & 0xffu);
+	uint8_t info[4];
+	sys_get_bootloader_info(info);
+	if (info[0]) {
+		printk("Bootloader: UF2 Bootloader %u.%u.%u\n", info[1], info[2], info[3]);
 	} else {
 		printk("Bootloader: UF2 Bootloader (version unknown)\n");
 	}

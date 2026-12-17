@@ -217,6 +217,16 @@ int main(int argc, char **argv)
 		assert(entry.run() == 0);
 	}
 	assert(sys_bootloader_supports_recovery() == supported);
+#ifdef HAS_BOOTLOADER_PACKET
+	uint8_t info[4] = {0xff, 0xff, 0xff, 0xff};
+	sys_get_bootloader_info(info);
+	const uint8_t legacy[] = {0xb1, 0, 9, 1};
+	const uint8_t current[] = {0xb1, 1, 2, 3};
+	const uint8_t unknown[] = {0, 0, 0, 0};
+	const uint8_t *expected_info_bytes = !ADAFRUIT_FAULT_RECOVERY ? unknown :
+		version == 0x000901 ? legacy : version == 0x010203 ? current : unknown;
+	assert(!memcmp(info, expected_info_bytes, sizeof(info)));
+#endif
 #ifdef HAS_BOOTLOADER_INFO
 	sys_print_bootloader();
 #if CONFIG_BOOTLOADER_MCUBOOT

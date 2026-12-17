@@ -65,6 +65,8 @@ if snapshot:
               function(system, "sys_reset_reason_init"),
               function(system, "sys_get_reset_reason"),
               registration(system, "sys_reset_reason_init")]
+    if not os.environ.get("SOURCE_ROOT") or "void sys_get_bootloader_info(" in system:
+        parts += ["#define HAS_BOOTLOADER_PACKET 1", function(system, "sys_get_bootloader_info")]
     if not os.environ.get("SOURCE_ROOT") or "void sys_print_bootloader(" in system:
         parts += ["#define HAS_BOOTLOADER_INFO 1",
                   re.search(r"^#define NRF5_BOOTLOADER .*$", system, re.MULTILINE).group(),

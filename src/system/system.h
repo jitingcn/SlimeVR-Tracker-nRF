@@ -110,6 +110,7 @@ void sys_skip_dfu(void);
 void sys_reset_mode(uint8_t mode);
 
 void sys_print_last_fatal(void);
+void sys_get_bootloader_info(uint8_t info[4]);
 void sys_print_bootloader(void);
 
 #endif
