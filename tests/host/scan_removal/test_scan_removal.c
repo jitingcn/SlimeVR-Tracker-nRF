@@ -74,7 +74,7 @@ static const struct identity identities[] = {
 	{IMU_LSM6DSO,  15, 14, DRIVER_IF(CONFIG_SENSOR_DRV_LSM6DSO, sensor_imu_lsm6dso)},
 	{IMU_LSM6DST,  16,  0, &sensor_imu_none},
 	{IMU_LSM6DSV,  17, 13, DRIVER_IF(CONFIG_SENSOR_DRV_LSM6DSV, sensor_imu_lsm6dsv)},
-	{IMU_ISM330BX, 18, 13, DRIVER_IF(CONFIG_SENSOR_DRV_LSM6DSV, sensor_imu_lsm6dsv)},
+	{IMU_ISM330BX, 18, 20, DRIVER_IF(CONFIG_SENSOR_DRV_LSM6DSV, sensor_imu_lsm6dsv)},
 };
 
 #define KEEP_UNIMPLEMENTED (!IS_ENABLED(CONFIG_SENSOR_IMU_DRIVERS_MINIMAL))

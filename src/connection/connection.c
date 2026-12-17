@@ -466,7 +466,7 @@ static uint8_t get_server_constant_imu_id(int id)
 	case IMU_LSM6DSV:
 		return SVR_IMU_LSM6DSV;
 	case IMU_ISM330BX:
-		return SVR_IMU_LSM6DSV; // not really
+		return SVR_IMU_ISM330BX;
 	default:
 		return SVR_IMU_UNKNOWN;
 	}
