@@ -497,18 +497,23 @@ void connection_update_sensor_ids(int imu, int mag)
 
 void connection_update_sensor_data(float *q, float *a)
 {
-	// Reject NaN quaternions to prevent sending invalid data to server
-	if (isnan(q[0]) || isnan(q[1]) || isnan(q[2]) || isnan(q[3])) {
-		LOG_WRN("Rejected NaN quaternion");
+	// Reject non-finite quaternions to prevent sending invalid data to server
+	if (!v_finite(q, 4)) {
+		LOG_WRN("Rejected non-finite quaternion");
 		return;
+	}
+
+	float safe_a[3] = {0};
+	if (v_finite(a, 3)) {
+		memcpy(safe_a, a, sizeof(safe_a));
 	}
 
 	bool precise = q_epsilon(q, sensor_last_q, 0.005f);
 	memcpy(sensor_last_q, q, sizeof(sensor_last_q));
 #ifdef CONFIG_RELAY_PRODUCER_DIAGNOSTICS
-	sensor_data_snapshot_publish_qa(&sensor_data_snapshot, q, a, precise, k_uptime_get_32());
+	sensor_data_snapshot_publish_qa(&sensor_data_snapshot, q, safe_a, precise, k_uptime_get_32());
 #else
-	sensor_data_snapshot_publish_qa(&sensor_data_snapshot, q, a, precise, 0);
+	sensor_data_snapshot_publish_qa(&sensor_data_snapshot, q, safe_a, precise, 0);
 #endif
 	connection_signal_wake();
 }
@@ -520,6 +525,9 @@ static int64_t last_mag_time = 0;
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 void connection_update_sensor_mag(float *m)
 {
+	if (!v_finite(m, 3)) {
+		return;
+	}
 	sensor_data_snapshot_publish_m(&sensor_data_snapshot, m);
 	connection_signal_wake();
 }
@@ -527,6 +535,9 @@ void connection_update_sensor_mag(float *m)
 
 void connection_update_sensor_temp(float temp)
 {
+	if (!v_finite(&temp, 1)) {
+		return;
+	}
 	// sensor_temp == zero means no data
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	if (sensor_get_mag_available() && sensor_get_mag_enabled()) {

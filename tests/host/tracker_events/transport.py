@@ -318,11 +318,30 @@ static void test_sensor_update_generation(void) {
     assert(qa_pending());
     float invalid[4] = {NAN, 0, 0, 0};
     connection_update_sensor_data(invalid, a);
+    float inf_q[4] = {INFINITY, 0, 0, 0};
+    connection_update_sensor_data(inf_q, a);
     sensor_data_capture_t after_invalid = capture();
     assert(after_invalid.qa_generation == second.qa_generation && publication_wakes == 2);
     assert(!memcmp(after_invalid.q, q, sizeof(q)));
-    sensor_data_snapshot_commit(&sensor_data_snapshot, &second, SENSOR_STREAM_QA);
+    float nan_a[3] = {NAN, 1, 2}, inf_a[3] = {1, -INFINITY, 3}, zero_a[3] = {0, 0, 0};
+    connection_update_sensor_data(q, nan_a);
+    sensor_data_capture_t after_nan_a = capture();
+    assert(after_nan_a.qa_generation == second.qa_generation + 1 && publication_wakes == 3);
+    assert(!memcmp(after_nan_a.q, q, sizeof(q)) && !memcmp(after_nan_a.a, zero_a, sizeof(zero_a)));
+    connection_update_sensor_data(q, inf_a);
+    sensor_data_capture_t after_inf_a = capture();
+    assert(after_inf_a.qa_generation == after_nan_a.qa_generation + 1 && publication_wakes == 4);
+    assert(!memcmp(after_inf_a.a, zero_a, sizeof(zero_a)));
+    sensor_data_snapshot_commit(&sensor_data_snapshot, &after_inf_a, SENSOR_STREAM_QA);
     assert(!qa_pending());
+    float valid_m[3] = {0.25f, -0.5f, 0.75f}, nan_m[3] = {0, NAN, 0}, inf_m[3] = {0, 0, INFINITY};
+    connection_update_sensor_mag(valid_m);
+    sensor_data_capture_t mag_ok = capture();
+    assert(mag_ok.m_generation == before.m_generation + 1 && !memcmp(mag_ok.m, valid_m, sizeof(valid_m)));
+    connection_update_sensor_mag(nan_m);
+    connection_update_sensor_mag(inf_m);
+    sensor_data_capture_t mag_after = capture();
+    assert(mag_after.m_generation == mag_ok.m_generation && !memcmp(mag_after.m, valid_m, sizeof(valid_m)));
 }
 static const uint8_t *body_for(uint8_t wanted) {
     if (sent[0]!=ESB_COMPOSITE_TYPE) return sent[0]==wanted ? sent+2 : NULL;
@@ -786,8 +805,9 @@ def build_source(source=None):
     constants += "\n" + re.search(r"^#define DC_BATCH_FUSION_TPS [^\n]*", source, re.MULTILINE)[0]
     utility = (ROOT / "src/util.c").read_text()
     test_mode = (ROOT / "src/system/test_mode.c").read_text()
-    parts = [constants, PREFIX, function(utility, "q_fem"), function(utility, "q_epsilon"),
-             function(source, "connection_update_sensor_data")]
+    parts = [constants, PREFIX, function(utility, "v_finite"), function(utility, "q_fem"),
+             function(utility, "q_epsilon"), function(source, "connection_update_sensor_data"),
+             function(source, "connection_update_sensor_mag")]
     start = source.index("enum sub_packet_type {")
     end = source.index("\nstatic uint8_t get_server_constant_imu_id(", start)
     parts.append(source[start:end])

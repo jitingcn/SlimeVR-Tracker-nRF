@@ -111,7 +111,7 @@ static unsigned suspended, resumed;
 static bool detector_pending, detector_rest=true;
 static float pose[4]={1},pose6[4]={1},q[4],sensor_loop_avg_a[3]={0,0,1};
 static bool independent_heading, invalid_6d;
-static float last_q[4]={1},last_lin_a[3],transmitted_q[4];
+static float last_q[4]={1},last_lin_a[3],transmitted_q[4],transmitted_lin_a[3];
 static int64_t last_sensor_send_time,last_suspend_attempt_time;
 static float sensor_window_fused_angle_rad;
 static unsigned sensor_window_publishes,transmissions;
@@ -124,7 +124,9 @@ static void sensor_compute_device_and_reported_quat(float *src,float *device,flo
 }
 static void sensor_rotate_sensor_vector_to_device_frame(float *src,float *out) {(void)src;(void)out;}
 static void connection_update_sensor_data(float *pose,float *lin) {
-    (void)lin;memcpy(transmitted_q,pose,sizeof(transmitted_q));transmissions++;
+    memcpy(transmitted_q,pose,sizeof(transmitted_q));
+    memcpy(transmitted_lin_a,lin,sizeof(transmitted_lin_a));
+    transmissions++;
 }
 static bool local_rest;
 static unsigned auto_calibrations, tcal_motion_resets;
@@ -514,6 +516,18 @@ static void magnetic_heading_sleep_contracts(void) {
         }
         assert(output_ready && !wom_planned);
     }
+
+    /* Non-finite linear acceleration must clear output_ready without poisoning
+     * last_lin_a or publishing non-finite acceleration over transport. */
+    reset_motion();
+    sensor_loop_avg_a[0] = NAN;
+    last_sensor_send_time = -2000;
+    unsigned tx_before = transmissions;
+    sample(10, 1, 1, 0);
+    assert(!output_ready && transmissions == tx_before + 1);
+    assert(v_finite(last_lin_a, 3) && v_finite(transmitted_lin_a, 3));
+    assert(transmitted_lin_a[0] == 0.0f && transmitted_lin_a[1] == 0.0f && transmitted_lin_a[2] == 0.0f);
+    sensor_loop_avg_a[0] = 0.0f;
 }
 static void pm_frame_failure_contracts(void) {
     unsigned waits=frame_waits, acquires=frame_acquires, publishes=frame_publishes;

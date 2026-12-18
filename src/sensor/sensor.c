@@ -3452,7 +3452,11 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 #endif
 		return;
 	}
-	atomic_set(&output_ready, v_finite(lin_a, 3));
+	bool valid_lin_a = v_finite(lin_a, 3);
+	atomic_set(&output_ready, valid_lin_a);
+	if (!valid_lin_a) {
+		memset(lin_a, 0, sizeof(lin_a));
+	}
 
 	sensor_diagnostics_output(q, lin_a, sensor_loop_avg_a, temp, sensor_get_mag_enabled());
 
