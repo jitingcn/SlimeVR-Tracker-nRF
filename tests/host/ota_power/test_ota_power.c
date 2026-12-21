@@ -185,6 +185,78 @@ static int flash_mutations, flash_result, crc_result;
 static uint32_t crc_value;
 static size_t flash_last_write_len;
 static uint8_t flash_last_write[OTA_FLASH_PAGE_SIZE];
+static bool bl_acl_blocks_app;
+static int bl_preflight_result, bl_verify_result;
+static uint8_t bl_preflight_err = 0x13, bl_verify_err = 0x04, bl_activate_err = 0x10;
+static bool bl_activate_ok = true;
+static unsigned bl_activate_calls;
+
+static bool ota_bl_is_bootloader_request(uint32_t flash_base)
+{
+#if ADAFRUIT_BOOTLOADER && defined(CONFIG_SOC_NRF52840)
+	return flash_base == 0x000F4000u;
+#else
+	(void)flash_base;
+	return false;
+#endif
+}
+static __attribute__((unused)) bool ota_bl_acl_blocks_app_ota(uint32_t target_base, uint32_t aligned_size,
+				      uint32_t staging_base)
+{
+	(void)target_base;
+	(void)aligned_size;
+	(void)staging_base;
+	return bl_acl_blocks_app;
+}
+static int ota_bl_begin_preflight(uint32_t image_size, uint32_t running_base, uint32_t running_end,
+				  uint32_t ota_flash_end, uint32_t *staging_base_out,
+				  uint8_t *ota_error_out)
+{
+	(void)running_base;
+	if (bl_preflight_result) {
+		*ota_error_out = bl_preflight_err;
+		return bl_preflight_result;
+	}
+	if (image_size < 0x9810u || image_size > 0xA000u || ota_flash_end <= 0xB000u) {
+		*ota_error_out = 0x13;
+		return -EINVAL;
+	}
+	uint32_t base = (ota_flash_end - 0xA000u) & ~(OTA_FLASH_PAGE_SIZE - 1u);
+	uint32_t end_aligned = (running_end + OTA_FLASH_PAGE_SIZE - 1u) &
+			       ~(OTA_FLASH_PAGE_SIZE - 1u);
+	if (base < end_aligned) {
+		*ota_error_out = 0x13;
+		return -ENOMEM;
+	}
+	*staging_base_out = base;
+	return 0;
+}
+static int ota_bl_verify_staged(uint32_t staging_base, uint32_t image_size,
+				const char *board_target, uint8_t *ota_error_out)
+{
+	(void)staging_base;
+	(void)image_size;
+	(void)board_target;
+	if (bl_verify_result) {
+		*ota_error_out = bl_verify_err;
+		return bl_verify_result;
+	}
+	return 0;
+}
+static bool ota_bl_activate_preflight(uint32_t staging_base, uint8_t *ota_error_out)
+{
+	(void)staging_base;
+	if (!bl_activate_ok) {
+		*ota_error_out = bl_activate_err;
+		return false;
+	}
+	return true;
+}
+static void ota_bl_activate_and_reset(uint32_t staging_base)
+{
+	(void)staging_base;
+	bl_activate_calls++;
+}
 
 static size_t flash_get_write_block_size(const void *dev) { return 4; }
 static const void *flash_dev;

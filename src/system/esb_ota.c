@@ -48,6 +48,7 @@
 
 #include "esb_ota_internal.h"
 #include "esb_ota_flash.h"
+#include "ota_bootloader.h"
 #include "globals.h"
 #include "build_defines.h"
 #include "connection/esb.h"
@@ -116,6 +117,7 @@ struct ota_context {
 	 * then copied to the final location with interrupts disabled + reset. */
 	uint32_t staging_base;          /* Start of staging area in flash */
 	uint32_t target_flash_base;     /* Destination base address for the new firmware */
+	bool is_bootloader;             /* Bootloader update via staging + MBR COPY_BL */
 };
 
 static struct ota_context ota;
@@ -238,33 +240,6 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 		return -ENOTSUP;
 	}
 
-#if !OTA_USE_MCUBOOT
-	uint32_t target_base = flash_base != 0 ? flash_base : OTA_FLASH_BASE;
-
-	uint32_t max_image_size = target_base >= 0x1000 && target_base < OTA_FLASH_END ?
-		OTA_FLASH_END - target_base : 0;
-	if (image_size == 0 || image_size > max_image_size) {
-		LOG_ERR("OTA BEGIN: invalid image size %u (target 0x%X, max %u)", image_size, target_base, max_image_size);
-		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_SIZE_ERROR;
-		ota_send_status();
-		return -EINVAL;
-	}
-#else
-	uint32_t mcuboot_staging_base = 0;
-	uint32_t mcuboot_capacity = 0;
-	int region_err = esb_ota_flash_mcuboot_region(&mcuboot_staging_base,
-						      &mcuboot_capacity);
-	if (region_err || image_size == 0 || image_size > mcuboot_capacity) {
-		LOG_ERR("OTA BEGIN: invalid MCUboot image size %u (capacity %u, err %d)",
-			image_size, mcuboot_capacity, region_err);
-		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_SIZE_ERROR;
-		ota_send_status();
-		return region_err ? region_err : -EINVAL;
-	}
-#endif
-
 	/* Validate board target */
 	const char *my_board = BOARD_TARGET_STRING;
 	if (strncmp(board_target, my_board, OTA_BOARD_TARGET_MAX) != 0) {
@@ -275,28 +250,78 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 		return -EINVAL;
 	}
 
-	/* Validate flash base address (if provided, 0 = don't check).
-	 * Allow lower or equal base (e.g., SoftDevice → no-SoftDevice transition).
-	 * Block higher base: target firmware expects SoftDevice that isn't present. */
-#if defined(CONFIG_BOOTLOADER_MCUBOOT)
-	if (flash_base != 0) {
-		LOG_ERR("OTA BEGIN: MCUboot update image must use flash base 0");
-		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_SIZE_ERROR;
-		ota_send_status();
-		return -EINVAL;
-	}
+	bool is_bootloader = ota_bl_is_bootloader_request(flash_base);
+	bool use_ram_engine = OTA_USE_RAM_ENGINE && !is_bootloader;
+	(void)use_ram_engine;
+	uint32_t staging_base = 0;
+	uint32_t target_base = 0;
+
+	if (is_bootloader) {
+		extern char __rom_region_start[], _flash_used[];
+		uint32_t running_base = (uintptr_t)__rom_region_start;
+		uint32_t running_end = (uintptr_t)__rom_region_start + (uintptr_t)_flash_used;
+		uint8_t bl_err = OTA_STATUS_ERROR;
+		int bl_ret = ota_bl_begin_preflight(image_size, running_base, running_end,
+						    OTA_FLASH_END, &staging_base, &bl_err);
+		if (bl_ret) {
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = bl_err;
+			ota_send_status();
+			return bl_ret;
+		}
+		target_base = flash_base;
+	} else {
+#if !OTA_USE_MCUBOOT
+		target_base = flash_base != 0 ? flash_base : OTA_FLASH_BASE;
+
+		uint32_t max_image_size = target_base >= 0x1000 && target_base < OTA_FLASH_END ?
+			OTA_FLASH_END - target_base : 0;
+		if (image_size == 0 || image_size > max_image_size) {
+			LOG_ERR("OTA BEGIN: invalid image size %u (target 0x%X, max %u)", image_size, target_base, max_image_size);
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = OTA_STATUS_SIZE_ERROR;
+			ota_send_status();
+			return -EINVAL;
+		}
 #else
-	if (flash_base != 0 && flash_base > OTA_FLASH_BASE) {
-		LOG_ERR("OTA BEGIN: flash base 0x%X > running base 0x%X — "
-			"target firmware requires SoftDevice not present",
-			flash_base, OTA_FLASH_BASE);
-		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_SIZE_ERROR;
-		ota_send_status();
-		return -EINVAL;
-	}
+		uint32_t mcuboot_staging_base = 0;
+		uint32_t mcuboot_capacity = 0;
+		int region_err = esb_ota_flash_mcuboot_region(&mcuboot_staging_base,
+							      &mcuboot_capacity);
+		if (region_err || image_size == 0 || image_size > mcuboot_capacity) {
+			LOG_ERR("OTA BEGIN: invalid MCUboot image size %u (capacity %u, err %d)",
+				image_size, mcuboot_capacity, region_err);
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = OTA_STATUS_SIZE_ERROR;
+			ota_send_status();
+			return region_err ? region_err : -EINVAL;
+		}
+		staging_base = mcuboot_staging_base;
 #endif
+
+		/* Validate flash base address (if provided, 0 = don't check).
+		 * Allow lower or equal base (e.g., SoftDevice -> no-SoftDevice transition).
+		 * Block higher base: target firmware expects SoftDevice that isn't present. */
+#if defined(CONFIG_BOOTLOADER_MCUBOOT)
+		if (flash_base != 0) {
+			LOG_ERR("OTA BEGIN: MCUboot update image must use flash base 0");
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = OTA_STATUS_SIZE_ERROR;
+			ota_send_status();
+			return -EINVAL;
+		}
+#else
+		if (flash_base != 0 && flash_base > OTA_FLASH_BASE) {
+			LOG_ERR("OTA BEGIN: flash base 0x%X > running base 0x%X — "
+				"target firmware requires SoftDevice not present",
+				flash_base, OTA_FLASH_BASE);
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = OTA_STATUS_SIZE_ERROR;
+			ota_send_status();
+			return -EINVAL;
+		}
+#endif
+	}
 
 	/* Validate flash device */
 	if (!esb_ota_flash_ready()) {
@@ -307,20 +332,34 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 		return -EIO;
 	}
 
+	if (!is_bootloader) {
 #if !OTA_USE_RAM_ENGINE && !OTA_USE_MCUBOOT
-	/* Validate staging before taking hardware ownership or stopping sensors. */
-	uint32_t staging_base = (OTA_FLASH_END - image_size) & ~(OTA_FLASH_PAGE_SIZE - 1);
-	extern char __rom_region_start[], _flash_used[];
-	uint32_t running_end = (uintptr_t)__rom_region_start + (uintptr_t)_flash_used;
-	if (staging_base < running_end) {
-		LOG_ERR("OTA BEGIN: staging 0x%05X overlaps running firmware (ends 0x%05X, new size %u)",
-			staging_base, running_end, image_size);
-		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_SIZE_ERROR;
-		ota_send_status();
-		return -ENOMEM;
-	}
+		/* Validate staging before taking hardware ownership or stopping sensors. */
+		staging_base = (OTA_FLASH_END - image_size) & ~(OTA_FLASH_PAGE_SIZE - 1);
+		extern char __rom_region_start[], _flash_used[];
+		uint32_t running_end = ((uintptr_t)__rom_region_start + (uintptr_t)_flash_used +
+					OTA_FLASH_PAGE_SIZE - 1u) & ~(OTA_FLASH_PAGE_SIZE - 1u);
+		if (staging_base < running_end) {
+			LOG_ERR("OTA BEGIN: staging 0x%05X overlaps running firmware (ends 0x%05X, new size %u)",
+				staging_base, running_end, image_size);
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = OTA_STATUS_SIZE_ERROR;
+			ota_send_status();
+			return -ENOMEM;
+		}
 #endif
+#if !OTA_USE_MCUBOOT
+		uint32_t aligned_size = (image_size + OTA_FLASH_PAGE_SIZE - 1u) &
+					~(OTA_FLASH_PAGE_SIZE - 1u);
+		if (ota_bl_acl_blocks_app_ota(target_base, aligned_size,
+					      use_ram_engine ? 0u : staging_base)) {
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = OTA_STATUS_FLASH_ERROR;
+			ota_send_status();
+			return -EACCES;
+		}
+#endif
+	}
 
 	/* Reversibly reserve the power owner for admission. A committed physical
 	 * shutdown wins; otherwise publish ownership before releasing the reserve. */
@@ -329,26 +368,29 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 		return admission_err;
 	}
 #if OTA_USE_RAM_ENGINE
-	/* Do not advertise an in-place writer until it can take the radio. */
-	int radio_err = esb_raw_rx_quiesce();
-	if (radio_err) {
-		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_ERROR;
-		sys_ota_reboot_resolve(false);
-		ota_send_status();
-		return radio_err;
+	if (use_ram_engine) {
+		/* Do not advertise an in-place writer until it can take the radio. */
+		int radio_err = esb_raw_rx_quiesce();
+		if (radio_err) {
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = OTA_STATUS_ERROR;
+			sys_ota_reboot_resolve(false);
+			ota_send_status();
+			return radio_err;
+		}
 	}
 #endif
 
 	/* Initialize OTA state */
 	memset(&ota, 0, sizeof(ota));
 	ota.session_started = true;
+	ota.is_bootloader = is_bootloader;
 	ota.state = OTA_STATE_ERASING;
 	ota.last_data_time = k_uptime_get();
 	ota.image_size = image_size;
 	ota.image_crc32 = image_crc32;
-	ota.target_flash_base = OTA_USE_MCUBOOT ? 0 :
-		((flash_base != 0) ? flash_base : OTA_FLASH_BASE);
+	ota.target_flash_base = is_bootloader ? target_base :
+		(OTA_USE_MCUBOOT ? 0 : target_base);
 #if CONFIG_CONNECTION_RAW_COLLECTION
 	connection_stop_raw_collection();
 #endif
@@ -363,7 +405,7 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 	led_state(ota_feedback, ota_feedback_revision, LED_OTA_ACTIVE);
 	led_operation_publish(LED_OWNER_RADIO, true, false);
 
-	if (!OTA_USE_MCUBOOT && ota.target_flash_base != OTA_FLASH_BASE) {
+	if (!is_bootloader && !OTA_USE_MCUBOOT && ota.target_flash_base != OTA_FLASH_BASE) {
 		LOG_WRN("OTA: Cross-base update: running at 0x%X, target at 0x%X",
 			OTA_FLASH_BASE, ota.target_flash_base);
 	}
@@ -377,7 +419,9 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 	}
 	if (sensor_err) {
 #if OTA_USE_RAM_ENGINE
-		esb_raw_rx_resume();
+		if (use_ram_engine) {
+			esb_raw_rx_resume();
+		}
 #endif
 		LOG_ERR("OTA BEGIN: sensor shutdown failed: %d", sensor_err);
 		ota.state = OTA_STATE_ERROR;
@@ -386,55 +430,60 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 		return sensor_err;
 	}
 #if OTA_USE_RAM_ENGINE
-	/*
-	 * RAM engine mode: no staging area needed.
-	 * The RAM engine will receive data directly via bare-metal ESB
-	 * and write to the target flash address in-place.
-	 */
-	ota.staging_base = 0; /* Not used in RAM engine mode */
-	ota.state = OTA_STATE_RECEIVING;
-	ota.last_data_time = k_uptime_get();
+	if (use_ram_engine) {
+		/*
+		 * RAM engine mode: no staging area needed.
+		 * The RAM engine will receive data directly via bare-metal ESB
+		 * and write to the target flash address in-place.
+		 */
+		ota.staging_base = 0; /* Not used in RAM engine mode */
+		ota.state = OTA_STATE_RECEIVING;
+		ota.last_data_time = k_uptime_get();
 
-	LOG_WRN("OTA: Using RAM engine for in-place update (%u bytes)", image_size);
-	ota_send_status();
-
-	/* Brief delay for status to be transmitted */
-	k_msleep(100);
-
-	/* Prepare bootloader settings before entering RAM engine */
-	/* Note: CRC16 will be computed by the RAM engine after writing all data,
-	 * so we can't prepare settings here. The RAM engine handles it. */
-
-	/* Launch RAM engine; returns only if cancellation wins the handoff. */
-	ota_launch_ram_engine();
-
-	/* Cancellation has already scheduled the reserved recovery reboot. */
-	return 0;
-
-#else /* !OTA_USE_RAM_ENGINE */
-
-#if OTA_USE_MCUBOOT
-	ota.staging_base = mcuboot_staging_base;
-	ota.page_buf_flash_addr = ota.staging_base;
-
-	int erase_err = esb_ota_flash_prepare_mcuboot_slot();
-	if (erase_err) {
-		LOG_ERR("OTA BEGIN: failed to prepare MCUboot secondary slot (err %d)", erase_err);
-		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_FLASH_ERROR;
+		LOG_WRN("OTA: Using RAM engine for in-place update (%u bytes)", image_size);
 		ota_send_status();
-		return erase_err;
+
+		/* Brief delay for status to be transmitted */
+		k_msleep(100);
+
+		/* Prepare bootloader settings before entering RAM engine */
+		/* Note: CRC16 will be computed by the RAM engine after writing all data,
+		 * so we can't prepare settings here. The RAM engine handles it. */
+
+		/* Launch RAM engine; returns only if cancellation wins the handoff. */
+		ota_launch_ram_engine();
+
+		/* Cancellation has already scheduled the reserved recovery reboot. */
+		return 0;
 	}
+#endif /* OTA_USE_RAM_ENGINE */
 
-	LOG_INF("OTA: MCUboot secondary slot image at 0x%05X (capacity %u bytes)",
-		ota.staging_base, mcuboot_capacity);
+	if (is_bootloader) {
+		ota.staging_base = staging_base;
+		ota.page_buf_flash_addr = ota.staging_base;
+		LOG_INF("OTA BL: Staging area at 0x%05X (image %u bytes)", ota.staging_base, image_size);
+	} else {
+#if OTA_USE_MCUBOOT
+		ota.staging_base = staging_base;
+		ota.page_buf_flash_addr = ota.staging_base;
+
+		int erase_err = esb_ota_flash_prepare_mcuboot_slot();
+		if (erase_err) {
+			LOG_ERR("OTA BEGIN: failed to prepare MCUboot secondary slot (err %d)", erase_err);
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = OTA_STATUS_FLASH_ERROR;
+			ota_send_status();
+			return erase_err;
+		}
+
+		LOG_INF("OTA: MCUboot secondary slot image at 0x%05X", ota.staging_base);
 #else
-	ota.staging_base = staging_base;
-	ota.page_buf_flash_addr = ota.staging_base;
+		ota.staging_base = staging_base;
+		ota.page_buf_flash_addr = ota.staging_base;
 
-	LOG_INF("OTA: Staging area at 0x%05X (image %u bytes)", ota.staging_base, image_size);
+		LOG_INF("OTA: Staging area at 0x%05X (image %u bytes)", ota.staging_base, image_size);
 #endif
-
+	}
 
 	/* VTOR relocation not needed: data goes to staging area, not running firmware */
 
@@ -446,7 +495,6 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 	LOG_INF("OTA: Ready to receive %u bytes (%u packets)", image_size, total_packets);
 	ota_send_status();
 	return 0;
-#endif /* OTA_USE_RAM_ENGINE */
 }
 
 int esb_ota_handle_begin(const uint8_t *data, size_t len)
@@ -671,6 +719,20 @@ int esb_ota_handle_verify(void)
 		return -EINVAL;
 	}
 
+	if (ota.is_bootloader) {
+		uint8_t bl_err = OTA_STATUS_VERIFY_FAIL;
+		int bl_ret = ota_bl_verify_staged(ota.staging_base, ota.image_size,
+						  BOARD_TARGET_STRING, &bl_err);
+		if (bl_ret) {
+			LOG_ERR("OTA BL VERIFY: staged bootloader rejected (err %d, status 0x%02X)",
+				bl_ret, bl_err);
+			ota.state = OTA_STATE_ERROR;
+			ota.error_code = bl_err;
+			ota_send_status();
+			return bl_ret;
+		}
+	}
+
 	LOG_INF("OTA: CRC32 verified OK (0x%08X)", calc_crc);
 	ota.error_code = OTA_STATUS_VERIFY_OK;
 	ota.last_data_time = k_uptime_get(); /* Reset timeout — waiting for ACTIVATE */
@@ -702,14 +764,24 @@ static int ota_activate_impl(bool *admitted)
 
 	k_msleep(50);
 
+	uint8_t activate_err_code = OTA_STATUS_FLASH_ERROR;
+
+	if (ota.is_bootloader) {
+		if (!atomic_get(&ota_abort_requested) &&
+		    !ota_bl_activate_preflight(ota.staging_base, &activate_err_code)) {
+			err = -EAGAIN;
+		}
+	} else {
 #if !OTA_USE_MCUBOOT
-	/* This only computes the settings in RAM. Cancellation can still win. */
-	if (!atomic_get(&ota_abort_requested)) {
-		err = esb_ota_flash_prepare_bootloader_settings(ota.staging_base, ota.image_size,
-							      raw_ota_scratch.page);
-		k_msleep(50);
-	}
+		/* This only computes the settings in RAM. Cancellation can still win. */
+		if (!atomic_get(&ota_abort_requested)) {
+			err = esb_ota_flash_prepare_bootloader_settings(ota.staging_base,
+									ota.image_size,
+									raw_ota_scratch.page);
+			k_msleep(50);
+		}
 #endif
+	}
 
 	/* Commit before writing the MCUboot trailer or reporting a legacy copy
 	 * as complete. The abort producer uses the same IRQ lock. */
@@ -724,15 +796,17 @@ static int ota_activate_impl(bool *admitted)
 		return -ECANCELED;
 	}
 
+	if (!ota.is_bootloader) {
 #if OTA_USE_MCUBOOT
-	err = esb_ota_flash_request_mcuboot_upgrade();
-	k_msleep(50);
+		err = esb_ota_flash_request_mcuboot_upgrade();
+		k_msleep(50);
 #endif
+	}
 
 	if (err) {
-		LOG_ERR("OTA ACTIVATE: failed to update bootloader settings (err %d)", err);
+		LOG_ERR("OTA ACTIVATE: failed to prepare activation (err %d)", err);
 		ota.state = OTA_STATE_ERROR;
-		ota.error_code = OTA_STATUS_FLASH_ERROR;
+		ota.error_code = activate_err_code;
 		atomic_set(&ota_reboot_pending, 0);
 		sys_ota_reboot_resolve(false);
 		ota_send_status();
@@ -747,6 +821,17 @@ static int ota_activate_impl(bool *admitted)
 	k_msleep(500);
 
 	LOG_INF("OTA: About to activate staged image");
+	if (ota.is_bootloader) {
+		LOG_INF("OTA BL: staging=0x%05X size=%u — invoking MBR COPY_BL",
+			ota.staging_base, ota.image_size);
+		k_msleep(200);
+
+		led_quiesce();
+		led_shutdown();
+		ota_bl_activate_and_reset(ota.staging_base);
+		sys_ota_reboot_resolve(true);
+		return 0;
+	}
 #if !OTA_USE_MCUBOOT
 	LOG_INF("OTA: staging=0x%05X final=0x%05X size=%u",
 		ota.staging_base, ota.target_flash_base, ota.image_size);

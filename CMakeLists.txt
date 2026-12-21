@@ -157,8 +157,8 @@ endif()
 list(FILTER app_sources EXCLUDE REGEX ".*/sensor/imu/.*\\.c$")
 list(FILTER app_sources EXCLUDE REGEX ".*/sensor/mag/.*\\.c$")
 # The OTA paths that rewrite the app must not gain calls or tables in flash.
-set_source_files_properties(src/system/ota_ram_engine.c src/system/ota_flash_copy.c PROPERTIES
-  COMPILE_OPTIONS "-fno-lto;-fno-jump-tables;$<$<C_COMPILER_ID:GNU>:-fno-tree-loop-distribute-patterns>;-fno-builtin"
+set_source_files_properties(src/system/ota_ram_engine.c src/system/ota_flash_copy.c src/system/ota_bootloader.c PROPERTIES
+  COMPILE_OPTIONS "-fno-lto;-fno-jump-tables;$<$<C_COMPILER_ID:GNU>:-fno-tree-loop-distribute-patterns>;-fno-builtin;-fno-stack-protector"
 )
 target_sources(app PRIVATE ${app_sources})
 
