@@ -63,21 +63,28 @@
 
 #if OTA_USE_RAM_ENGINE
 struct ota_ram_engine_params {
-	/* ESB radio configuration (captured from RADIO registers before entry) */
-	uint32_t radio_frequency;
-	uint32_t radio_mode;
-	uint32_t radio_pcnf0;
-	uint32_t radio_pcnf1;
-	uint32_t radio_crccnf;
-	uint32_t radio_crcpoly;
-	uint32_t radio_crcinit;
-	uint32_t radio_base0;
-	uint32_t radio_base1;
-	uint32_t radio_prefix0;
-	uint32_t radio_prefix1;
-	uint32_t radio_txaddress;
-	uint32_t radio_rxaddresses;
-	uint32_t radio_txpower;
+	/* ESB radio configuration (captured from RADIO registers before entry).
+	 * Fields match NRF_RADIO offsets 0x508..0x53C so the RAM engine can load
+	 * them in a single loop. */
+	union {
+		struct {
+			uint32_t radio_frequency;   /* 0x508 */
+			uint32_t radio_txpower;     /* 0x50C */
+			uint32_t radio_mode;        /* 0x510 */
+			uint32_t radio_pcnf0;       /* 0x514 */
+			uint32_t radio_pcnf1;       /* 0x518 */
+			uint32_t radio_base0;       /* 0x51C */
+			uint32_t radio_base1;       /* 0x520 */
+			uint32_t radio_prefix0;     /* 0x524 */
+			uint32_t radio_prefix1;     /* 0x528 */
+			uint32_t radio_txaddress;   /* 0x52C */
+			uint32_t radio_rxaddresses; /* 0x530 */
+			uint32_t radio_crccnf;      /* 0x534 */
+			uint32_t radio_crcpoly;     /* 0x538 */
+			uint32_t radio_crcinit;     /* 0x53C */
+		};
+		uint32_t radio_regs[14];
+	};
 
 	uint32_t image_size;
 	uint32_t image_crc32;
