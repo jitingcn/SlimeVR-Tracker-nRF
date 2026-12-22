@@ -401,6 +401,9 @@ void led_hw_info(struct led_hardware_info *info)
 	k_spin_unlock(&hardware_info_lock, key);
 }
 
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
 void led_hw_init(void)
 {
 #if HW_PIXEL

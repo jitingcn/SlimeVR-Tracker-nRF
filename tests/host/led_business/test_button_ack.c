@@ -118,7 +118,7 @@ static void observe_output(void)
 		assert(pulse_count < sizeof(pulses) / sizeof(pulses[0]));
 		pulses[pulse_count++] = (struct pulse){
 			.start_ms = host_now_ms,
-			.generation = engine.active_event.event_id,
+			.generation = engine.active_event.base.event_id,
 			.identity = engine.winner.identity
 		};
 		if (pulse_count == 1 && replacement_phase != REPLACE_NONE) {

@@ -94,13 +94,13 @@ struct led_envelope led_timeline_behavior(
 );
 
 struct led_selection {
-	enum led_semantic semantic;
-	enum led_owner owner;
 	uint32_t origin_ms;
 	uint32_t identity;
 	uint32_t next_ms;
 	uint32_t button_count;
 	uint32_t button_generation; /* physical-hold provenance, zero otherwise */
+	uint8_t semantic;
+	uint8_t owner;
 	uint8_t priority;
 	bool finite;
 	bool network;

@@ -74,7 +74,7 @@ struct led_token led_engine_begin(struct led_engine *e, enum led_owner owner, ui
 	if (++state->session == 0) {
 		++state->session;
 	}
-	e->ack_seen[owner] = false;
+	e->ack_seen_mask &= (uint16_t)~(1u << owner);
 	state->request_id = request_id;
 	state->revision = 0;
 	state->semantic = LED_NONE;
@@ -84,9 +84,9 @@ struct led_token led_engine_begin(struct led_engine *e, enum led_owner owner, ui
 	if (!(pending->present && pending->semantic == LED_INPUT_ACK && pending->request_id == request_id)) {
 		pending->present = false;
 	}
-	if (e->active_event.present && !e->active_event.button_count && e->active_owner == owner
-		&& !(e->active_event.semantic == LED_INPUT_ACK && e->active_event.request_id == request_id)) {
-		e->active_event.present = false;
+	if (e->active_event.base.present && !e->active_event.button_count && e->active_owner == owner
+		&& !(e->active_event.base.semantic == LED_INPUT_ACK && e->active_event.base.request_id == request_id)) {
+		e->active_event.base.present = false;
 	}
 	token.session = state->session;
 	return token;
@@ -130,7 +130,7 @@ enum led_admission led_engine_state(
 			e->events[owner].present = false;
 		}
 		if (!e->active_event.button_count) {
-			e->active_event.present = false;
+			e->active_event.base.present = false;
 		}
 	}
 	return LED_ADMITTED;
@@ -151,9 +151,9 @@ static enum led_admission enqueue(
 	}
 	const struct led_behavior *behavior = led_behavior_get(semantic);
 	struct led_pending_event *slot = &e->events[token.owner];
-	if (terminal(semantic) && e->active_event.present && e->active_owner == token.owner
-		&& e->active_event.request_id == token.request_id) {
-		e->active_event.present = false;
+	if (terminal(semantic) && e->active_event.base.present && e->active_owner == token.owner
+		&& e->active_event.base.request_id == token.request_id) {
+		e->active_event.base.present = false;
 	}
 	if (slot->present) {
 		const struct led_behavior *old = led_behavior_get(slot->semantic);
@@ -258,17 +258,18 @@ enum led_admission led_engine_event(
 	if (semantic == LED_INPUT_ACK) {
 		e->last_input_ms[token.owner] = now_ms;
 		e->last_input_request_id[token.owner] = token.request_id;
-		e->input_seen[token.owner] = true;
+		e->input_seen_mask |= (uint16_t)(1u << token.owner);
 	}
-	if (semantic == LED_ACCEPTED && e->input_seen[token.owner]
+	if (semantic == LED_ACCEPTED && (e->input_seen_mask & (1u << token.owner))
 		&& e->last_input_request_id[token.owner] == token.request_id && now_ms - e->last_input_ms[token.owner] <= 300) {
 		return LED_DUPLICATE;
 	}
-	if (semantic == LED_STAGE_ACK && e->ack_seen[token.owner] && now_ms - e->last_ack_ms[token.owner] < 500) {
+	if (semantic == LED_STAGE_ACK && (e->ack_seen_mask & (1u << token.owner))
+		&& now_ms - e->last_ack_ms[token.owner] < 500) {
 		return LED_DUPLICATE;
 	}
 	if (semantic == LED_STAGE_ACK) {
-		e->ack_seen[token.owner] = true;
+		e->ack_seen_mask |= (uint16_t)(1u << token.owner);
 		e->last_ack_ms[token.owner] = now_ms;
 	}
 	enum led_admission result = enqueue(e, token, event_id, semantic, now_ms);
@@ -280,11 +281,11 @@ uint32_t led_engine_button_input(struct led_engine *e)
 		++e->button_generation;
 	}
 	e->button_submitted_generation = 0;
-	e->button_event.present = false;
+	e->button_event.base.present = false;
 	e->button_hold_active = false;
 	e->button_hold_retired_generation = 0;
 	if (e->active_event.button_count) {
-		e->active_event.present = false;
+		e->active_event.base.present = false;
 	}
 	return e->button_generation;
 }
@@ -364,14 +365,16 @@ led_engine_button_group(struct led_engine *e, uint32_t generation, uint32_t coun
 		return LED_DUPLICATE;
 	}
 	e->button_submitted_generation = generation;
-	e->button_event = (struct led_pending_event){
-		.present = true,
-		.event_id = generation,
-		.semantic = LED_INPUT_ACK,
-		.button_count = count,
-		.occurred_ms = now_ms,
-		.expires_ms = now_ms + count * LED_BUTTON_CYCLE_MS + LED_BUTTON_START_TTL_MS,
-		.identity = identity(e)
+	e->button_event = (struct led_button_event){
+		.base = {
+			.present = true,
+			.event_id = generation,
+			.semantic = LED_INPUT_ACK,
+			.occurred_ms = now_ms,
+			.expires_ms = now_ms + count * LED_BUTTON_CYCLE_MS + LED_BUTTON_START_TTL_MS,
+			.identity = identity(e)
+		},
+		.button_count = count
 	};
 	return LED_ADMITTED;
 }
@@ -482,20 +485,20 @@ static enum led_semantic lifecycle_blocker(const struct led_engine *e)
 	return LED_NONE;
 }
 #endif
-static uint32_t event_duration(const struct led_pending_event *event)
+static uint32_t event_duration(enum led_semantic semantic, uint32_t button_count)
 {
-	return event->button_count ? event->button_count * LED_BUTTON_CYCLE_MS
-							  : led_behavior_get(event->semantic)->duration_ms;
+	return button_count ? button_count * LED_BUTTON_CYCLE_MS
+						: led_behavior_get(semantic)->duration_ms;
 }
 static uint32_t event_start_gap(const struct led_engine *e, uint32_t now_ms, bool button_count)
 {
 	return black_gap(e, now_ms, button_count ? 120U : LED_FEEDBACK_START_GAP_MS);
 }
 static bool event_fits(
-	const struct led_engine *e, struct led_pending_event *event, uint32_t now_ms, uint32_t gap
+	const struct led_engine *e, struct led_pending_event *event, uint32_t button_count, uint32_t now_ms, uint32_t gap
 )
 {
-	uint32_t needed = gap + event_duration(event);
+	uint32_t needed = gap + event_duration((enum led_semantic)event->semantic, button_count);
 	if (remaining(now_ms, event->expires_ms) < needed) {
 		event->present = false;
 		return false;
@@ -504,38 +507,44 @@ static bool event_fits(
 	 * caller. A lit envelope keeps its original completion/preemption rules. */
 	return !e->low || remaining(now_ms, e->low_due_ms) >= needed;
 }
-static bool event_expired(const struct led_pending_event *event, uint32_t now_ms)
+static bool pending_expired(const struct led_pending_event *event, uint32_t now_ms)
 {
-	if (!event->present) {
+	return !event->present || due(now_ms, event->expires_ms);
+}
+static bool active_expired(const struct led_active_event *event, uint32_t now_ms)
+{
+	if (pending_expired(&event->base, now_ms)) {
 		return true;
 	}
-	return due(now_ms, event->expires_ms) || (event->playing && due(now_ms, event->origin_ms + event_duration(event)));
+	return event->playing
+		&& due(now_ms, event->origin_ms + event_duration((enum led_semantic)event->base.semantic, event->button_count));
 }
 /* -2 means the active envelope; -1 means none; LED_OWNER_COUNT is button count. */
 static int select_event(struct led_engine *e, uint32_t now_ms)
 {
-	struct led_pending_event *active = &e->active_event;
-	if (event_expired(active, now_ms)) {
-		active->present = false;
+	struct led_active_event *active = &e->active_event;
+	if (active_expired(active, now_ms)) {
+		active->base.present = false;
 	}
-	if (active->present && !active->illuminated) {
+	if (active->base.present && !active->illuminated) {
 		uint32_t gap = event_start_gap(e, now_ms, active->button_count != 0);
-		if (!event_fits(e, active, now_ms, gap)) {
-			active->present = false;
+		if (!event_fits(e, &active->base, active->button_count, now_ms, gap)) {
+			active->base.present = false;
 		} else if (gap) {
 			active->origin_ms = now_ms + gap;
 		}
 	}
-	int best = active->present ? -2 : -1;
+	int best = active->base.present ? -2 : -1;
 	for (unsigned slot = 0; slot <= LED_OWNER_COUNT; ++slot) {
-		struct led_pending_event *event = slot == LED_OWNER_COUNT ? &e->button_event : &e->events[slot];
-		if (event_expired(event, now_ms)) {
+		struct led_pending_event *event = slot == LED_OWNER_COUNT ? &e->button_event.base : &e->events[slot];
+		uint32_t button_count = slot == LED_OWNER_COUNT ? e->button_event.button_count : 0;
+		if (pending_expired(event, now_ms)) {
 			event->present = false;
 			continue;
 		}
-		const struct led_behavior *behavior = led_behavior_get(event->semantic);
-		uint32_t gap = event_start_gap(e, now_ms, event->button_count != 0);
-		if (!event_fits(e, event, now_ms, gap)) {
+		const struct led_behavior *behavior = led_behavior_get((enum led_semantic)event->semantic);
+		uint32_t gap = event_start_gap(e, now_ms, button_count != 0);
+		if (!event_fits(e, event, button_count, now_ms, gap)) {
 			continue;
 		}
 		if (best == -1) {
@@ -543,8 +552,8 @@ static int select_event(struct led_engine *e, uint32_t now_ms)
 			continue;
 		}
 		const struct led_pending_event *old
-			= best == -2 ? active : best == LED_OWNER_COUNT ? &e->button_event : &e->events[best];
-		const struct led_behavior *old_behavior = led_behavior_get(old->semantic);
+			= best == -2 ? &active->base : best == LED_OWNER_COUNT ? &e->button_event.base : &e->events[best];
+		const struct led_behavior *old_behavior = led_behavior_get((enum led_semantic)old->semantic);
 		if (behavior->result_rank < old_behavior->result_rank
 			|| (best != -2 && behavior->result_rank == old_behavior->result_rank
 				&& (int32_t)(event->occurred_ms - old->occurred_ms) < 0)) {
@@ -555,8 +564,8 @@ static int select_event(struct led_engine *e, uint32_t now_ms)
 }
 static void drop_interrupted(struct led_engine *e, const struct led_selection *chosen)
 {
-	if (e->active_event.present && e->active_event.identity != chosen->identity) {
-		e->active_event.present = false;
+	if (e->active_event.base.present && e->active_event.base.identity != chosen->identity) {
+		e->active_event.base.present = false;
 	}
 }
 static struct led_selection foreground(struct led_engine *e, uint32_t now_ms)
@@ -645,6 +654,9 @@ static struct led_selection ordinary(struct led_engine *e, uint32_t now_ms)
 	return out.semantic != LED_NONE ? out : background(e, now_ms);
 }
 
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
 struct led_selection led_engine_select(struct led_engine *e, uint32_t now_ms)
 {
 	ready_truth(e);
@@ -714,17 +726,28 @@ struct led_selection led_engine_select(struct led_engine *e, uint32_t now_ms)
 	int event_owner = select_event(e, now_ms);
 	if (event_owner != -1) {
 		if (event_owner >= 0) {
-			struct led_pending_event *pending
-				= event_owner == LED_OWNER_COUNT ? &e->button_event : &e->events[event_owner];
-			e->active_event = *pending;
+			bool is_button = event_owner == LED_OWNER_COUNT;
+			struct led_pending_event *pending = is_button ? &e->button_event.base : &e->events[event_owner];
+			uint32_t button_count = is_button ? e->button_event.button_count : 0;
+			e->active_event = (struct led_active_event){
+				.base = *pending,
+				.origin_ms = now_ms + event_start_gap(e, now_ms, button_count != 0),
+				.button_count = button_count,
+				.playing = true,
+				.illuminated = false,
+			};
 			pending->present = false;
-			e->active_owner = event_owner == LED_OWNER_COUNT ? LED_OWNER_SYSTEM : (enum led_owner)event_owner;
-			e->active_event.playing = true;
-			e->active_event.origin_ms = now_ms
-				+ event_start_gap(e, now_ms, e->active_event.button_count != 0);
+			e->active_owner = is_button ? LED_OWNER_SYSTEM : (enum led_owner)event_owner;
 		}
-		struct led_pending_event *event = &e->active_event;
-		out = selection(event->semantic, e->active_owner, event->origin_ms, event->identity, true, false);
+		struct led_active_event *event = &e->active_event;
+		out = selection(
+			(enum led_semantic)event->base.semantic,
+			(enum led_owner)e->active_owner,
+			event->origin_ms,
+			event->base.identity,
+			true,
+			false
+		);
 		out.button_count = event->button_count;
 		if ((int32_t)(now_ms - event->origin_ms) < 0) {
 			cap_deadline(&out, now_ms, event->origin_ms);
@@ -852,8 +875,8 @@ void led_engine_black(struct led_engine *e, uint32_t now_ms, bool black, bool su
 	} else {
 		e->black_known = false;
 		if (e->winner.priority == LED_PRIORITY_EVENT && led_owner_valid(e->winner.owner)) {
-			struct led_pending_event *event = &e->active_event;
-			if (event->present && event->identity == e->winner.identity) {
+			struct led_active_event *event = &e->active_event;
+			if (event->base.present && event->base.identity == e->winner.identity) {
 				event->illuminated = true;
 			}
 		}
@@ -873,8 +896,8 @@ void led_engine_view(const struct led_engine *e, uint32_t now_ms, struct led_pol
 	};
 	for (enum led_owner owner = LED_OWNER_IMU; owner < LED_OWNER_COUNT; ++owner) {
 		view->event_remaining_ms[owner] = e->events[owner].present ? remaining(now_ms, e->events[owner].expires_ms) : 0;
-		if (e->active_event.present && e->active_owner == owner) {
-			uint32_t active_remaining = remaining(now_ms, e->active_event.expires_ms);
+		if (e->active_event.base.present && e->active_owner == owner) {
+			uint32_t active_remaining = remaining(now_ms, e->active_event.base.expires_ms);
 			if (active_remaining > view->event_remaining_ms[owner]) {
 				view->event_remaining_ms[owner] = active_remaining;
 			}
@@ -882,8 +905,8 @@ void led_engine_view(const struct led_engine *e, uint32_t now_ms, struct led_pol
 		view->ota_active |= e->owners[owner].ota_active || e->owners[owner].semantic == LED_OTA_ACTIVE;
 		view->heated_active |= e->owners[owner].heated_active || e->owners[owner].semantic == LED_HEATED_ACTIVE;
 	}
-	if (e->button_event.present) {
-		uint32_t button_remaining = remaining(now_ms, e->button_event.expires_ms);
+	if (e->button_event.base.present) {
+		uint32_t button_remaining = remaining(now_ms, e->button_event.base.expires_ms);
 		if (button_remaining > view->event_remaining_ms[LED_OWNER_SYSTEM]) {
 			view->event_remaining_ms[LED_OWNER_SYSTEM] = button_remaining;
 		}
@@ -918,7 +941,7 @@ enum led_preview_result led_engine_preview(
 		for (enum led_owner owner = LED_OWNER_IMU; owner < LED_OWNER_COUNT; ++owner) {
 			if (e->owners[owner].fault != LED_FAULT_NONE
 				|| (e->owners[owner].protection_record && !due(now_ms, e->owners[owner].protection_expires_ms))
-				|| (e->events[owner].present && !event_expired(&e->events[owner], now_ms))) {
+				|| (e->events[owner].present && !pending_expired(&e->events[owner], now_ms))) {
 				result = LED_PREVIEW_BUSY;
 				break;
 			}
@@ -926,7 +949,7 @@ enum led_preview_result led_engine_preview(
 		if (e->identify_active && !due(now_ms, e->identify_origin_ms + 6000)) {
 			result = LED_PREVIEW_BUSY;
 		}
-		if (e->active_event.present && !event_expired(&e->active_event, now_ms)) {
+		if (e->active_event.base.present && !active_expired(&e->active_event, now_ms)) {
 			result = LED_PREVIEW_BUSY;
 		}
 	}

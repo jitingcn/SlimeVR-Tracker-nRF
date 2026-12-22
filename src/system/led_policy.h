@@ -8,11 +8,11 @@ struct led_owner_state {
 	uint32_t revision;
 	uint32_t origin_ms;
 	uint32_t identity;
-	enum led_semantic semantic;
-	enum led_semantic terminal;
-	enum led_fault_kind fault;
 	uint32_t protection_id;
 	uint32_t protection_expires_ms;
+	uint8_t semantic;
+	uint8_t terminal;
+	uint8_t fault;
 	bool maintenance;
 	bool ota_active;
 	bool heated_active;
@@ -24,11 +24,18 @@ struct led_pending_event {
 	uint32_t event_id;
 	uint32_t occurred_ms;
 	uint32_t expires_ms;
-	uint32_t origin_ms;
 	uint32_t identity;
-	uint32_t button_count; /* zero for ordinary command/result events */
-	enum led_semantic semantic;
+	uint8_t semantic;
 	bool present;
+};
+struct led_button_event {
+	struct led_pending_event base;
+	uint32_t button_count;
+};
+struct led_active_event {
+	struct led_pending_event base;
+	uint32_t origin_ms;
+	uint32_t button_count; /* zero for ordinary command/result events */
 	bool playing;
 	bool illuminated;
 };
@@ -37,9 +44,9 @@ struct led_engine {
 	struct led_pending_event events[LED_OWNER_COUNT];
 	/* One displayed result is separate from one pending slot per owner. Equal
 	 * class arrivals cannot destroy a currently visible finite envelope. */
-	struct led_pending_event active_event;
+	struct led_active_event active_event;
 	/* One whole count train, not one queued event per physical click. */
-	struct led_pending_event button_event;
+	struct led_button_event button_event;
 	uint32_t button_generation;
 	uint32_t button_submitted_generation;
 	uint32_t button_hold_retired_generation;
@@ -49,22 +56,7 @@ struct led_engine {
 	uint32_t last_ack_ms[LED_OWNER_COUNT];
 	uint32_t last_input_ms[LED_OWNER_COUNT];
 	uint32_t last_input_request_id[LED_OWNER_COUNT];
-	bool ack_seen[LED_OWNER_COUNT];
-	bool input_seen[LED_OWNER_COUNT];
 	uint32_t terminal_request_id[LED_OWNER_COUNT];
-	enum led_semantic terminal_request[LED_OWNER_COUNT];
-	struct led_connection_facts connection;
-	enum led_power_state power;
-	enum led_owner active_owner;
-	bool button_hold_active;
-	bool low;
-	bool low_active;
-	bool quiesced;
-	bool ready;
-	bool identify_active;
-	bool black_known;
-	bool startup_submitted;
-	bool startup_active;
 	uint32_t low_due_ms;
 	uint32_t low_origin_ms;
 	uint32_t identify_origin_ms;
@@ -79,9 +71,24 @@ struct led_engine {
 	struct led_preview_record preview;
 	uint32_t preview_generation;
 	uint32_t console_session;
-	bool preview_started;
 	uint32_t preview_play_origin_ms;
+	bool preview_started;
 #endif
+	uint16_t ack_seen_mask;
+	uint16_t input_seen_mask;
+	uint8_t terminal_request[LED_OWNER_COUNT];
+	struct led_connection_facts connection;
+	uint8_t power;
+	uint8_t active_owner;
+	bool button_hold_active;
+	bool low;
+	bool low_active;
+	bool quiesced;
+	bool ready;
+	bool identify_active;
+	bool black_known;
+	bool startup_submitted;
+	bool startup_active;
 };
 void led_engine_init(struct led_engine *engine, uint32_t now_ms);
 struct led_token led_engine_begin(struct led_engine *engine, enum led_owner owner, uint32_t request_id);

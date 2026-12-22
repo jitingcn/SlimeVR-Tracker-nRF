@@ -124,8 +124,8 @@ uint32_t led_button_input(void)
 {
 	k_spinlock_key_t key = k_spin_lock(&led_lock);
 	init_locked(local_ms());
-	bool changed = engine.button_hold_active || engine.button_event.present
-				 || (engine.active_event.present && engine.active_event.button_count);
+	bool changed = engine.button_hold_active || engine.button_event.base.present
+				 || (engine.active_event.base.present && engine.active_event.button_count);
 	uint32_t generation = led_engine_button_input(&engine);
 	k_spin_unlock(&led_lock, key);
 	if (changed) {
@@ -541,8 +541,8 @@ static uint32_t led_worker_step(void)
 	key = k_spin_lock(&led_lock);
 	bool shutdown = engine.quiesced;
 	bool cancelled = chosen.button_count
-		&& (!engine.active_event.present || engine.active_event.identity != chosen.identity
-			|| engine.active_event.event_id != engine.button_generation);
+		&& (!engine.active_event.base.present || engine.active_event.base.identity != chosen.identity
+			|| engine.active_event.base.event_id != engine.button_generation);
 	cancelled |= chosen.button_generation
 		&& (!engine.button_hold_active || chosen.button_generation != engine.button_generation
 			|| chosen.identity != engine.button_hold_identity);
