@@ -512,12 +512,6 @@ static uint32_t led_worker_step(void)
 			if (wrap < wait_ms) {
 				wait_ms = wrap;
 			}
-#if CONFIG_LED_NETWORK_SYNC
-			/* Receiver clock refinements do not notify the LED worker. */
-			if (wait_ms > 250) {
-				wait_ms = 250;
-			}
-#endif
 		}
 		envelope = chosen.button_count ? led_timeline_button_count(chosen.button_count, elapsed)
 									 : led_timeline_behavior(behavior, elapsed, hardware.gpio, chosen.finite);
@@ -528,6 +522,20 @@ static uint32_t led_worker_step(void)
 	if (envelope.next_ms < wait_ms) {
 		wait_ms = envelope.next_ms;
 	}
+#if CONFIG_LED_NETWORK_SYNC
+	if (chosen.network && behavior && !before_origin && color_override < 0) {
+		/* Receiver clock refinements do not notify the LED worker; relax
+		 * sync checks during long dark intervals while re-syncing before ON. */
+		uint32_t sync_cap = 250U;
+		if (envelope.value_pptt == 0 && !envelope.fading && wait_ms > 500U) {
+			uint32_t lead = wait_ms - 250U;
+			sync_cap = lead < 2000U ? lead : 2000U;
+		}
+		if (wait_ms > sync_cap) {
+			wait_ms = sync_cap;
+		}
+	}
+#endif
 	if (envelope.fading) {
 		/* Producer wakes must not shift the next absolute frame-grid deadline;
 		 * pixel BREATHE carry is spent once per successful visible slot. */

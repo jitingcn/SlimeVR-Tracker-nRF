@@ -25,6 +25,9 @@
 #include <zephyr/device.h>
 #include <zephyr/sys/util.h>
 #include <hal/nrf_spim.h>
+#if defined(CONFIG_SOC_NRF52840)
+#include <mdk/nrf52_erratas.h>
+#endif
 #include <hal/nrf_twim.h>
 #include <zephyr/drivers/clock_control/nrf_clock_control.h>
 #include <stdint.h>
@@ -230,6 +233,50 @@ int sys_interface_suspend(void)
 int sys_interface_resume(void)
 {
 	return sys_interface_action(PM_DEVICE_ACTION_RESUME);
+}
+
+void sys_interface_idle(void)
+{
+#if defined(CONFIG_SOC_NRF52840) && defined(NRF_SPIM3) && \
+	DT_NODE_HAS_STATUS_OKAY(DT_NODELABEL(spi3)) && \
+	DT_NODE_EXISTS(DT_NODELABEL(imu_spi))
+#if DT_SAME_NODE(DT_PARENT(DT_NODELABEL(imu_spi)), DT_NODELABEL(spi3)) && \
+	!SENSOR_BUS_HAS_FOREIGN_CHILD(DT_NODELABEL(spi3))
+	/* nRF52840 Errata 195: SPIM3 can draw idle current after transfers while
+	 * remaining initialized. Power-cycle SPIM3 and immediately restore its
+	 * configuration registers while disabled, leaving pins in default state. */
+	if (nrf52_errata_195() && NRF_SPIM3->ENABLE == 0U) {
+		unsigned int key = irq_lock();
+		if (NRF_SPIM3->ENABLE == 0U) {
+			uint32_t psel_sck = NRF_SPIM3->PSEL.SCK;
+			uint32_t psel_mosi = NRF_SPIM3->PSEL.MOSI;
+			uint32_t psel_miso = NRF_SPIM3->PSEL.MISO;
+			uint32_t psel_csn = NRF_SPIM3->PSEL.CSN;
+			uint32_t psel_dcx = NRF_SPIM3->PSELDCX;
+			uint32_t frequency = NRF_SPIM3->FREQUENCY;
+			uint32_t config = NRF_SPIM3->CONFIG;
+			uint32_t orc = NRF_SPIM3->ORC;
+			uint32_t rxdelay = NRF_SPIM3->IFTIMING.RXDELAY;
+			uint32_t csndur = NRF_SPIM3->IFTIMING.CSNDUR;
+			uint32_t csnpol = NRF_SPIM3->CSNPOL;
+			*(volatile uint32_t *)0x4002F004 = 1U;
+			__DSB();
+			NRF_SPIM3->PSEL.SCK = psel_sck;
+			NRF_SPIM3->PSEL.MOSI = psel_mosi;
+			NRF_SPIM3->PSEL.MISO = psel_miso;
+			NRF_SPIM3->PSEL.CSN = psel_csn;
+			NRF_SPIM3->PSELDCX = psel_dcx;
+			NRF_SPIM3->FREQUENCY = frequency;
+			NRF_SPIM3->CONFIG = config;
+			NRF_SPIM3->ORC = orc;
+			NRF_SPIM3->IFTIMING.RXDELAY = rxdelay;
+			NRF_SPIM3->IFTIMING.CSNDUR = csndur;
+			NRF_SPIM3->CSNPOL = csnpol;
+		}
+		irq_unlock(key);
+	}
+#endif
+#endif
 }
 
 // TODO: the gpio sense is weird, maybe the device will turn back on immediately after shutdown or after (attempting to) enter WOM
@@ -709,7 +756,7 @@ static bool sys_WOM(bool force, uint32_t generation)
 	LOG_INF("Configured IMU wake up GPIO");
 	LOG_INF("Powering off nRF");
 	sys_update_battery_tracker(power_battery_current_pptt(), power_battery_device_plugged());
-//	retained_update();
+	retained_update();
 	wait_for_logging();
 #if ADAFRUIT_BOOTLOADER // if using Adafruit bootloader, always skip dfu for next boot
 	sys_skip_dfu();
@@ -785,7 +832,7 @@ static bool sys_system_off(void)
 	disconnect_sensor_pins();
 #endif
 	sys_update_battery_tracker(power_battery_current_pptt(), power_battery_device_plugged());
-	// retained_update();
+	retained_update();
 	wait_for_logging();
 #if ADAFRUIT_BOOTLOADER // if using Adafruit bootloader, always skip dfu for next boot
 	sys_skip_dfu();
@@ -829,7 +876,7 @@ static bool sys_reboot_prepared(void)
 	// Set system reboot
 	LOG_INF("Rebooting nRF");
 	sys_update_battery_tracker(power_battery_current_pptt(), power_battery_device_plugged());
-//	retained_update();
+	retained_update();
 	wait_for_logging();
 #if ADAFRUIT_BOOTLOADER // if using Adafruit bootloader, always skip dfu for next boot
 	sys_skip_dfu();
@@ -985,14 +1032,46 @@ static void power_check_boot_success(int64_t boot_uptime_ms)
 	boot_success_checked = true;
 }
 
+static uint32_t power_idle_wait_ms(int64_t now_ms, int64_t next_sample_ms, bool plug_debouncing)
+{
+	int64_t wait_ms = 500;
+	if (next_sample_ms > now_ms && next_sample_ms - now_ms < wait_ms) {
+		wait_ms = next_sample_ms - now_ms;
+	}
+	if (plug_debouncing && wait_ms > 100) {
+		wait_ms = 100;
+	}
+	k_mutex_lock(&power_plan_lock, K_FOREVER);
+	if (wom_planned) {
+		int64_t wom_wait = wom_commit_at > now_ms ? wom_commit_at - now_ms : 100;
+		if (wom_wait < wait_ms) {
+			wait_ms = wom_wait;
+		}
+		if (wait_ms > 100) {
+			wait_ms = 100;
+		}
+	}
+	k_mutex_unlock(&power_plan_lock);
+	return wait_ms > 0 ? (uint32_t)wait_ms : 1U;
+}
+
 static void power_thread(void)
 {
 	static bool ota_gpregret_logged = false;
 	int battery_mV = 0;
 	int16_t battery_pptt = -1;
-#if !DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
 	int64_t next_battery_sample_ms = 0;
 	uint8_t last_battery_inputs = 0;
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
+	bool cached_charging = false;
+	bool cached_charged = false;
+	bool cached_charger_plugged = false;
+	int cached_charger_state_err = 0;
+#elif DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, stat_gpios)
+	int64_t next_stat_sample_ms = 0;
+	bool cached_stat_charging = false;
+	bool cached_stat_charged = false;
+	int cached_stat_err = -EAGAIN;
 #endif
 #if CONFIG_SENSOR_TCAL_HEATED
 #if DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, plug_gpios)
@@ -1047,8 +1126,45 @@ static void power_thread(void)
 #endif
 		int64_t now_ms = k_uptime_get();
 		bool fresh_battery_sample = true;
-#if !DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
+		uint8_t battery_inputs = usb_plugged ? 1U : 0U;
+		fresh_battery_sample = now_ms >= next_battery_sample_ms
+			|| battery_inputs != last_battery_inputs;
+		if (fresh_battery_sample)
+		{
+			next_battery_sample_ms = now_ms + 500;
+			last_battery_inputs = battery_inputs;
+			battery_pptt = read_batt_mV(&battery_mV);
+			if (battery_pptt < 0)
+				LOG_ERR("Failed to read battery voltage: %d", battery_pptt);
+			cached_charger_plugged = false;
+			cached_charging = false;
+			cached_charged = false;
+			cached_charger_state_err = battery_charger_snapshot(
+				battery_pptt >= 0, &cached_charger_plugged, &cached_charging, &cached_charged);
+		}
+		int charger_state_err = cached_charger_state_err;
+		charger_plugged = cached_charger_plugged;
+		charging = cached_charging;
+		charged = cached_charged;
+#else
+#if DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, stat_gpios)
+		bool stat_due = now_ms >= next_stat_sample_ms
+			|| usb_plugged
+			|| cached_stat_charging || cached_stat_charged
+			|| cached_stat_err != 0;
+		if (stat_due) {
+			cached_stat_charging = false;
+			cached_stat_charged = false;
+			cached_stat_err = sys_charger_snapshot(&cached_stat_charging, &cached_stat_charged);
+			next_stat_sample_ms = now_ms + 500;
+		}
+		int charger_state_err = cached_stat_err;
+		charging = cached_stat_charging;
+		charged = cached_stat_charged;
+#else
 		int charger_state_err = sys_charger_snapshot(&charging, &charged);
+#endif
 		/* A partial GPIO read can still provide presence and ADC edge evidence. */
 		bool raw_charging = charger_state_err ? chg_read() : charging;
 		bool raw_charged = charger_state_err ? stby_read() : charged;
@@ -1058,22 +1174,16 @@ static void power_thread(void)
 			|| battery_inputs != last_battery_inputs;
 		if (fresh_battery_sample)
 		{
-			/* Throttle failures too; independent input edges can sample sooner.
-			 * The power loop and its safety checks still wake every 100 ms. */
+			/* Throttle failures too; independent input edges can sample sooner. */
 			next_battery_sample_ms = now_ms + 500;
 			last_battery_inputs = battery_inputs;
 		}
-#endif
 		if (fresh_battery_sample)
 		{
 			battery_pptt = read_batt_mV(&battery_mV);
 			if (battery_pptt < 0)
 				LOG_ERR("Failed to read battery voltage: %d", battery_pptt);
 		}
-
-#if DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
-		int charger_state_err = battery_charger_snapshot(
-			battery_pptt >= 0, &charger_plugged, &charging, &charged);
 #endif
 		if (charger_state_err) {
 			charging = false;
@@ -1163,6 +1273,7 @@ static void power_thread(void)
 		/* Feed watchdog at end of each loop iteration */
 		watchdog_feed(WDT_CHANNEL_POWER);
 
-		(void)k_sem_take(&power_wake_sem, K_MSEC(100));
+		(void)k_sem_take(&power_wake_sem,
+			K_MSEC(power_idle_wait_ms(now_ms, next_battery_sample_ms, plug_state_debouncing)));
 	}
 }

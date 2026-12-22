@@ -23,11 +23,12 @@ connection = (ROOT / "src/connection/connection.c").read_text()
 connection_source = extract_block(connection, r"^void connection_update_battery\([^;{]*\)\s*\{")
 
 def function(source, name):
-    return extract_block(source, rf"^(?:static )?(?:int|bool|void) {re.escape(name)}\([^;\n]*\)\s*\{{")
+    return extract_block(source, rf"^(?:static )?(?:uint32_t|int|bool|void) {re.escape(name)}\([^;\n]*\)\s*\{{")
 
 feedback = "\n".join([
     function(power, "vbus_read"),
     function(power, "vin_read"),
+    function(power, "power_idle_wait_ms"),
     "#if USE_PMIC_CHARGER\n" + function(battery, "battery_sample") + "\n"
     + function(battery, "battery_charger_snapshot") + "\n#endif",
     function(system, "chg_read"),
@@ -86,7 +87,7 @@ start = power.index('\tint battery_mV =')
 end = power.index('\n#if CONFIG_SENSOR_TCAL_HEATED', start)
 locals_source = power[start:end]
 start = power.index('\t\tpower_service_requests();')
-end = power.index('\n\t}', power.index('(void)k_sem_take(&power_wake_sem, K_MSEC(100));', start))
+end = power.index('\n\t}', power.index('(void)k_sem_take(&power_wake_sem,', start))
 private_off = "\n".join(
     extract_block(power_request, rf"^(?:enum|struct) {name} \{{", semicolon=True)
     for name in ("sys_power_request", "power_request_state", "power_ota_reboot_state", "power_request_mailbox")

@@ -35,6 +35,7 @@ prefix = r'''
 #define __ASSERT_NO_MSG(x) assert(x)
 #define __ASSERT_MSG_INFO(...) assert(0)
 #define LOG_INF(...) ((void)0)
+#define LOG_DBG(...) ((void)0)
 #define USE_PMIC_CHARGER 0
 '''
 enum_start = adc.index("enum adc_gain {")

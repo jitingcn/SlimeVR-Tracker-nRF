@@ -8,15 +8,10 @@
 
 #include "power_battery.h"
 
-#if DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
-#define BATTERY_SAMPLES 24
-#define BATTERY_MIN_SAMPLES 24
-#else
 /* Keep 2.5 s initial fill (5 x 500 ms), then grow to 20 samples (10 s)
  * covering two 5 s test-mode LED breathe cycles with middle-16 averaging. */
 #define BATTERY_SAMPLES 20
 #define BATTERY_MIN_SAMPLES 5
-#endif
 #define BATTERY_PLUG_DEBOUNCE_MS 500
 #define BATTERY_PLUG_SETTLE_MS 3000
 
@@ -167,13 +162,11 @@ static bool update_battery(int16_t battery_pptt)
 		sorted_pptt[j + 1] = key;
 	}
 
-	/* Retain warmup averaging and middle-75% trimming. Once the ADC window
+	/* Retain warmup averaging and middle-75% trimming. Once the window
 	 * reaches BATTERY_MIN_SAMPLES, drop at least one extreme on each side. */
 	uint8_t trim = samples / 8;
-#if !DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
 	if (samples >= BATTERY_MIN_SAMPLES && samples < 8)
 		trim = 1;
-#endif
 	average_pptt = 0;
 	uint8_t valid_samples = 0;
 	for (uint8_t i = BATTERY_SAMPLES - samples + trim; i < BATTERY_SAMPLES - trim; i++)

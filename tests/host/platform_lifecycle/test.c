@@ -269,6 +269,10 @@ static void reset_clock(bool watchdog, nrf_clock_lfclk_t source, bool lf_enabled
 #include "watchdog_config.inc"
 static int channel_ids[WDT_CHANNEL_COUNT];
 static uint32_t channel_timeouts[WDT_CHANNEL_COUNT];
+#define WATCHDOG_FEED_MIN_INTERVAL_MS 1000
+static int64_t channel_last_feed_ms[WDT_CHANNEL_COUNT];
+static int64_t host_uptime_ms = 1000;
+static int64_t k_uptime_get(void) { return host_uptime_ms; }
 static bool watchdog_initialized;
 static int add_result, adds, feeds, last_feed;
 static uint32_t added_timeout;
@@ -756,6 +760,15 @@ int main(void)
     add_result = 0;
     assert(watchdog_register_thread(0, 1234) == 0 && feeds == 1 && last_feed == 0);
     assert(watchdog_register_thread(0, 1234) == 0 && adds == 2);
+    /* watchdog_feed throttles rapid feeds to WATCHDOG_FEED_MIN_INTERVAL_MS. */
+    watchdog_feed(0);
+    assert(feeds == 1);
+    host_uptime_ms += 999;
+    watchdog_feed(0);
+    assert(feeds == 1);
+    host_uptime_ms += 1;
+    watchdog_feed(0);
+    assert(feeds == 2 && last_feed == 0);
     watchdog_pause(0); assert(channel_ids[0] == -1);
     watchdog_resume(0); assert(added_timeout == 1234 && channel_ids[0] == 0);
     watchdog_pause(0); add_result = -ENOMEM;

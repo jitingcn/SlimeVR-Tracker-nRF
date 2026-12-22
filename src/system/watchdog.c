@@ -46,6 +46,8 @@ static int channel_ids[WDT_CHANNEL_COUNT];
 
 /* Store timeout values for pause/resume functionality */
 static uint32_t channel_timeouts[WDT_CHANNEL_COUNT];
+#define WATCHDOG_FEED_MIN_INTERVAL_MS 1000
+static int64_t channel_last_feed_ms[WDT_CHANNEL_COUNT];
 
 /* Watchdog state */
 static bool watchdog_initialized = false;
@@ -220,6 +222,7 @@ int watchdog_init(void)
 	for (int i = 0; i < WDT_CHANNEL_COUNT; i++) {
 		channel_ids[i] = -1;
 		channel_timeouts[i] = 0;  /* Will be set when registered */
+		channel_last_feed_ms[i] = -WATCHDOG_FEED_MIN_INTERVAL_MS;
 	}
 
 	const bool legacy_loader = !sys_bootloader_supports_recovery();
@@ -321,6 +324,7 @@ int watchdog_register_thread(wdt_channel_id_t channel, uint32_t timeout_ms)
 
 	/* Feed immediately after registration to reset the timeout counter */
 	task_wdt_feed(id);
+	channel_last_feed_ms[channel] = k_uptime_get();
 
 	LOG_INF("Registered %s thread with %u ms timeout (channel %d)",
 		channel_names[channel], timeout_ms, id);
@@ -330,7 +334,11 @@ int watchdog_register_thread(wdt_channel_id_t channel, uint32_t timeout_ms)
 void watchdog_feed(wdt_channel_id_t channel)
 {
 	if (watchdog_initialized && (unsigned int)channel < WDT_CHANNEL_COUNT && channel_ids[channel] >= 0) {
-		task_wdt_feed(channel_ids[channel]);
+		int64_t now = k_uptime_get();
+		if (now - channel_last_feed_ms[channel] >= WATCHDOG_FEED_MIN_INTERVAL_MS) {
+			channel_last_feed_ms[channel] = now;
+			task_wdt_feed(channel_ids[channel]);
+		}
 	}
 }
 

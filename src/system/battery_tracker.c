@@ -268,10 +268,22 @@ static void update_runtime(void)
 	retained->battery_uptime_latest = now;
 }
 
+static bool rebound_seen;
+static uint64_t rebound_deadline;
+
+#define BATTERY_TRACKER_IDLE_COMMIT_S 5
+static bool tracker_gate_valid;
+static int16_t tracker_gate_pptt;
+static int16_t tracker_gate_raw_pptt;
+static int16_t tracker_gate_result;
+static bool tracker_gate_plugged;
+static uint64_t tracker_gate_ticks;
+
 static void reset_tracker(int16_t pptt)
 {
 	update_runtime(); // update battery_runtime_sum before resetting
 	clear_pending_anomaly();
+	tracker_gate_valid = false;
 
 	retained->max_battery_pptt = pptt; // reset
 	retained->min_battery_pptt = pptt;
@@ -563,27 +575,25 @@ static bool is_tracker_valid(void)
 
 static bool startup_soc_rebound(int16_t pptt, bool plugged, int16_t *filtered_pptt)
 {
-	static bool seen;
-	static uint64_t deadline;
 	bool elevated = !plugged && is_tracker_valid() && pptt > retained->min_battery_pptt + 100;
 	uint64_t now = k_uptime_ticks();
-	if (!seen && elevated)
+	if (!rebound_seen && elevated)
 	{
 		// Give retained SOC a full sample window under the wake load.
-		deadline = now + (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * BATTERY_ANOMALY_CONFIRM_S;
+		rebound_deadline = now + (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * BATTERY_ANOMALY_CONFIRM_S;
 	}
-	seen = true;
-	if (!plugged && deadline)
+	rebound_seen = true;
+	if (!plugged && rebound_deadline)
 	{
 		// On settling, keep normal hysteresis but forget the elevated wake reading.
 		*filtered_pptt = elevated ? pptt : MAX(pptt, MIN(*filtered_pptt, retained->min_battery_pptt));
 	}
-	if (!elevated || now >= deadline)
-		deadline = 0;
-	return deadline != 0;
+	if (!elevated || now >= rebound_deadline)
+		rebound_deadline = 0;
+	return rebound_deadline != 0;
 }
 
-int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_pptt, bool plugged)
+static int16_t battery_tracker_update(int16_t pptt, int16_t unhysteretic_pptt, bool plugged, bool force)
 {
 	k_mutex_lock(&battery_tracker_lock, K_FOREVER);
 	LOG_DBG("sys_update_battery_tracker: pptt=%s%u.%02u%%, plugged=%d, tracker_valid=%d",
@@ -602,8 +612,19 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 		return pptt;
 	}
 
-	bool rebound = startup_soc_rebound(unhysteretic_pptt, plugged, &pptt);
+	int16_t orig_pptt = pptt;
 	uint64_t now = k_uptime_ticks();
+	if (!force && tracker_gate_valid && !plugged && !tracker_gate_plugged && is_tracker_valid()
+		&& rebound_seen && rebound_deadline == 0 && pending_anomaly == BATTERY_ANOMALY_NONE
+		&& orig_pptt == tracker_gate_pptt && unhysteretic_pptt == tracker_gate_raw_pptt
+		&& now - tracker_gate_ticks < (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * BATTERY_TRACKER_IDLE_COMMIT_S)
+	{
+		int16_t cached = tracker_gate_result;
+		k_mutex_unlock(&battery_tracker_lock);
+		return cached;
+	}
+
+	bool rebound = startup_soc_rebound(unhysteretic_pptt, plugged, &pptt);
 
 	if (!plugged)
 	{
@@ -711,13 +732,24 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 	if (!plugged)
 		last_unplugged_runtime = retained->battery_runtime_sum;
 	retained_update();
+	tracker_gate_valid = true;
+	tracker_gate_pptt = orig_pptt;
+	tracker_gate_raw_pptt = unhysteretic_pptt;
+	tracker_gate_result = pptt;
+	tracker_gate_plugged = plugged;
+	tracker_gate_ticks = now;
 	k_mutex_unlock(&battery_tracker_lock);
 	return pptt;
 }
 
+int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_pptt, bool plugged)
+{
+	return battery_tracker_update(pptt, unhysteretic_pptt, plugged, false);
+}
+
 void sys_update_battery_tracker(int16_t pptt, bool plugged)
 {
-	sys_update_filtered_battery_tracker(pptt, pptt, plugged);
+	battery_tracker_update(pptt, pptt, plugged, true);
 }
 
 static int16_t last_pptt = -1;

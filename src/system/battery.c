@@ -294,7 +294,7 @@ int battery_sample(void) {
 				battery_uv = battery_uv * dcp->full_ohm / dcp->output_ohm;
 			}
 			rc = battery_uv / 1000;
-			LOG_INF("raw %d ~ %d uV => %d mV\n", ddp->raw, adc_uv, rc);
+			LOG_DBG("raw %d ~ %d uV => %d mV", ddp->raw, adc_uv, rc);
 		}
 	}
 
@@ -388,10 +388,12 @@ int read_batt_mV(int* out) {
 		return rc;
 	}
 
-	/* Honor slow measurement switches while retaining the existing 200 us
-	 * minimum for boards using the binding's shorter default.
-	 */
-	k_usleep(MAX(200, DT_PROP_OR(VBATT, power_on_sample_delay_us, 200)));
+#if !USE_PMIC_CHARGER
+	/* Only wait for divider settling when a switched power GPIO is present. */
+	if (divider_config.power_gpios.port != NULL) {
+		k_usleep(MAX(200, DT_PROP_OR(VBATT, power_on_sample_delay_us, 200)));
+	}
+#endif
 
 	int batt_mV = battery_sample();
 
