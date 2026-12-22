@@ -46,3 +46,9 @@
 &spi3 {
 	cs-gpios = <&gpio0 24 GPIO_ACTIVE_LOW>;
 };
+
+/delete-node/ &pwmclock;
+
+&pwm1 {
+	status = "disabled";
+};
