@@ -26,6 +26,25 @@ config NRFX_TIMER
     bool
 config NRFX_GPPI
     bool
+config SOC_NRF52833
+    bool "nRF52833"
+config LOG
+    bool "Logging"
+    default y
+config LOG_MODE_DEFERRED
+    bool "Deferred logging"
+    default y
+    depends on LOG
+config LOG_FRONTEND
+    bool "Log frontend"
+config LOG_SPEED
+    bool "Prefer performance over size"
+    depends on LOG_MODE_DEFERRED && !LOG_FRONTEND
+config LOG_MAX_LEVEL
+    int "Maximal log level"
+    depends on LOG
+    default 4
+    range 0 4
 config UDC_BUF_POOL_SIZE
     int
 choice USBD_LOG_LEVEL_CHOICE
@@ -139,7 +158,29 @@ def main():
             count += 1
 
         header = config("defaults", {})
-        assert "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION" not in header.read_text()
+        defaults_text = header.read_text()
+        assert "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION" not in defaults_text
+        assert "#define CONFIG_LOG_SPEED 1" in defaults_text
+        assert "#define CONFIG_LOG_MAX_LEVEL 4" in defaults_text
+        nrf52833 = config("nrf52833-log-defaults", {"SOC_NRF52833": "y"}).read_text()
+        assert "CONFIG_LOG_SPEED" not in nrf52833
+        assert "#define CONFIG_LOG_MAX_LEVEL 3" in nrf52833
+        config("nrf52833-log-override", {"SOC_NRF52833": "y", "LOG_SPEED": "y", "LOG_MAX_LEVEL": 4})
+        log_off = config("log-disabled", {"LOG": "n"}).read_text()
+        assert "CONFIG_LOG_SPEED" not in log_off
+        assert "CONFIG_LOG_MAX_LEVEL" not in log_off
+        non_deferred = config("log-non-deferred", {"LOG_MODE_DEFERRED": "n"}).read_text()
+        assert "CONFIG_LOG_SPEED" not in non_deferred
+        assert "#define CONFIG_LOG_MAX_LEVEL 4" in non_deferred
+        non_deferred_833 = config("log-non-deferred-833", {"SOC_NRF52833": "y", "LOG_MODE_DEFERRED": "n"}).read_text()
+        assert "CONFIG_LOG_SPEED" not in non_deferred_833
+        assert "#define CONFIG_LOG_MAX_LEVEL 3" in non_deferred_833
+        frontend = config("log-frontend", {"LOG_FRONTEND": "y"}).read_text()
+        assert "CONFIG_LOG_SPEED" not in frontend
+        assert "#define CONFIG_LOG_MAX_LEVEL 4" in frontend
+        frontend_833 = config("log-frontend-833", {"SOC_NRF52833": "y", "LOG_FRONTEND": "y"}).read_text()
+        assert "CONFIG_LOG_SPEED" not in frontend_833
+        assert "#define CONFIG_LOG_MAX_LEVEL 3" in frontend_833
         synth = config("lfclk-synth", {"CLOCK_USE_LFXO": "n"}).read_text()
         assert "#define CONFIG_CLOCK_USE_LF_SYNTH 1" in synth
         assert "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION" not in synth
