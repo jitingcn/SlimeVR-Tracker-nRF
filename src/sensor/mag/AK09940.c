@@ -13,7 +13,7 @@ static int64_t oneshot_trigger_ms = 0;
 static bool oneshot_pending;
 static bool oneshot_failed;
 
-LOG_MODULE_REGISTER(AK09940, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(AK09940, LOG_LEVEL_INF);
 
 static int ak_set_mode(uint8_t mode)
 {

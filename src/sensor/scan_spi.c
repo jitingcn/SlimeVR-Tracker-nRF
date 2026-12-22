@@ -26,7 +26,7 @@
 
 #include "sensors.h"
 
-LOG_MODULE_REGISTER(sensor_scan_spi, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(sensor_scan_spi, LOG_LEVEL_INF);
 
 static int sensor_scan_spi_match(uint8_t reg, uint8_t id, int groups,
 	const uint8_t dev_reg[], const uint8_t dev_id[], const int dev_ids[])

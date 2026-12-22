@@ -9,7 +9,7 @@
 //#define DEBUG_RATE true
 
 #if DEBUG || DEBUG_RATE
-LOG_MODULE_REGISTER(sensor_interface, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(sensor_interface, LOG_LEVEL_INF);
 #else
 LOG_MODULE_REGISTER(sensor_interface, LOG_LEVEL_INF);
 #endif

@@ -29,7 +29,7 @@ static struct {
 	bool gyro_dominant;
 } fifo_shape;
 
-LOG_MODULE_REGISTER(LSM6DSM, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(LSM6DSM, LOG_LEVEL_INF);
 
 int lsm6dsm_init(
 	float clock_rate,
@@ -213,14 +213,18 @@ uint16_t lsm6dsm_fifo_read(uint8_t *data, uint16_t capacity_bytes)
 
 	while (capacity_bytes >= PACKET_SIZE) {
 		uint8_t status[4];
+#if defined(CONFIG_LOG) && defined(CONFIG_LOG_MAX_LEVEL) && (CONFIG_LOG_MAX_LEVEL >= LOG_LEVEL_DBG) && defined(LOG_LEVEL) && (LOG_LEVEL >= LOG_LEVEL_DBG)
 		int64_t st0 = k_uptime_ticks();
+#endif
 		err |= ssi_burst_read(SENSOR_INTERFACE_DEV_IMU, LSM6DSM_FIFO_STATUS1, status, 4);
+#if defined(CONFIG_LOG) && defined(CONFIG_LOG_MAX_LEVEL) && (CONFIG_LOG_MAX_LEVEL >= LOG_LEVEL_DBG) && defined(LOG_LEVEL) && (LOG_LEVEL >= LOG_LEVEL_DBG)
 		{
 			uint64_t st_us = k_ticks_to_us_near64(k_uptime_ticks() - st0);
 			if (st_us > 2000) {
 				LOG_DBG("Slow I2C read: %llu us (status, 4 B)", (unsigned long long)st_us);
 			}
 		}
+#endif
 		if (err) {
 			break;
 		}
@@ -271,19 +275,23 @@ uint16_t lsm6dsm_fifo_read(uint8_t *data, uint16_t capacity_bytes)
 			if (n > (uint16_t)(sizeof(raw) / 6)) {
 				n = (uint16_t)(sizeof(raw) / 6);
 			}
+#if defined(CONFIG_LOG) && defined(CONFIG_LOG_MAX_LEVEL) && (CONFIG_LOG_MAX_LEVEL >= LOG_LEVEL_DBG) && defined(LOG_LEVEL) && (LOG_LEVEL >= LOG_LEVEL_DBG)
 			int64_t d0 = k_uptime_ticks();
+#endif
 			err |= ssi_burst_read(SENSOR_INTERFACE_DEV_IMU, LSM6DSM_FIFO_DATA_OUT_L, raw, n * 6);
 			if (err) {
 				/* Earlier chunks may have popped records before the read failed. */
 				sensor_gyro_report_discontinuity();
 				return total_packets;
 			}
+#if defined(CONFIG_LOG) && defined(CONFIG_LOG_MAX_LEVEL) && (CONFIG_LOG_MAX_LEVEL >= LOG_LEVEL_DBG) && defined(LOG_LEVEL) && (LOG_LEVEL >= LOG_LEVEL_DBG)
 			{
 				uint64_t d_us = k_ticks_to_us_near64(k_uptime_ticks() - d0);
 				if (d_us > 2000) {
 					LOG_DBG("Slow I2C read: %llu us (data, %u B)", (unsigned long long)d_us, n * 6);
 				}
 			}
+#endif
 			for (uint16_t i = 0; i < n; i++) {
 				uint8_t position = (uint8_t)((tag + i) % cycle_samples);
 				bool gyro = fifo_shape.kind == DSM_FIFO_GYRO

@@ -14,7 +14,7 @@ static const float sensitivity = 1.5 / 1000; // ~1.5 mgauss/LSB -> 0.0015 G/LSB
 static uint8_t last_cfg_a = 0xff;
 static struct mag_frame_filter frame_filter;
 
-LOG_MODULE_REGISTER(LIS2MDL, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(LIS2MDL, LOG_LEVEL_INF);
 
 // CFG_REG_C: BDU always set; 4WSPI + I2C_DIS only in SPI mode
 // (I2C mode must not set I2C_DIS or it cuts off the bus)

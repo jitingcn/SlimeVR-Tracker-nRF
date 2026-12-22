@@ -33,7 +33,7 @@ static float freq_scale = 1; // ODR is scaled by INTERNAL_FREQ_FINE
 #define LSM6DSO_SHUB_XLDA_TIMEOUT_MS 80
 #define LSM6DSO_SHUB_OP_TIMEOUT_MS 20
 
-LOG_MODULE_REGISTER(LSM6DSO, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(LSM6DSO, LOG_LEVEL_INF);
 
 int lsm6dso_init(
 	float clock_rate,

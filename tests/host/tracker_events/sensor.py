@@ -259,7 +259,6 @@ static void publish_observation(sensor_loop_frame_t *frame) {
 fixture += publish_policy + 'local_rest=resting;\n' + transmit_policy + '\n}\n'
 fixture += 'static void frame_once(void) { for(unsigned iteration=0;iteration<1;iteration++) { int64_t time_begin=now_ms; sensor_loop_frame_t frame={0};\n' + acquire
 fixture += r'''
-    (void)acq_begin_ticks;
     sensor_motion_prepare(frame.sensor_epoch,now_ms);
     sensor_rest_detector_update_accel(&rest_detector,sensor_loop_avg_a,accel_actual_time);
     publish_observation(&frame);

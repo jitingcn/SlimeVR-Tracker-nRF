@@ -60,7 +60,7 @@ static bool oneshot_pending;
 static bool oneshot_failed;
 static int64_t oneshot_deadline_ms;
 
-LOG_MODULE_REGISTER(BMM150, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(BMM150, LOG_LEVEL_INF);
 
 static int read_trim_registers(void);
 static float compensate_x(int16_t mag_data_x, uint16_t data_rhall, float xy_term);

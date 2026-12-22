@@ -12,7 +12,7 @@ $(IMU_MAPPING): ../../../src/connection/connection.c extract_imu.py ../harness/p
 	mkdir -p .generated
 	python3 extract_imu.py $< $@
 
-SCAN_SOURCES := ../../../src/sensor/scan.c ../../../src/sensor/scan_spi.c \
+SCAN_SOURCES := ../../../src/sensor/scan.c ../../../src/sensor/scan_table.c ../../../src/sensor/scan_spi.c \
 	../../../src/sensor/sensors_tables.c ../../../src/sensor/sensor_none.c
 SOURCES := test_scan_removal.c $(SCAN_SOURCES)
 SCAN_HEADERS := $(wildcard zephyr/*.h zephyr/*/*.h) app_version.h fw_build_stamp.h \
@@ -50,7 +50,7 @@ PROBE_CPPFLAGS := -I../sensor_drivers -I../imu_drivers -I../../../src \
 	-include ../sensor_drivers/zephyr/kernel.h -DCONFIG_SENSOR_USE_MAGNETOMETER=1 \
 	-DCONFIG_SENSOR_DRV_ICT153XX=1 -DCONFIG_CONNECTION_RAW_COLLECTION=1
 PROBE_SOURCES := test_ext_probes.c ../sensor_drivers/host_log.c \
-	../../../src/sensor/scan_ext.c ../../../src/sensor/interface.c
+	../../../src/sensor/scan_ext.c ../../../src/sensor/scan_table.c ../../../src/sensor/interface.c
 PROBE_HEADERS := $(wildcard ../../../src/sensor/*.h ../../../src/sensor/imu/*.h) \
 	../../../src/sensor/mag/ICT153xx.h \
 	$(wildcard ../sensor_drivers/zephyr/*.h ../sensor_drivers/zephyr/*/*.h) \
@@ -110,14 +110,16 @@ test_ext_dso: $(PROBE_SOURCES) $(PROBE_HEADERS) ../sensor_drivers/test_lsm6dso.c
 		$(LDFLAGS) -Wl,--gc-sections -lm -o $@
 
 test_ext_dsv: $(PROBE_SOURCES) $(PROBE_HEADERS) ../sensor_drivers/test_lsm6dsv.c \
-		../../../src/sensor/imu/LSM6DSV.c Makefile
+		../../../src/sensor/imu/LSM6DSV.c ../../../src/sensor/imu/LSM6DSV_shub.c Makefile
 	$(CC) $(PROBE_CPPFLAGS) -DPROBE_DSV=1 $(CFLAGS) -ffunction-sections -fdata-sections \
-		$(PROBE_SOURCES) ../../../src/sensor/imu/LSM6DSV.c $(LDFLAGS) -Wl,--gc-sections -lm -o $@
+		$(PROBE_SOURCES) ../../../src/sensor/imu/LSM6DSV.c ../../../src/sensor/imu/LSM6DSV_shub.c \
+		$(LDFLAGS) -Wl,--gc-sections -lm -o $@
 
 test_ext_icm: $(PROBE_SOURCES) $(PROBE_HEADERS) ../sensor_drivers/test_icm45686.c \
-		../../../src/sensor/imu/ICM45686.c Makefile
+		../../../src/sensor/imu/ICM45686.c ../../../src/sensor/imu/ICM45686_i2cm.c Makefile
 	$(CC) $(PROBE_CPPFLAGS) -DPROBE_ICM=1 $(CFLAGS) -ffunction-sections -fdata-sections \
-		$(PROBE_SOURCES) ../../../src/sensor/imu/ICM45686.c $(LDFLAGS) -Wl,--gc-sections -lm -o $@
+		$(PROBE_SOURCES) ../../../src/sensor/imu/ICM45686.c ../../../src/sensor/imu/ICM45686_i2cm.c \
+		$(LDFLAGS) -Wl,--gc-sections -lm -o $@
 
 clean:
 	$(RM) test_full test_minimal_mixed test_minimal_group_a test_minimal_group_b $(ICM_TESTS) \

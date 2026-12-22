@@ -892,7 +892,7 @@ static int sensor_scan(void);
 static void sensor_scan_read(void);
 static void sensor_scan_write(void);
 static void sensor_scan_clear(void);
-static int sensor_init(void);
+static __noinline int sensor_init(void);
 static void sensor_loop(void);
 static struct k_thread sensor_thread_id;
 static K_THREAD_STACK_DEFINE(sensor_thread_id_stack, 2048);
@@ -2027,6 +2027,8 @@ static uint8_t set_update_time_ms(int time_ms)
 static K_SEM_DEFINE(sensor_int_sem, 0, 1);
 static uint32_t sensor_int_timeouts;
 
+static uint32_t sensor_window_ints;
+#if DEBUG
 /* Per-5s loop/pipeline diagnostics (reported at DBG). */
 static uint32_t sensor_window_iters;
 static uint32_t sensor_window_publishes;
@@ -2036,11 +2038,11 @@ static uint64_t sensor_window_wait_us;
 static uint64_t sensor_window_packets;
 static uint64_t sensor_window_acq_us;
 static uint64_t sensor_window_vqf_us;
-static uint32_t sensor_window_ints;
 static uint64_t sensor_window_acq_max_us;
 static uint64_t sensor_window_proc_max_us;
 static uint64_t sensor_window_resume_max_us;
 static uint64_t sensor_window_fifo_max_us;
+#endif
 static int64_t sensor_startup_discard_until_ms;
 static bool sensor_startup_discard_logged;
 
@@ -3029,16 +3031,20 @@ static void sensor_loop_acquire(sensor_loop_frame_t *frame)
 	int64_t temperature_sampled_at_ms = k_uptime_get();
 #endif
 	// Resume devices
+#if DEBUG
 	int64_t resume_begin_ticks = k_uptime_ticks();
+#endif
 	if (sys_interface_resume()) {
 		main_ok = false;
 		set_sensor_fault(SYS_SENSOR_FAULT_OTHER);
 		return;
 	}
+#if DEBUG
 	uint64_t resume_us = k_ticks_to_us_near64(k_uptime_ticks() - resume_begin_ticks);
 	if (resume_us > sensor_window_resume_max_us) {
 		sensor_window_resume_max_us = resume_us;
 	}
+#endif
 
 	// Trigger reconfig on sensor mode change
 	bool reconfig = last_sensor_mode != sensor_mode;
@@ -3057,12 +3063,16 @@ static void sensor_loop_acquire(sensor_loop_frame_t *frame)
 	// - At 1000Hz ODR with 100ms low power 2 update: 1000 * 0.100 = ~100 packets
 	// - With 4x oversampling at 1600Hz: effectively same as 400Hz but with 4x raw packets
 	uint8_t *rawData = sensor_fifo_raw_buffer;
+#if DEBUG
 	int64_t fifo_begin_ticks = k_uptime_ticks();
+#endif
 	frame->packets = sensor_imu->fifo_read(rawData, sizeof(sensor_fifo_raw_buffer));
+#if DEBUG
 	uint64_t fifo_us = k_ticks_to_us_near64(k_uptime_ticks() - fifo_begin_ticks);
 	if (fifo_us > sensor_window_fifo_max_us) {
 		sensor_window_fifo_max_us = fifo_us;
 	}
+#endif
 #if IMU_INT_EXISTS
 	if (sensor_fast_first_update_pending && frame->packets > 0) {
 		sensor_fast_first_update_pending = false;
@@ -3471,12 +3481,14 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 
 	bool relay_publication = tdma_profile_get() != 0;
 	if (relay_publication || send_quat_data || send_lin_accel_data || force_send_by_time) {
+#if DEBUG
 		float dq_dot = fabsf(q[0] * last_q[0] + q[1] * last_q[1] + q[2] * last_q[2] + q[3] * last_q[3]);
 		if (dq_dot > 1.0f) {
 			dq_dot = 1.0f;
 		}
 		sensor_window_fused_angle_rad += 2.0f * acosf(dq_dot);
 		sensor_window_publishes++;
+#endif
 		memcpy(last_q, q, sizeof(q));
 		memcpy(last_lin_a, lin_a, sizeof(lin_a));
 		float device_quat[4];
@@ -3573,6 +3585,7 @@ static void sensor_loop_wait(int64_t time_begin)
 			LOG_WRN("Sensor INT timeouts: %u in last %d s", sensor_int_timeouts, STATUS_INTERVAL_MS / 1000);
 			sensor_int_timeouts = 0;
 		}
+#if DEBUG
 		if (sensor_window_iters > 0) {
 			uint32_t win_s = STATUS_INTERVAL_MS / 1000;
 			LOG_DBG(
@@ -3606,6 +3619,7 @@ static void sensor_loop_wait(int64_t time_begin)
 			sensor_window_resume_max_us = 0;
 			sensor_window_fifo_max_us = 0;
 		}
+#endif
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 		if (mag_available && mag_enabled) {
 			mag_feed_hz = mag_vqf_updates_since_status * 1000.0f / (float)STATUS_INTERVAL_MS;
@@ -3654,7 +3668,9 @@ static void sensor_loop_wait(int64_t time_begin)
 	}
 
 #if IMU_INT_EXISTS
+#if DEBUG
 	int64_t wait_begin_ticks = k_uptime_ticks();
+#endif
 	if (k_sem_take(&sensor_int_sem, K_NO_WAIT) == 0) {
 		/* INT arrived while the loop was still processing: loop immediately to catch up. */
 		LOG_DBG("FIFO THS/WM/WTM triggered during loop");
@@ -3665,7 +3681,9 @@ static void sensor_loop_wait(int64_t time_begin)
 		sensor_int_timeouts++;
 		LOG_DBG("Sensor interrupt timeout (%u)", sensor_int_timeouts);
 	}
+#if DEBUG
 	sensor_window_wait_us += k_ticks_to_us_near64(k_uptime_ticks() - wait_begin_ticks);
+#endif
 #else
 	if (time_delta > sensor_update_time_ms) {
 		k_yield();
@@ -3741,9 +3759,13 @@ static void sensor_loop(void)
 			return;
 		}
 		int64_t time_begin = k_uptime_get();
+#if DEBUG
 		sensor_window_iters++;
+#endif
 		if (main_ok && sensor_calibration_imu_ready()) {
+#if DEBUG
 			int64_t proc_begin_ticks = k_uptime_ticks();
+#endif
 			sensor_loop_frame_t frame = {0};
 #if DEBUG
 			frame.loop_begin = k_uptime_ticks();
@@ -3762,18 +3784,22 @@ static void sensor_loop(void)
 				continue;
 			}
 #endif
+#if DEBUG
 			int64_t acq_begin_ticks = k_uptime_ticks();
+#endif
 			sensor_loop_acquire(&frame);
 			if (!main_ok) {
 				sensor_loop_wait(time_begin);
 				sensor_loop_leave();
 				continue;
 			}
+#if DEBUG
 			uint64_t acq_us = k_ticks_to_us_near64(k_uptime_ticks() - acq_begin_ticks);
 			sensor_window_acq_us += acq_us;
 			if (acq_us > sensor_window_acq_max_us) {
 				sensor_window_acq_max_us = acq_us;
 			}
+#endif
 			if (sensor_startup_discard_until_ms > 0 && k_uptime_get() < sensor_startup_discard_until_ms) {
 				/* Skip the gyro power-on settle transient for every IMU:
 				 * drain the FIFO but feed nothing to fusion. */
@@ -3782,7 +3808,9 @@ static void sensor_loop(void)
 					sensor_startup_discard_logged = true;
 				}
 			} else {
+#if DEBUG
 				int64_t vqf_begin_ticks = k_uptime_ticks();
+#endif
 				sensor_motion_prepare(frame.sensor_epoch, k_uptime_get());
 				if (!sensor_motion_frame_current(frame.sensor_epoch)) {
 					/* Finish the iteration and release the activity lock
@@ -3792,19 +3820,25 @@ static void sensor_loop(void)
 					continue;
 				}
 				sensor_loop_process_fifo(&frame);
+#if DEBUG
 				sensor_window_vqf_us += k_ticks_to_us_near64(k_uptime_ticks() - vqf_begin_ticks);
+#endif
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 				sensor_loop_process_mag(&frame);
 #endif
 				sensor_loop_check_packets(&frame, time_begin);
 				sensor_loop_publish(&frame);
+#if DEBUG
 				uint64_t proc_us = k_ticks_to_us_near64(k_uptime_ticks() - proc_begin_ticks);
 				sensor_window_proc_us += proc_us;
 				if (proc_us > sensor_window_proc_max_us) {
 					sensor_window_proc_max_us = proc_us;
 				}
+#endif
 			}
+#if DEBUG
 			sensor_window_packets += frame.packets;
+#endif
 		}
 
 		sensor_loop_wait(time_begin);

@@ -36,7 +36,7 @@ static bool oneshot_failed;
 static int64_t oneshot_deadline;
 static float last_temperature = NAN;
 
-LOG_MODULE_REGISTER(ICT153xx, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(ICT153xx, LOG_LEVEL_INF);
 
 static int16_t ict153xx_decode(const uint8_t *raw)
 {

@@ -206,18 +206,17 @@ void sensor_diagnostics_on_mag(const float raw[3], const float calibrated[3])
 }
 #endif
 
-void sensor_diagnostics_output(
-	const float q[4], const float lin_a[3], const float avg_a[3], float temp, bool mag_enabled
+#if defined(__GNUC__)
+__attribute__((noinline))
+#endif
+static void sensor_diagnostics_emit(
+	const float q[4], const float lin_a[3], const float avg_a[3], float temp, bool mag_enabled, int64_t elapsed_ms
 )
 {
 #if !CONFIG_SENSOR_USE_VQF || !CONFIG_SENSOR_USE_MAGNETOMETER
 	ARG_UNUSED(mag_enabled);
 #endif
-	// Debug mode output - based on accel sample count, not time interval
-	if (sensor_debug_is_active() && frame.debug_a_samples > 0) {
-		int64_t elapsed_ms;
-		if (sensor_debug_reserve_output(&elapsed_ms)) {
-			float elapsed_sec = (float)elapsed_ms / 1000.0f;
+	float elapsed_sec = (float)elapsed_ms / 1000.0f;
 
 			// Calculate average raw and calibrated data
 			float avg_raw_g[3] = {0};
@@ -333,8 +332,8 @@ void sensor_diagnostics_output(
 			);
 			{
 				uint8_t n = vqf_info.rest_event_count;
-				if (n > 8) {
-					n = 8;
+				if (n > ARRAY_SIZE(vqf_info.rest_events)) {
+					n = ARRAY_SIZE(vqf_info.rest_events);
 				}
 				if (n > 0) {
 					printk("     RestLog(%u events):", vqf_info.rest_event_count);
@@ -401,6 +400,17 @@ void sensor_diagnostics_output(
 			);
 #endif
 #endif
+}
+
+void sensor_diagnostics_output(
+	const float q[4], const float lin_a[3], const float avg_a[3], float temp, bool mag_enabled
+)
+{
+	// Debug mode output - based on accel sample count, not time interval
+	if (sensor_debug_is_active() && frame.debug_a_samples > 0) {
+		int64_t elapsed_ms;
+		if (sensor_debug_reserve_output(&elapsed_ms)) {
+			sensor_diagnostics_emit(q, lin_a, avg_a, temp, mag_enabled, elapsed_ms);
 		}
 	}
 }

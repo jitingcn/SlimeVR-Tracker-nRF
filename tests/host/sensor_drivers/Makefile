@@ -16,6 +16,7 @@ MAG_SOURCES := \
 	../../../src/sensor/mag/IST8308.c \
 	../../../src/sensor/mag/LIS2MDL.c \
 	../../../src/sensor/mag/LIS3MDL.c \
+	../../../src/sensor/mag/mmc5xxx_common.c \
 	../../../src/sensor/mag/MMC5603NJ.c \
 	../../../src/sensor/mag/MMC5983MA.c \
 	../../../src/sensor/mag/QMC5883L.c \
@@ -64,15 +65,17 @@ test_ict_identity: test_ict_identity.c ../../../src/sensor/mag/ICT153xx.c ../../
 	$(CC) $(CFLAGS) -o $@ test_ict_identity.c ../../../src/sensor/mag/ICT153xx.c \
 		../../../src/sensor/interface.c $(HOST_LOG) $(LDLIBS)
 
-test_icm45686: test_icm45686.c ../../../src/sensor/imu/ICM45686.c ../../../src/sensor/imu/ICM45686.h \
+test_icm45686: test_icm45686.c ../../../src/sensor/imu/ICM45686.c ../../../src/sensor/imu/ICM45686_i2cm.c \
+		../../../src/sensor/imu/ICM45686.h ../../../src/sensor/imu/ICM45686_internal.h \
 		../../../src/sensor/imu/icm_hires.h \
 		$(COMMON_HEADERS) $(HOST_HEADERS) $(HOST_LOG) model_ssi_io.c Makefile
-	$(CC) $(CFLAGS) -o $@ test_icm45686.c ../../../src/sensor/imu/ICM45686.c model_ssi_io.c $(HOST_LOG) $(LDLIBS)
+	$(CC) $(CFLAGS) -o $@ test_icm45686.c ../../../src/sensor/imu/ICM45686.c ../../../src/sensor/imu/ICM45686_i2cm.c model_ssi_io.c $(HOST_LOG) $(LDLIBS)
 
-test_lsm6dsv: test_lsm6dsv.c ../../../src/sensor/imu/LSM6DSV.c ../../../src/sensor/imu/LSM6DSV.h \
+test_lsm6dsv: test_lsm6dsv.c ../../../src/sensor/imu/LSM6DSV.c ../../../src/sensor/imu/LSM6DSV_shub.c \
+		../../../src/sensor/imu/LSM6DSV.h ../../../src/sensor/imu/LSM6DSV_internal.h \
 		$(ST_IO) \
 		../../../src/sensor/interface.c $(COMMON_HEADERS) $(HOST_HEADERS) $(HOST_LOG) Makefile
-	$(CC) $(CFLAGS) -o $@ test_lsm6dsv.c ../../../src/sensor/imu/LSM6DSV.c \
+	$(CC) $(CFLAGS) -o $@ test_lsm6dsv.c ../../../src/sensor/imu/LSM6DSV.c ../../../src/sensor/imu/LSM6DSV_shub.c \
 		../../../src/sensor/interface.c $(HOST_LOG) $(LDLIBS)
 
 test_qmc5883p: test_qmc5883p.c ../../../src/sensor/mag/QMC5883P.c ../../../src/sensor/mag/QMC5883P.h \

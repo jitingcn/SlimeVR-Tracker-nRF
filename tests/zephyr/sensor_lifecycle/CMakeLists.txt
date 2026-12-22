@@ -15,7 +15,8 @@ add_custom_command(
   DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/extract.py ${TRACKER}/src/sensor/sensor.c
           ${TRACKER}/src/sensor/scan.c ${TWIM}
   VERBATIM)
-target_sources(app PRIVATE src/main.c ${GENERATED}/twim_data.inc ${GENERATED}/twim_funcs.inc
+target_sources(app PRIVATE src/main.c ${TRACKER}/src/sensor/scan_table.c
+               ${GENERATED}/twim_data.inc ${GENERATED}/twim_funcs.inc
                ${GENERATED}/scan_funcs.inc ${GENERATED}/lifecycle_funcs.inc
                ${GENERATED}/sensor_loop.inc ${GENERATED}/sensor_wait.inc ${GENERATED}/sensor_suspend_heated.inc)
 target_include_directories(app PRIVATE ${GENERATED} ${TRACKER}/src)

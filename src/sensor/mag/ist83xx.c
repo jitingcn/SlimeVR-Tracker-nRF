@@ -5,7 +5,7 @@
 #include "IST8308.h"
 #include "ist83xx.h"
 
-LOG_MODULE_REGISTER(IST83xx, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(IST83xx, LOG_LEVEL_INF);
 
 int ist83xx_init(struct ist83xx_state *state, bool drive_200, float period_s, float *actual_period_s)
 {

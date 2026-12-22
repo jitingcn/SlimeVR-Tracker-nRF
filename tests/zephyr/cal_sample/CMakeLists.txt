@@ -15,6 +15,8 @@ add_custom_command(
     ${TRACKER_SOURCE_ROOT}/src/sensor/calibration/cal_sens.c
     ${TRACKER_SOURCE_ROOT}/src/sensor/calibration/bias_collect.c
     ${TRACKER_SOURCE_ROOT}/src/sensor/imu/LSM6DSV.c
+    ${TRACKER_SOURCE_ROOT}/src/sensor/imu/LSM6DSV_shub.c
+    ${TRACKER_SOURCE_ROOT}/src/sensor/imu/LSM6DSV_internal.h
     ${TRACKER_SOURCE_ROOT}/src/sensor/imu/LSM6DSO.c
     ${TRACKER_SOURCE_ROOT}/src/util.c
     ${CMAKE_CURRENT_SOURCE_DIR}/../../host/harness/python/c_extract.py

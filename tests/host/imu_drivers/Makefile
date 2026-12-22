@@ -9,14 +9,16 @@ LDLIBS += -lm
 IMU_SOURCES := \
 	../../../src/sensor/imu/icm426xx.c \
 	../../../src/sensor/imu/ICM45686.c \
+	../../../src/sensor/imu/ICM45686_i2cm.c \
 	../../../src/sensor/imu/ICM56686.c \
 	../../../src/sensor/imu/LSM6DSM.c \
 	../../../src/sensor/imu/LSM6DSO.c
-LSM6DSV_SOURCE := ../../../src/sensor/imu/LSM6DSV.c
+LSM6DSV_SOURCES := ../../../src/sensor/imu/LSM6DSV.c ../../../src/sensor/imu/LSM6DSV_shub.c
 LSM6DSM_SOURCE := ../../../src/sensor/imu/LSM6DSM.c
 
-IMU_HEADERS := $(filter-out %/icm426xx.h,$(IMU_SOURCES:.c=.h)) \
+IMU_HEADERS := $(filter-out %/icm426xx.h %/ICM45686_i2cm.h,$(IMU_SOURCES:.c=.h)) \
 	../../../src/sensor/imu/ICM42686.h ../../../src/sensor/imu/ICM42688.h \
+	../../../src/sensor/imu/ICM45686_internal.h ../../../src/sensor/imu/LSM6DSV_internal.h \
 	../../../src/sensor/imu/icm_hires.h ../../../src/sensor/imu/icm426xx_io.h \
 	../../../src/sensor/imu/icm426xx_odr.h \
 	../../../src/sensor/imu/lsm6dsx_select.h ../../../src/sensor/imu/lsm6dsx_io.h
@@ -38,8 +40,8 @@ check: test_imu_odr test_imu_io test_lsm6dsm_fifo test_imu_selectors
 test_imu_odr: test_imu_odr.c host_stubs.c $(IMU_SOURCES) $(IMU_HEADERS) $(COMMON_HEADERS) $(HOST_HEADERS) Makefile
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_imu_odr.c host_stubs.c $(IMU_SOURCES) $(LDLIBS)
 
-test_imu_io: test_imu_io.c host_stubs.c $(IMU_SOURCES) $(LSM6DSV_SOURCE) $(LSM6DSV_SOURCE:.c=.h) $(IMU_HEADERS) $(COMMON_HEADERS) $(HOST_HEADERS) Makefile
-	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_imu_io.c host_stubs.c $(IMU_SOURCES) $(LSM6DSV_SOURCE) $(LDLIBS)
+test_imu_io: test_imu_io.c host_stubs.c $(IMU_SOURCES) $(LSM6DSV_SOURCES) ../../../src/sensor/imu/LSM6DSV.h $(IMU_HEADERS) $(COMMON_HEADERS) $(HOST_HEADERS) Makefile
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ test_imu_io.c host_stubs.c $(IMU_SOURCES) $(LSM6DSV_SOURCES) $(LDLIBS)
 
 test_lsm6dsm_fifo: test_lsm6dsm_fifo.c host_stubs.c $(LSM6DSM_SOURCE) $(IMU_HEADERS) $(COMMON_HEADERS) $(HOST_HEADERS) Makefile
 	$(CC) $(CFLAGS) -fsanitize=undefined,float-cast-overflow -fno-sanitize-recover=all $(LDFLAGS) -o $@ test_lsm6dsm_fifo.c host_stubs.c $(LSM6DSM_SOURCE) $(LDLIBS)

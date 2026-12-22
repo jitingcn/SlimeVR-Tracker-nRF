@@ -70,7 +70,7 @@ static bool oneshot_failed;
 static struct mag_frame_filter frame_filter;
 static int64_t temperature_refresh_ms;
 
-LOG_MODULE_REGISTER(BMM350, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(BMM350, LOG_LEVEL_INF);
 
 static int32_t bmm3_sign_extend(uint32_t value, uint8_t bits)
 {

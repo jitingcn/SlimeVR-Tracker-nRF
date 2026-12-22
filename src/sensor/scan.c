@@ -24,151 +24,90 @@
 #include <zephyr/types.h>
 #include <zephyr/drivers/i2c.h>
 
+#include "scan_table.h"
 #if defined(CONFIG_SENSOR_DRV_ICT153XX)
 #include "mag/ICT153xx.h"
 #include "sensors_enum.h"
 #endif
 
-#define SCAN_ADDR_START 8
-/* Include high 7-bit addrs (e.g. QMC6309 0x7C); 0x7F is "ignored" sentinel elsewhere. */
-#define SCAN_ADDR_STOP 0x7E
-
 LOG_MODULE_REGISTER(sensor_scan, LOG_LEVEL_INF);
 
-// Any address out of range (00, 7f, etc.) will search all addresses, otherwise it will check provided address and register first
-
-int sensor_scan_i2c(struct i2c_dt_spec *i2c_dev, uint8_t *i2c_dev_reg, int dev_addr_count, const uint8_t dev_addr[], const uint8_t dev_reg[], const uint8_t dev_id[], const int dev_ids[])
+static void scan_i2c_pre_addr(void *ctx, uint16_t addr)
 {
-	if (i2c_dev->addr >= 0x7F) // ignoring device
-	{
-//		i2c_dev->addr = 0xFF; // no device found, mark as ignored
+	const struct device *dev = ctx;
+	/* AN-000364: in I2C mode after power-up, ICM-45686 may NACK the first
+	 * transaction, so issue a dummy read on each address before probing. */
+	uint8_t dummy;
+	i2c_reg_read_byte(dev, addr, 0x00, &dummy);
+}
+
+static int scan_i2c_probe_reg(
+	void *ctx, uint16_t addr, uint8_t reg, uint8_t preferred_reg, int id_cnt,
+	const uint8_t *dev_id_slice, const int *dev_ids_slice, int *matched_id
+)
+{
+	const struct device *dev = ctx;
+	bool ict_probe = false;
+#if defined(CONFIG_SENSOR_DRV_ICT153XX)
+	/* Match the complete table row: IMU and magnetometer enum values overlap. */
+	ict_probe = addr == ICT153XX_I2C_ADDR && reg == ICT153XX_MANU_ID && id_cnt == 1
+		&& dev_id_slice[0] == ICT153XX_MANU_ID_VALUE && dev_ids_slice[0] == MAG_ICT153XX;
+#endif
+	/* A retained legacy 0x1E probe must not identify ICT magnetic data as another chip. */
+	if (!(preferred_reg == 0xFF || preferred_reg == reg
+		  || (ict_probe && (preferred_reg == 0x0A || preferred_reg == 0x0F || preferred_reg == 0x4F)))) {
+		return 0;
+	}
+
+	uint8_t id = 0;
+	int err;
+	LOG_DBG("Scanning register: 0x%02X", reg);
+	if (reg == 0x40 && addr >= 0x10 && addr <= 0x13) { /* edge case for BMM150 */
+		err = i2c_reg_write_byte(dev, addr, 0x4B, 0x01); /* BMM150 needs power control enabled */
+		if (err) {
+			return -1;
+		}
+		LOG_DBG("Power up BMM150");
+		k_msleep(2); /* BMM150 start-up */
+	}
+	if (reg == 0x00 && addr >= 0x14 && addr <= 0x17) { /* edge case for BMM350 */
+		uint8_t buf[3] = {0};
+		err = i2c_burst_read(dev, addr, reg, buf, 3); /* BMM350 has two dummy bytes on read */
+		id = buf[2];
+	} else {
+		err = i2c_reg_read_byte(dev, addr, reg, &id);
+	}
+	LOG_DBG("Read value: 0x%02X", id);
+	if (err) {
 		return -1;
 	}
 
-	const struct device *dev = i2c_dev->bus;
-
-	uint16_t addr = 0;
-
-	int addr_index = 0;
-	int reg_index = 0;
-	int id_index = 0;
-	int found_id = 0;
-
-	for (int i = 0; i < dev_addr_count; i++)
-	{
-		int addr_count = dev_addr[addr_index];
-		int reg_count = dev_reg[reg_index];
-		int id_count = dev_id[id_index];
-		addr_index++;
-		reg_index++;
-		id_index++;
-		for (int j = 0; j < addr_count; j++)
-		{
-			addr = dev_addr[addr_index + j];
-//			if (i2c_dev->addr >= SCAN_ADDR_START && i2c_dev->addr <= SCAN_ADDR_STOP && addr < i2c_dev->addr)
-			if (i2c_dev->addr >= SCAN_ADDR_START && i2c_dev->addr <= SCAN_ADDR_STOP && addr != i2c_dev->addr)
-				continue; // if an address was provided try to scan it first
-			LOG_DBG("Scanning address: 0x%02X", addr);
-
-			// The first read on ICM-45686 can fail, so perform a dummy read on each address first
-			/* AN-000364
-			 * In I2C mode, after chip power-up, the host should perform one retry
-			 * on the very first I2C transaction if it receives a NACK
-			 */
-			uint8_t dummy;
-			i2c_reg_read_byte(dev, addr, 0x00, &dummy);
-
-			int id_cnt = id_count;
-			int id_ind = id_index;
-			int fnd_id = found_id;
-			for (int k = 0; k < reg_count; k++)
-			{
-				uint8_t reg = dev_reg[reg_index + k];
-				bool ict_probe = false;
+	for (int l = 0; l < id_cnt; l++) {
+		if (id == dev_id_slice[l]) {
 #if defined(CONFIG_SENSOR_DRV_ICT153XX)
-				// Match the complete table row: IMU and magnetometer enum values overlap.
-				ict_probe = addr == ICT153XX_I2C_ADDR && reg == ICT153XX_MANU_ID && id_cnt == 1
-					&& dev_id[id_ind] == ICT153XX_MANU_ID_VALUE && dev_ids[fnd_id] == MAG_ICT153XX;
-#endif
-				// A retained legacy 0x1E probe must not identify ICT magnetic data as another chip.
-				if (id_cnt > 0 && (*i2c_dev_reg == 0xFF || *i2c_dev_reg == reg
-					|| (ict_probe && (*i2c_dev_reg == 0x0A || *i2c_dev_reg == 0x0F || *i2c_dev_reg == 0x4F))))
-				{
-					uint8_t id = 0;
-					int err;
-					LOG_DBG("Scanning register: 0x%02X", reg);
-					if (reg == 0x40 && addr >= 0x10 && addr <= 0x13) // edge case for BMM150
-					{
-						err = i2c_reg_write_byte(dev, addr, 0x4B, 0x01); // BMM150 cannot read chip id without power control enabled
-						if (err)
-							break;
-						LOG_DBG("Power up BMM150");
-						k_msleep(2); // BMM150 start-up
-					}
-					if (reg == 0x00 && addr >= 0x14 && addr <= 0x17) // edge case for BMM350
-					{
-						uint8_t buf[3] = {0};
-						err = i2c_burst_read(dev, addr, reg, buf, 3); // BMM350 has two dummy bytes on read
-						id = buf[2];
-					}
-					else
-					{
-						err = i2c_reg_read_byte(dev, addr, reg, &id);
-					}
-					LOG_DBG("Read value: 0x%02X", id);
-					if (err) {
-						break;
-					}
-					for (int l = 0; l < id_cnt; l++)
-					{
-						if (id == dev_id[id_ind + l])
-						{
-#if defined(CONFIG_SENSOR_DRV_ICT153XX)
-							if (ict_probe)
-							{
-								uint8_t chip_id = 0;
-								if (i2c_reg_read_byte(dev, addr, ICT153XX_CHIP_ID, &chip_id)
-									|| chip_id != ICT153XX_CHIP_ID_VALUE)
-									break;
-							}
-#endif
-							i2c_dev->addr = addr;
-							*i2c_dev_reg = reg;
-							LOG_INF("Valid device found at address: 0x%02X (register: 0x%02X, value: 0x%02X)", addr, reg, id);
-							return dev_ids[fnd_id + l];
-						}
-					}
-				}
-				id_ind += id_cnt;
-				fnd_id += id_cnt;
-				if (k + 1 < reg_count)
-				{
-					id_cnt = dev_id[id_ind];
-					id_ind++;
+			if (ict_probe) {
+				uint8_t chip_id = 0;
+				if (i2c_reg_read_byte(dev, addr, ICT153XX_CHIP_ID, &chip_id)
+					|| chip_id != ICT153XX_CHIP_ID_VALUE) {
+					break;
 				}
 			}
-		}
-		addr_index += addr_count;
-		reg_index += reg_count;
-		id_index += id_count;
-		found_id += id_count;
-		for (int j = 1; j < reg_count; j++)
-		{
-			id_count = dev_id[id_index];
-			id_index++;
-			id_index += id_count;
-			found_id += id_count;
+#endif
+			LOG_INF("Valid device found at address: 0x%02X (register: 0x%02X, value: 0x%02X)", addr, reg, id);
+			*matched_id = dev_ids_slice[l];
+			return 1;
 		}
 	}
+	return 0;
+}
 
-	if ((i2c_dev->addr >= SCAN_ADDR_START && i2c_dev->addr <= SCAN_ADDR_STOP) || *i2c_dev_reg != 0xFF) // preferred address or register failed, try again with full scan
-	{
-		LOG_WRN("No device found at address: 0x%02X", i2c_dev->addr);
-		i2c_dev->addr = 0;
-		*i2c_dev_reg = 0xFF;
-		return sensor_scan_i2c(i2c_dev, i2c_dev_reg, dev_addr_count, dev_addr, dev_reg, dev_id, dev_ids);
-	}
-
-	i2c_dev->addr = 0xFF; // no device found, mark as ignored
-	return -1;
+int sensor_scan_i2c(
+	struct i2c_dt_spec *i2c_dev, uint8_t *i2c_dev_reg, int dev_addr_count,
+	const uint8_t dev_addr[], const uint8_t dev_reg[], const uint8_t dev_id[], const int dev_ids[]
+)
+{
+	return sensor_scan_table_walk(
+		&i2c_dev->addr, i2c_dev_reg, dev_addr_count, dev_addr, dev_reg, dev_id, dev_ids,
+		scan_i2c_pre_addr, scan_i2c_probe_reg, (void *)i2c_dev->bus
+	);
 }

@@ -35,7 +35,10 @@ if not match:
 (dest / 'twim_funcs.inc').write_text(pieces(twim, [
     'i2c_nrfx_twim_exclusive_access_acquire', 'i2c_nrfx_twim_exclusive_access_release',
     'i2c_nrfx_twim_transfer', 'event_handler']))
-(dest / 'scan_funcs.inc').write_text(function(scan, 'sensor_scan_i2c'))
+(dest / 'scan_funcs.inc').write_text(
+    '#include "sensor/scan_table.h"\n\n'
+    + pieces(scan, ['scan_i2c_pre_addr', 'scan_i2c_probe_reg', 'sensor_scan_i2c'])
+)
 (dest / 'lifecycle_funcs.inc').write_text(pieces(sensor, [
     'sensor_life_mark_idle', 'sensor_life_mark_busy', 'sensor_lifecycle_lock_take', 'sensor_activity_quiesce',
     'sensor_output_ready',

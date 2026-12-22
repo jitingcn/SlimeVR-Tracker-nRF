@@ -13,7 +13,7 @@ static bool oneshot_pending;
 static bool oneshot_failed;
 static int64_t oneshot_deadline_ms;
 
-LOG_MODULE_REGISTER(LIS3MDL, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(LIS3MDL, LOG_LEVEL_INF);
 
 static uint8_t lis3_burst_addr(uint8_t reg)
 {
