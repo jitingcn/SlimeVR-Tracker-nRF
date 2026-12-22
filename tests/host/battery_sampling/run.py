@@ -99,8 +99,8 @@ private_off += "\n" + function(power, "sys_battery_dock_system_off")
 private_off += "\n" + function(power, "power_service_requests")
 iteration = 'static void power_iteration(void) {\n' + power[start:end] + '\n}'
 main_source = (ROOT / "src/main.c").read_text()
-boot_start = main_source.index("\n#if USER_SHUTDOWN_ENABLED\n")
-boot_end = main_source.index("\n\tif (!booting_from_shutdown)", boot_start)
+boot_start = main_source.rindex("\n#if USER_SHUTDOWN_ENABLED\n")
+boot_end = main_source.index("\n\tsys_reset_mode(reset_mode);", boot_start)
 boot_policy = "static void boot_shutdown_check(void) {\n" + main_source[boot_start:boot_end] + "\n}"
 
 with tempfile.TemporaryDirectory(prefix='tracker-battery-sampling-') as directory:
@@ -135,15 +135,16 @@ with tempfile.TemporaryDirectory(prefix='tracker-battery-sampling-') as director
             str(HERE / 'test.c'), '-o', str(binary)]
         subprocess.run(compile_command, check=True)
         scenarios = ['cadence', 'filter', 'warmup', 'runtime',
-                     'outlier', 'failure', 'dock', 'low', 'sub_percent', 'debounce',
+                     'outlier', 'single_spike_large', 'sustained_step_large',
+                     'opposite_spikes', 'failure', 'dock', 'low', 'sub_percent', 'debounce',
                      'feedback_unknown', 'feedback_charge', 'feedback_low']
         scenarios += ['feedback_pulses', 'feedback_presence', 'poweroff']
         if pmic:
             scenarios += ['feedback_pmic_freshness']
         if not pmic:
-            scenarios += ['edges', 'settle', 'feedback_partial', 'feedback_partial_charge',
-                          'feedback_partial_boot_chg', 'feedback_partial_boot_stby',
-                          'feedback_partial_edges']
+            scenarios += ['breathe_ripple', 'edges', 'settle', 'feedback_partial',
+                          'feedback_partial_charge', 'feedback_partial_boot_chg',
+                          'feedback_partial_boot_stby', 'feedback_partial_edges']
         if board:
             scenarios = ['feedback_chg_only'] if chg_only else [
                 'feedback_board', 'feedback_board_errors', 'feedback_board_initfail',

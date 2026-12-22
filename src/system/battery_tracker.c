@@ -43,9 +43,74 @@ static const int32_t default_battery_pptt_curve[18] = {
 	6900, 7300, 7600, 7900, 8200, 8500, 8700, 9000, 9200
 };
 
+/* Anomaly gates operate on the default capacity curve (nearly uniform in voltage
+ * across both 95%-30% and 30%-5% segments) with raw pptt floors/caps and a
+ * confirmation window exceeding the 10 s ADC filter window. */
+#define BATTERY_REBOUND_MIN_RAW_PPTT 100
+#define BATTERY_REBOUND_CAL_PPTT 300
+#define BATTERY_DROP_MIN_RAW_PPTT 100
+#define BATTERY_DROP_MAX_RAW_PPTT 300
+#define BATTERY_DROP_CAL_PPTT 200
+#define BATTERY_ANOMALY_CONFIRM_S 15
+
+enum battery_anomaly {
+	BATTERY_ANOMALY_NONE = 0,
+	BATTERY_ANOMALY_DROP,
+	BATTERY_ANOMALY_REBOUND,
+};
+
+static enum battery_anomaly pending_anomaly = BATTERY_ANOMALY_NONE;
+static uint64_t pending_anomaly_since = 0;
+
+static void clear_pending_anomaly(void)
+{
+	pending_anomaly = BATTERY_ANOMALY_NONE;
+	pending_anomaly_since = 0;
+}
+
+static bool confirm_anomaly(enum battery_anomaly kind, uint64_t now)
+{
+	if (pending_anomaly != kind)
+	{
+		pending_anomaly = kind;
+		pending_anomaly_since = now;
+		return false;
+	}
+	return now - pending_anomaly_since >= (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * BATTERY_ANOMALY_CONFIRM_S;
+}
+
 static bool battery_pptt_is_valid(int16_t pptt)
 {
 	return pptt >= 0 && pptt <= 10000;
+}
+
+static int32_t default_curve_pptt(int16_t pptt)
+{
+	if (pptt <= 0)
+		return 0;
+	if (pptt >= 10000)
+		return 10000;
+
+	uint8_t interval_id = (uint8_t)(pptt / 500);
+	int32_t pb = (interval_id > 0 && interval_id <= ARRAY_SIZE(default_battery_pptt_curve))
+		? default_battery_pptt_curve[interval_id - 1] : (int32_t)interval_id * 500;
+	int32_t pa = (interval_id < ARRAY_SIZE(default_battery_pptt_curve))
+		? default_battery_pptt_curve[interval_id] : (int32_t)(interval_id + 1) * 500;
+	return (int32_t)(pptt % 500) * (pa - pb) / 500 + pb;
+}
+
+static bool soc_is_rebound_anomaly(int16_t pptt, int16_t min_pptt)
+{
+	return pptt > min_pptt + BATTERY_REBOUND_MIN_RAW_PPTT
+		&& default_curve_pptt(pptt) > default_curve_pptt(min_pptt) + BATTERY_REBOUND_CAL_PPTT;
+}
+
+static bool soc_is_drop_anomaly(int16_t pptt, int16_t min_pptt)
+{
+	if (pptt >= min_pptt - BATTERY_DROP_MIN_RAW_PPTT)
+		return false;
+	return pptt < min_pptt - BATTERY_DROP_MAX_RAW_PPTT
+		|| default_curve_pptt(min_pptt) - default_curve_pptt(pptt) > BATTERY_DROP_CAL_PPTT;
 }
 
 static int32_t get_battery_curve_point(size_t index)
@@ -186,6 +251,7 @@ static void update_runtime(void)
 static void reset_tracker(int16_t pptt)
 {
 	update_runtime(); // update battery_runtime_sum before resetting
+	clear_pending_anomaly();
 
 	retained->max_battery_pptt = pptt; // reset
 	retained->min_battery_pptt = pptt;
@@ -270,7 +336,7 @@ static void update_tracker(int16_t pptt)
 	}
 
 	uint64_t runtime = retained->battery_runtime_sum - retained->battery_runtime_saved;
-	if (runtime < CONFIG_SYS_CLOCK_TICKS_PER_SEC * 60 * 5)
+	if (runtime < (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * 60 * 5)
 		return;
 	if (!write_interval(boundary / 500, runtime))
 	{
@@ -461,8 +527,8 @@ static bool startup_soc_rebound(int16_t pptt, bool plugged, int16_t *filtered_pp
 	uint64_t now = k_uptime_ticks();
 	if (!seen && elevated)
 	{
-		// Give retained SOC one more full sample window under the wake load.
-		deadline = now + (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * 3;
+		// Give retained SOC a full sample window under the wake load.
+		deadline = now + (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * BATTERY_ANOMALY_CONFIRM_S;
 	}
 	seen = true;
 	if (!plugged && deadline)
@@ -495,17 +561,18 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 	}
 
 	bool rebound = startup_soc_rebound(unhysteretic_pptt, plugged, &pptt);
+	uint64_t now = k_uptime_ticks();
 
 	if (!plugged)
 	{
 		if (last_unplugged_pptt != pptt)
 			valid_cache_mask &= (uint8_t)~BATTERY_CACHE_REMAINING_TIME_ESTIMATE; // invalidate remaining runtime (pptt changed)
 		last_unplugged_pptt = pptt;
-		last_unplugged_time = k_uptime_ticks();
+		last_unplugged_time = now;
 		if (!rebound && last_saved_pptt == -1)
 		{
 			last_saved_pptt = pptt;
-			last_saved_time = k_uptime_ticks();
+			last_saved_time = now;
 		}
 	}
 
@@ -521,6 +588,7 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 			reset_tracker(-1);
 			update_curve(); // recalculate curve for next discharge
 		}
+		clear_pending_anomaly();
 		// If not valid, just stay in uninitialized state (will init when unplugged)
 	}
 	else if (!is_tracker_valid())
@@ -531,27 +599,47 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 	}
 	else if (rebound)
 	{
+		if (soc_is_rebound_anomaly(pptt, retained->min_battery_pptt))
+			(void)confirm_anomaly(BATTERY_ANOMALY_REBOUND, now);
+		else
+			clear_pending_anomaly();
 		update_runtime();
 	}
 	else
 	{
 		// Normal unplugged operation with valid tracker (pptt already validated >= 0)
-		if (pptt < retained->min_battery_pptt - 100) // discharge (caused by long shutdown) event
+		if (soc_is_drop_anomaly(pptt, retained->min_battery_pptt)) // discharge (caused by long shutdown) event
 		{
-			LOG_WRN("Unaccounted change to battery SOC: %.2f%% (min) -> %.2f%%", (double)retained->min_battery_pptt / 100.0, (double)pptt / 100.0);
-			update_statistics();
-			reset_tracker(pptt);
+			if (confirm_anomaly(BATTERY_ANOMALY_DROP, now))
+			{
+				LOG_WRN("Unaccounted change to battery SOC: %.2f%% (min) -> %.2f%%", (double)retained->min_battery_pptt / 100.0, (double)pptt / 100.0);
+				update_statistics();
+				reset_tracker(pptt);
+			}
+			else
+			{
+				update_runtime();
+			}
 		}
-		else if (pptt > retained->min_battery_pptt + 100) // possible charge (should not happen!) event
+		else if (soc_is_rebound_anomaly(pptt, retained->min_battery_pptt)) // possible charge (should not happen!) event
 		{
-			LOG_ERR("Abnormal change to battery SOC: %.2f%% (min) -> %.2f%%", (double)retained->min_battery_pptt / 100.0, (double)pptt / 100.0);
-			update_statistics();
-			reset_tracker(pptt);
-			update_curve(); // it is also possible for a device to have no usable charge indicators
+			if (confirm_anomaly(BATTERY_ANOMALY_REBOUND, now))
+			{
+				LOG_ERR("Abnormal change to battery SOC: %.2f%% (min) -> %.2f%%", (double)retained->min_battery_pptt / 100.0, (double)pptt / 100.0);
+				update_statistics();
+				reset_tracker(pptt);
+				update_curve(); // it is also possible for a device to have no usable charge indicators
+			}
+			else
+			{
+				update_runtime();
+			}
 		}
-		else if (last_saved_pptt != -1 && pptt < last_saved_pptt - 100 && k_uptime_ticks() - last_saved_time <= CONFIG_SYS_CLOCK_TICKS_PER_SEC * 60) // rapid "discharge" (ex. after unplugging)
+		else if (last_saved_pptt != -1 && pptt < retained->min_battery_pptt
+			&& pptt < last_saved_pptt - 100
+			&& now - last_saved_time <= (uint64_t)CONFIG_SYS_CLOCK_TICKS_PER_SEC * 60) // rapid "discharge" (ex. after unplugging)
 		{
-			uint64_t now = k_uptime_ticks();
+			clear_pending_anomaly();
 			uint64_t delta = k_ticks_to_us_floor64(now - last_saved_time);
 			LOG_INF("Rapid SOC change: %.2f%%/min (%.2f%% -> %.2f%% in %llu us)", (double)(pptt - last_saved_pptt) / 100.0 / ((double)delta / 60000000), (double)last_saved_pptt / 100.0, (double)pptt / 100.0, delta);
 			update_statistics();
@@ -561,6 +649,7 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 		}
 		else
 		{
+			clear_pending_anomaly();
 			update_tracker(pptt);
 		}
 	}
@@ -819,6 +908,7 @@ static void invalidate_tracker_history(void)
 	valid_cache_mask = 0;
 	last_unplugged_runtime = 0;
 	last_saved_pptt = -1;
+	clear_pending_anomaly();
 }
 
 void sys_battery_full_reset_begin(void)

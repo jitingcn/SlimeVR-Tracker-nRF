@@ -1026,6 +1026,50 @@ int main(int argc, char **argv)
         for (int i = 0; i < (TEST_PMIC ? 24 : 5); ++i) feed(5000);
         feed(4100);
         assert(power_battery_average_pptt() == 5000);
+    } else if (!strcmp(scenario, "single_spike_large")) {
+        /* Discharge to pin hysteresis at average + 100, then inject isolated >10% spikes. */
+        for (int i = 0; i < BATTERY_MIN_SAMPLES; ++i) feed(5200);
+        for (int i = 0; i < BATTERY_SAMPLES; ++i) feed(5000);
+        int16_t before_cur = power_battery_current_pptt();
+        assert(power_battery_average_pptt() == 5000);
+        feed(3500);
+        assert(samples == BATTERY_SAMPLES);
+        assert(power_battery_average_pptt() == 5000);
+        assert(power_battery_current_pptt() == before_cur);
+        for (int i = 0; i < 4; ++i) feed(5000);
+        assert(power_battery_average_pptt() == 5000);
+        assert(power_battery_current_pptt() == before_cur);
+        feed(6500);
+        assert(samples == BATTERY_SAMPLES);
+        assert(power_battery_average_pptt() == 5000);
+        assert(power_battery_current_pptt() == before_cur);
+    } else if (!strcmp(scenario, "sustained_step_large")) {
+        for (int i = 0; i < BATTERY_MIN_SAMPLES; ++i) feed(5000);
+        unsigned updates_before = soc_updates;
+        feed(7000);
+        assert(power_battery_average_pptt() == 5000);
+        feed(7000);
+        assert(samples == 2 && power_battery_average_pptt() == 7000);
+        unsigned updates_after_reset = soc_updates;
+        for (int i = 2; i < BATTERY_MIN_SAMPLES; ++i) feed(7000);
+        assert(samples == BATTERY_MIN_SAMPLES && power_battery_average_pptt() == 7000);
+        assert(soc_updates == updates_after_reset + 1 && updates_after_reset == updates_before + 1);
+    } else if (!strcmp(scenario, "opposite_spikes")) {
+        for (int i = 0; i < BATTERY_MIN_SAMPLES; ++i) feed(5000);
+        feed(6500);
+        feed(3500);
+        assert(samples >= BATTERY_MIN_SAMPLES);
+        assert(power_battery_average_pptt() == 5000);
+    } else if (!strcmp(scenario, "breathe_ripple")) {
+        /* 5 s LED_STYLE_BREATHE GPIO duty (4 s ON / 1 s OFF = 8 low / 2 high at 500 ms)
+         * repeats identically inside every 20-sample (10 s) window. */
+        for (int i = 0; i < BATTERY_SAMPLES; ++i)
+            feed((i % 10) < 8 ? 5000 : 5250);
+        int32_t settled = power_battery_average_pptt();
+        for (int i = 0; i < 20; ++i) {
+            feed((i % 10) < 8 ? 5000 : 5250);
+            assert(power_battery_average_pptt() == settled);
+        }
     } else if (!strcmp(scenario, "dock")) {
         tick(0);
         input_dock = true; tick(100);

@@ -265,20 +265,38 @@ static void wom_wake(const char *scenario)
     assert(fread(retained, sizeof(*retained), 1, stdin) == 1);
     uint64_t previous_runtime = retained->battery_runtime_sum;
     int16_t previous_max = retained->max_battery_pptt;
-    bool rebound = !strcmp(scenario, "wom_rebound") || !strcmp(scenario, "wom_persistent");
+    bool persistent_charge = !strcmp(scenario, "wom_persistent");
+    bool mild_rebound = !strcmp(scenario, "wom_rebound") || !strcmp(scenario, "wom_mild_persistent");
+    bool rebound = persistent_charge || mild_rebound;
+    int wake_mv = persistent_charge ? 3930 : (mild_rebound ? 3910 : 3901);
     assert(!power_battery_update_plugged_state(false, ticks));
-    feed_window(rebound ? 3910 : 3901);
+    feed_window(wake_mv);
     int16_t wake_pptt = power_battery_current_pptt();
     assert(rebound ? wake_pptt > 5756 : wake_pptt == 5686);
     assert(retained->min_battery_pptt == 5656);
     assert(retained->battery_runtime_sum == previous_runtime + ticks);
 
-    if (!strcmp(scenario, "wom_persistent")) {
-        feed_window(3910);
+    if (persistent_charge) {
+        /* Stay elevated through 17.0 s (14.5 s after first tracked sample at 2.5 s), then confirm at 17.5 s. */
+        while (ticks < 17000)
+            feed_voltage(wake_mv);
         assert(retained->max_battery_pptt == previous_max);
         assert(retained->battery_runtime_sum == previous_runtime + ticks);
-        feed_voltage(3910);
+        feed_voltage(wake_mv);
         assert(retained->max_battery_pptt == wake_pptt && retained->battery_runtime_sum == 0);
+        return;
+    }
+
+    if (!strcmp(scenario, "wom_mild_persistent")) {
+        /* A persistent +15 mV rebound stays below the charge threshold and settling back must not trigger rapid reset. */
+        while (ticks < 20000)
+            feed_voltage(wake_mv);
+        assert(retained->max_battery_pptt == previous_max);
+        assert(retained->min_battery_pptt == 5656);
+        feed_window(3895);
+        assert(power_battery_current_pptt() == 5656);
+        assert(retained->max_battery_pptt == previous_max);
+        assert(retained->min_battery_pptt == 5656);
         return;
     }
 
@@ -290,9 +308,38 @@ static void wom_wake(const char *scenario)
     if (!strcmp(scenario, "wom_rapid")) {
         feed_window(3891);
         assert(power_battery_current_pptt() == 5568);
-        assert(retained->min_battery_pptt == 5568 && retained->max_battery_pptt == 5568);
+        assert(retained->min_battery_pptt == 5568);
+        assert(retained->max_battery_pptt < 5586 && retained->max_battery_pptt >= 5568);
         assert(retained->battery_runtime_sum < ticks);
     }
+}
+
+static int real_soc_to_buck_mv(int32_t real_pptt)
+{
+    static const int32_t cal_pts[20] = {
+        0, 500, 1000, 1700, 2500, 4000, 5400, 5800, 6200, 6600,
+        6900, 7300, 7600, 7900, 8200, 8500, 8700, 9000, 9200, 10000
+    };
+    static const int32_t raw_pts[20] = {
+        0, 500, 1000, 1500, 2000, 2500, 3000, 3500, 4000, 4500,
+        5000, 5500, 6000, 6500, 7000, 7500, 8000, 8500, 9000, 10000
+    };
+    int32_t raw = 10000;
+    for (size_t i = 1; i < ARRAY_SIZE(cal_pts); ++i) {
+        if (real_pptt <= cal_pts[i]) {
+            raw = raw_pts[i - 1] + (raw_pts[i] - raw_pts[i - 1])
+                * (real_pptt - cal_pts[i - 1]) / (cal_pts[i] - cal_pts[i - 1]);
+            break;
+        }
+    }
+    for (size_t i = 1; i < ARRAY_SIZE(levels); ++i) {
+        if (raw >= (int32_t)levels[i].lvl_pptt) {
+            return (int)levels[i].lvl_mV + (int)((levels[i - 1].lvl_mV - levels[i].lvl_mV)
+                * (raw - (int32_t)levels[i].lvl_pptt)
+                / (int32_t)(levels[i - 1].lvl_pptt - levels[i].lvl_pptt));
+        }
+    }
+    return (int)levels[ARRAY_SIZE(levels) - 1].lvl_mV;
 }
 int main(int argc, char **argv)
 {
@@ -431,25 +478,134 @@ int main(int argc, char **argv)
         retained->battery_pptt_saved = 6000;
         retained->battery_runtime_sum = 3600000;
         ticks = 2500;
-        sys_update_battery_tracker(5677, false);
+        sys_update_battery_tracker(6100, false);
         assert(retained->min_battery_pptt == 5555 && retained->battery_runtime_sum == 3602500);
-        ticks += 2500;
+        ticks += 14500;
         if (!strcmp(argv[1], "rebound_charge")) {
-            sys_update_battery_tracker(5677, true);
+            sys_update_battery_tracker(6100, true);
             assert(retained->min_battery_pptt == -1);
         } else if (!strcmp(argv[1], "rebound_transient")) {
             sys_update_battery_tracker(5555, false);
             ticks += 500;
             sys_update_battery_tracker(5480, false);
-            assert(retained->min_battery_pptt == 5480 && retained->battery_runtime_sum == 3605500);
+            assert(retained->min_battery_pptt == 5480 && retained->battery_runtime_sum == 3617500);
         } else {
             assert(!strcmp(argv[1], "rebound_persistent"));
-            sys_update_battery_tracker(5677, false);
+            sys_update_battery_tracker(6100, false);
             assert(retained->min_battery_pptt == 5555);
             ticks += 500;
-            sys_update_battery_tracker(5677, false);
-            assert(retained->min_battery_pptt == 5677 && retained->battery_runtime_sum == 0);
+            sys_update_battery_tracker(6100, false);
+            assert(retained->min_battery_pptt == 6100 && retained->battery_runtime_sum == 0);
         }
+    } else if (!strcmp(argv[1], "noisy_discharge_buck")) {
+        /* 36 h discharge (100% -> 10% real) with 5 s LED ripple, +-5 mV jitter,
+         * slow +-8 mV temperature wave, and periodic -70 mV single-sample glitches. */
+        retained->max_battery_pptt = -1;
+        assert(!power_battery_update_plugged_state(false, ticks));
+        uint32_t rng = 0x12345678u;
+        const int total_steps = 36 * 3600 * 2;
+        for (int step = 0; step < total_steps; ++step) {
+            int32_t real_pptt = 10000 - (int32_t)((int64_t)step * 9000 / total_steps);
+            int mv = real_soc_to_buck_mv(real_pptt);
+            /* 12 mVpp 5 s square ripple matching LED_STYLE_BREATHE GPIO (4 s ON / 1 s OFF). */
+            if ((step % 10) < 8)
+                mv -= 12;
+            /* Slow triangle temperature drift +-8 mV across the discharge. */
+            int phase = (step / 2) % 86400;
+            int drift = phase < 43200 ? (phase * 16 / 43200 - 8) : ((86400 - phase) * 16 / 43200 - 8);
+            mv += drift;
+            /* Deterministic pseudo-Gaussian jitter (~3.5 mV RMS) via sum of 3 uniforms. */
+            int jitter = 0;
+            for (int k = 0; k < 3; ++k) {
+                rng = rng * 1664525u + 1013904223u;
+                jitter += (int)((rng >> 24) % 9u) - 4;
+            }
+            mv += jitter / 2;
+            /* Single-sample -70 mV ADC glitch every 1000 samples (~8 min). */
+            if (step > 20 && (step % 1000) == 500)
+                mv -= 70;
+            feed_voltage(mv);
+        }
+        assert(retained->max_battery_pptt >= 9500);
+        assert(retained->battery_runtime_sum >= (uint64_t)35 * 3600 * 1000);
+        for (unsigned id = 3; id <= 18; ++id)
+            assert(interval(id).cycles == 1);
+    } else if (!strcmp(argv[1], "runtime_transient_anomaly")) {
+        retained->max_battery_pptt = 7000;
+        retained->min_battery_pptt = 6000;
+        retained->battery_pptt_saved = 6500;
+        retained->battery_runtime_sum = 3600000;
+        ticks = 100000;
+        sys_update_battery_tracker(6000, false);
+        /* 10 s upward spike above rebound gate must not reset. */
+        for (int i = 0; i < 20; ++i) {
+            ticks += 500;
+            sys_update_battery_tracker(6600, false);
+        }
+        assert(retained->max_battery_pptt == 7000 && retained->min_battery_pptt == 6000);
+        ticks += 500;
+        sys_update_battery_tracker(5990, false);
+        assert(retained->max_battery_pptt == 7000 && retained->min_battery_pptt == 5990);
+        /* 10 s downward load sag below drop gate must not reset. */
+        for (int i = 0; i < 20; ++i) {
+            ticks += 500;
+            sys_update_battery_tracker(5550, false);
+        }
+        assert(retained->max_battery_pptt == 7000 && retained->min_battery_pptt == 5990);
+        ticks += 500;
+        sys_update_battery_tracker(5980, false);
+        assert(retained->max_battery_pptt == 7000 && retained->min_battery_pptt == 5980);
+        assert(retained->battery_runtime_sum == 3600000 + ticks);
+    } else if (!strcmp(argv[1], "runtime_sustained_charge")) {
+        retained->max_battery_pptt = 7500;
+        retained->min_battery_pptt = 6000;
+        retained->battery_pptt_saved = 6500;
+        retained->battery_runtime_sum = 3600000;
+        ticks = 100000;
+        sys_update_battery_tracker(6000, false);
+        ticks += 500;
+        sys_update_battery_tracker(6600, false);
+        ticks += 14500;
+        sys_update_battery_tracker(6600, false);
+        assert(retained->max_battery_pptt == 7500 && retained->min_battery_pptt == 6000);
+        ticks += 500;
+        sys_update_battery_tracker(6600, false);
+        assert(retained->max_battery_pptt == 6600 && retained->min_battery_pptt == 6600);
+        assert(retained->battery_runtime_sum == 0);
+    } else if (!strcmp(argv[1], "runtime_sustained_drop")) {
+        retained->max_battery_pptt = 7500;
+        retained->min_battery_pptt = 6000;
+        retained->battery_pptt_saved = 6500;
+        retained->battery_runtime_sum = 3600000;
+        ticks = 100000;
+        sys_update_battery_tracker(6000, false);
+        ticks += 500;
+        sys_update_battery_tracker(5650, false);
+        ticks += 14500;
+        sys_update_battery_tracker(5650, false);
+        assert(retained->max_battery_pptt == 7500 && retained->min_battery_pptt == 6000);
+        ticks += 500;
+        sys_update_battery_tracker(5650, false);
+        assert(retained->max_battery_pptt == 5650 && retained->min_battery_pptt == 5650);
+        assert(retained->battery_runtime_sum == 0);
+    } else if (!strcmp(argv[1], "low_soc_rebound_parity")) {
+        /* Below 30%, +200 raw (+560 cal > 300) still confirms a real charge reset,
+         * while +80 raw stays inside the raw floor. */
+        retained->max_battery_pptt = 4000;
+        retained->min_battery_pptt = 2500;
+        retained->battery_pptt_saved = 3000;
+        retained->battery_runtime_sum = 3600000;
+        ticks = 100000;
+        sys_update_battery_tracker(2500, false);
+        ticks += 20000;
+        sys_update_battery_tracker(2580, false);
+        assert(retained->max_battery_pptt == 4000 && retained->min_battery_pptt == 2500);
+        ticks += 500;
+        sys_update_battery_tracker(2700, false);
+        ticks += 15000;
+        sys_update_battery_tracker(2700, false);
+        assert(retained->max_battery_pptt == 2700 && retained->min_battery_pptt == 2700);
+        assert(retained->battery_runtime_sum == 0);
     } else if (!strcmp(argv[1], "curve") || !strcmp(argv[1], "curve_failure")) {
         seed(0, 300000);
         seed(1, 900000);

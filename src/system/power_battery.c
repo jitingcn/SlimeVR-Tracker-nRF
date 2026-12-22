@@ -10,10 +10,12 @@
 
 #if DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
 #define BATTERY_SAMPLES 24
+#define BATTERY_MIN_SAMPLES 24
 #else
-/* Five 500 ms ADC samples keep nominal fill near the former 24 x 100 ms.
- * Fewer independent measurements do not provide equivalent noise reduction. */
-#define BATTERY_SAMPLES 5
+/* Keep 2.5 s initial fill (5 x 500 ms), then grow to 20 samples (10 s)
+ * covering two 5 s test-mode LED breathe cycles with middle-16 averaging. */
+#define BATTERY_SAMPLES 20
+#define BATTERY_MIN_SAMPLES 5
 #endif
 #define BATTERY_PLUG_DEBOUNCE_MS 500
 #define BATTERY_PLUG_SETTLE_MS 3000
@@ -25,6 +27,7 @@ static int32_t average_pptt = -1;
 static int16_t last_pptt[BATTERY_SAMPLES - 1] = {[0 ... BATTERY_SAMPLES - 2] = -1};
 static int last_pptt_index = 0;
 static uint8_t samples = 0;
+static int16_t pending_jump_pptt = -1;
 static bool battery_low = false;
 
 static bool device_plugged = false;
@@ -42,6 +45,7 @@ static void reset_battery_filter(void)
 	memset(last_pptt, -1, sizeof(last_pptt));
 	last_pptt_index = 0;
 	samples = 0;
+	pending_jump_pptt = -1;
 	average_pptt = -1;
 	hysteresis_pptt = -1;
 }
@@ -101,13 +105,39 @@ static bool update_battery(int16_t battery_pptt)
 	if (!power_battery_pptt_is_valid(battery_pptt))
 		return false;
 
-	// Plugged state will cause a sudden change in SOC >10%, so reset the sample array
+	// Plugged state will cause a sudden change in SOC >10%, so reset the sample array.
+	// Once warmed up, require two consecutive same-direction >10% samples so an
+	// isolated ADC spike is trimmed out instead of wiping the window and hysteresis.
 	if (average_pptt >= 0 && NRFX_ABS(battery_pptt - average_pptt) > 1000)
 	{
-		if (!device_plugged)
-			LOG_INF("Change to battery SOC: %5.2f%% -> %5.2f%%", (double)average_pptt / 100.0, (double)battery_pptt / 100.0);
-		memset(last_pptt, -1, sizeof(last_pptt)); // reset array
-		samples = 1;
+		if (samples < BATTERY_MIN_SAMPLES || battery_pptt == 0)
+		{
+			if (!device_plugged)
+				LOG_INF("Change to battery SOC: %5.2f%% -> %5.2f%%", (double)average_pptt / 100.0, (double)battery_pptt / 100.0);
+			memset(last_pptt, -1, sizeof(last_pptt)); // reset array
+			last_pptt_index = 0;
+			samples = 1;
+			pending_jump_pptt = -1;
+		}
+		else if (pending_jump_pptt >= 0
+			&& ((battery_pptt > average_pptt) == (pending_jump_pptt > average_pptt)))
+		{
+			if (!device_plugged)
+				LOG_INF("Change to battery SOC: %5.2f%% -> %5.2f%%", (double)average_pptt / 100.0, (double)battery_pptt / 100.0);
+			memset(last_pptt, -1, sizeof(last_pptt)); // reset array
+			last_pptt[0] = pending_jump_pptt;
+			last_pptt_index = 1;
+			samples = 2;
+			pending_jump_pptt = -1;
+		}
+		else
+		{
+			pending_jump_pptt = battery_pptt;
+		}
+	}
+	else
+	{
+		pending_jump_pptt = -1;
 	}
 
 	// Initalize sorted array
@@ -133,12 +163,11 @@ static bool update_battery(int16_t battery_pptt)
 		sorted_pptt[j + 1] = key;
 	}
 
-	/* Retain warmup averaging and the PMIC's middle-75% rule. A full
-	 * five-sample ADC window drops both extremes (middle three), so one
-	 * isolated spike within the SOC reset threshold cannot bias the mean. */
+	/* Retain warmup averaging and middle-75% trimming. Once the ADC window
+	 * reaches BATTERY_MIN_SAMPLES, drop at least one extreme on each side. */
 	uint8_t trim = samples / 8;
 #if !DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
-	if (samples == BATTERY_SAMPLES)
+	if (samples >= BATTERY_MIN_SAMPLES && samples < 8)
 		trim = 1;
 #endif
 	average_pptt = 0;
@@ -217,7 +246,7 @@ void power_battery_feed_and_track(bool battery_pptt_valid, bool plug_signal_sett
 
 	sys_update_battery_tracker_voltage(battery_mV, device_plugged || plug_signal_settling);
 	if ((battery_pptt_valid || device_plugged) && current_battery_pptt_valid && !plug_signal_settling
-		&& (samples == BATTERY_SAMPLES || device_plugged))
+		&& (samples >= BATTERY_MIN_SAMPLES || device_plugged))
 	{
 		int16_t unhysteretic_pptt = average_pptt == hysteresis_pptt
 			? current_battery_pptt : remap_pptt(average_pptt);

@@ -194,7 +194,7 @@ static int divider_setup(void) {
 	}
 
 	if (iocp->channel == 12) { // VDDHDIV5
-		asp->oversampling = 2;
+		asp->oversampling = 5;
 		accp->acquisition_time = ADC_ACQ_TIME(ADC_ACQ_TIME_MICROSECONDS, 10);
 	}
 
