@@ -269,9 +269,9 @@ uint32_t esb_get_ping_backoff_ms(void);
 /* Receiver time is a wrapping 32768 Hz wire timestamp, including zero.
  * Availability and the local sample used for bounded waits are explicit. */
 struct esb_network_clock {
-	uint32_t receiver_ticks;
 	uint64_t local_kernel_ticks;
-	int64_t sync_age_ms;
+	uint32_t receiver_ticks;
+	int32_t sync_age_ms;
 };
 bool esb_get_network_clock(struct esb_network_clock *clock);
 

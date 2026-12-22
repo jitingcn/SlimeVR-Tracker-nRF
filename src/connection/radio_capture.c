@@ -23,6 +23,24 @@
 
 LOG_MODULE_REGISTER(radio_capture, LOG_LEVEL_INF);
 
+struct capture_record {
+	uint64_t ready_us;
+	uint64_t address_us;
+	uint64_t end_us;
+	uint64_t observed_us;
+	bool success;
+	uint8_t payload_length;
+};
+
+static atomic_t capture_enabled;
+static atomic_t ping_transaction_pending;
+static bool user_capture_active;
+static bool capture_initialized;
+static bool diagnostics_available;
+static bool rx_capture_owned;
+static bool rx_window_active;
+
+#if defined(CONFIG_TDMA_DIAGNOSTICS)
 #define CAPTURE_METRICS 3
 #define DURATION_BUCKET_US 4
 #define DURATION_BUCKETS 64
@@ -77,21 +95,11 @@ struct ping_capture_metric {
 	uint32_t outside_own_slot;
 };
 
-struct capture_record {
-	uint64_t ready_us;
-	uint64_t address_us;
-	uint64_t end_us;
-	uint64_t observed_us;
-	bool success;
-	uint8_t payload_length;
-};
-
 static struct capture_record capture_queue[CAPTURE_QUEUE_SIZE];
 static volatile uint8_t capture_head;
 static volatile uint8_t capture_tail;
 static atomic_t capture_queue_drops;
 static atomic_t capture_incomplete[CAPTURE_METRICS];
-static atomic_t capture_enabled;
 static struct capture_metric metrics[CAPTURE_METRICS];
 static struct ping_capture_metric ping_metric;
 static struct ping_capture_record ping_queue[CAPTURE_QUEUE_SIZE];
@@ -104,12 +112,6 @@ static uint16_t ping_transaction_frame_ticks;
 static uint8_t ping_transaction_slot_index;
 static uint8_t ping_transaction_slot_ticks;
 static bool ping_transaction_schedule_valid;
-static atomic_t ping_transaction_pending;
-static bool user_capture_active;
-static bool capture_initialized;
-static bool diagnostics_available;
-static bool rx_capture_owned;
-static bool rx_window_active;
 static K_MUTEX_DEFINE(capture_metrics_lock);
 
 static uint8_t metric_index(uint8_t payload_length)
@@ -161,6 +163,7 @@ static int32_t phase_percentile(const uint32_t *histogram, uint32_t count, uint3
 	}
 	return PHASE_MIN_TICKS + PHASE_BUCKETS - 1;
 }
+#endif /* CONFIG_TDMA_DIAGNOSTICS */
 
 #if defined(CONFIG_SOC_SERIES_NRF52) && defined(NRF_TIMER3)
 static nrfx_gppi_handle_t capture_conn[3];
@@ -550,6 +553,14 @@ void radio_capture_record(
 	bool transaction_start
 )
 {
+#if !defined(CONFIG_TDMA_DIAGNOSTICS)
+	ARG_UNUSED(packet_type);
+	ARG_UNUSED(payload_length);
+	ARG_UNUSED(no_ack);
+	ARG_UNUSED(attempts);
+	ARG_UNUSED(success);
+	ARG_UNUSED(transaction_start);
+#else
 	if (!radio_capture_is_enabled()) {
 		return;
 	}
@@ -614,10 +625,12 @@ void radio_capture_record(
 	capture_queue[head] = record;
 	__DMB();
 	capture_head = next;
+#endif
 }
 
 void radio_capture_process(void)
 {
+#if defined(CONFIG_TDMA_DIAGNOSTICS)
 	while (ping_tail != ping_head) {
 		uint8_t tail = ping_tail;
 		struct ping_capture_record record = ping_queue[tail];
@@ -751,10 +764,12 @@ void radio_capture_process(void)
 		}
 		k_mutex_unlock(&capture_metrics_lock);
 	}
+#endif
 }
 
 void radio_capture_print_stats(void)
 {
+#if defined(CONFIG_TDMA_DIAGNOSTICS)
 	static const char *const names[CAPTURE_METRICS] = {"len17", "len18_32", "len33_plus"};
 	for (size_t i = 0; i < CAPTURE_METRICS; i++) {
 		k_mutex_lock(&capture_metrics_lock, K_FOREVER);
@@ -800,4 +815,5 @@ void radio_capture_print_stats(void)
 		ping_start_p50, ping_start_p99, ping_end_p99,
 		ping_metric.outside_own_slot, ping_metric.crossed_slot_boundary
 	);
+#endif
 }

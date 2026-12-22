@@ -136,6 +136,7 @@ parts = [prefix, function(network_ticks, "net_ticks_to_us_ceil64"),
          function(tdma, "tdma_init"), function(tdma, "tdma_set_enabled"),
          function(tdma, "tdma_is_enabled"), function(tdma, "tdma_frame_ticks_get")]
 parts += [capture[capture.index("#define CAPTURE_METRICS"):capture.index("BUILD_ASSERT")],
+          extract_block(capture, r"^struct capture_record \{", True),
           capture[capture.index("struct capture_metric {"):capture.index("static struct capture_record capture_queue")]]
 parts += [r'''
 #define ESB_SENSOR_DATA_LEN 17
@@ -563,7 +564,7 @@ with tempfile.TemporaryDirectory(prefix="slimenrf-deadline-smoke-") as directory
         "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-variable",
         "-g", "-O1", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
         "-fno-pie", "-no-pie",
-        "-DCONFIG_CONNECTION_TDMA=1", "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
+        "-DCONFIG_CONNECTION_TDMA=1", "-DCONFIG_TDMA_DIAGNOSTICS=1", "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
         str(source), "-o", str(binary)], check=True)
     for selected in (["deadlines", "ping", "data-ping", "stall", "rollover", "capture"] if case == "all" else [case]):
         subprocess.run([str(binary), selected], check=True)

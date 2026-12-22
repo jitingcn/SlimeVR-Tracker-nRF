@@ -46,14 +46,15 @@
  *   This is the same mechanism used for PING/PONG, just at higher frequency.
  */
 
+#include "ota_bootloader.h"
 #include "esb_ota_internal.h"
 #include "esb_ota_flash.h"
-#include "ota_bootloader.h"
 #include "globals.h"
 #include "build_defines.h"
 #include "connection/esb.h"
 #include "connection/tdma.h"
 #include "connection/connection.h"
+#include "connection/relay.h"
 #include "system/power.h"
 #include "system/system.h"
 #include "system/watchdog.h"
@@ -97,26 +98,26 @@ enum ota_state {
 };
 
 struct ota_context {
-	enum ota_state state;
-	/* Hardware ownership is independent of the last wire status. */
-	bool session_started;
-	bool data_crc32_active;         /* Receiver confirmed CRC32 DATA; reject legacy 0x20 */
-	uint8_t chunk_size;             /* Fixed non-final DATA chunk size once observed */
-	uint32_t image_size;
-	uint32_t image_crc32;
-	uint16_t next_expected_seq;
-	uint32_t bytes_written;
-	uint32_t last_page_erased;      /* Last flash page address that was erased */
 	int64_t  last_data_time;        /* Timestamp of last received data */
 	int64_t  last_status_time;      /* Timestamp of last status report */
-	uint8_t  error_code;
-	uint16_t page_buf_offset;       /* Current position in page_buf */
+	uint32_t image_size;
+	uint32_t image_crc32;
+	uint32_t bytes_written;
+	uint32_t last_page_erased;      /* Last flash page address that was erased */
 	uint32_t page_buf_flash_addr;   /* Flash address this buffer maps to (staging area) */
 
 	/* Staging area: OTA data is first written to a staging area in upper flash,
 	 * then copied to the final location with interrupts disabled + reset. */
 	uint32_t staging_base;          /* Start of staging area in flash */
 	uint32_t target_flash_base;     /* Destination base address for the new firmware */
+	uint16_t next_expected_seq;
+	uint16_t page_buf_offset;       /* Current position in page_buf */
+	enum ota_state state;
+	/* Hardware ownership is independent of the last wire status. */
+	bool session_started;
+	bool data_crc32_active;         /* Receiver confirmed CRC32 DATA; reject legacy 0x20 */
+	uint8_t chunk_size;             /* Fixed non-final DATA chunk size once observed */
+	uint8_t  error_code;
 	bool is_bootloader;             /* Bootloader update via staging + MBR COPY_BL */
 };
 
@@ -133,6 +134,7 @@ static enum led_semantic ota_feedback_state;
 
 #if !CONFIG_CONNECTION_RAW_COLLECTION
 union raw_ota_scratch raw_ota_scratch;
+uint8_t raw_ota_scratch_owner;
 #endif
 
 /* ── Forward declarations ────────────────────────────────────────── */
@@ -141,7 +143,9 @@ static int ota_send_fw_info(void);
 static bool fw_info_pending;
 static int64_t fw_info_retry_time;
 static void ota_abort_reserved(void);
+#if OTA_USES_STAGING
 static struct esb_ota_page_buf ota_page_buf_view(void);
+#endif
 
 #if OTA_USE_RAM_ENGINE
 static void ota_launch_ram_engine(void);
@@ -394,6 +398,14 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 #if CONFIG_CONNECTION_RAW_COLLECTION
 	connection_stop_raw_collection();
 #endif
+	{
+		unsigned int scratch_key = irq_lock();
+		raw_ota_scratch_owner = RAW_OTA_SCRATCH_OTA;
+#if defined(CONFIG_CONNECTION_RELAY)
+		relay_release_scratch_locked();
+#endif
+		irq_unlock(scratch_key);
+	}
 	/* No reboot is prepared here. The session flag now excludes ordinary OFF,
 	 * and resolve serializes release against the power owner's physical gate. */
 	sys_ota_reboot_resolve(false);
@@ -458,6 +470,13 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 	}
 #endif /* OTA_USE_RAM_ENGINE */
 
+#if !OTA_USES_STAGING
+	LOG_ERR("OTA BEGIN: staging OTA not supported on this build");
+	ota.state = OTA_STATE_ERROR;
+	ota.error_code = OTA_STATUS_ERROR;
+	ota_send_status();
+	return -ENOTSUP;
+#else
 	if (is_bootloader) {
 		ota.staging_base = staging_base;
 		ota.page_buf_flash_addr = ota.staging_base;
@@ -495,6 +514,7 @@ static int ota_begin_impl(const uint8_t *data, size_t len, uint32_t request)
 	LOG_INF("OTA: Ready to receive %u bytes (%u packets)", image_size, total_packets);
 	ota_send_status();
 	return 0;
+#endif /* OTA_USES_STAGING */
 }
 
 int esb_ota_handle_begin(const uint8_t *data, size_t len)
@@ -509,6 +529,11 @@ int esb_ota_handle_begin(const uint8_t *data, size_t len)
 
 int esb_ota_handle_data(const uint8_t *data, size_t len)
 {
+#if !OTA_USES_STAGING
+	(void)data;
+	(void)len;
+	return -ENOTSUP;
+#else
 	if (ota.state != OTA_STATE_READY && ota.state != OTA_STATE_RECEIVING) {
 		LOG_WRN("OTA DATA: not in receiving state (state=%d)", ota.state);
 		return -EINVAL;
@@ -672,10 +697,14 @@ int esb_ota_handle_data(const uint8_t *data, size_t len)
 	}
 
 	return 0;
+#endif
 }
 
 int esb_ota_handle_verify(void)
 {
+#if !OTA_USES_STAGING
+	return -ENOTSUP;
+#else
 	/* VERIFY is meaningful only for a live, non-empty session. Never let
 	 * the zeroed idle state look like a verified zero-byte image. Repeated
 	 * VERIFY remains supported. */
@@ -740,8 +769,10 @@ int esb_ota_handle_verify(void)
 	ota_send_status();
 	k_msleep(100);
 	return 0;
+#endif
 }
 
+#if OTA_USES_STAGING
 static int ota_activate_impl(bool *admitted)
 {
 	*admitted = false;
@@ -847,15 +878,20 @@ static int ota_activate_impl(bool *admitted)
 	sys_ota_reboot_resolve(true);
 	return 0;
 }
+#endif /* OTA_USES_STAGING */
 
 int esb_ota_handle_activate(void)
 {
+#if !OTA_USES_STAGING
+	return -ENOTSUP;
+#else
 	bool admitted;
 	int err = ota_activate_impl(&admitted);
 	if (err && !admitted) {
 		led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(), LED_REJECTED);
 	}
 	return err;
+#endif
 }
 
 void esb_ota_request_abort(void)
@@ -988,6 +1024,7 @@ void esb_ota_process_rx_packet(const uint8_t *data, size_t len)
 	case ESB_OTA_BEGIN_TYPE:
 		esb_ota_handle_begin(data, len);
 		break;
+#if OTA_USES_STAGING
 	case ESB_OTA_DATA_TYPE:
 	case ESB_OTA_DATA_CRC32_TYPE:
 		esb_ota_handle_data(data, len);
@@ -998,6 +1035,7 @@ void esb_ota_process_rx_packet(const uint8_t *data, size_t len)
 	case ESB_OTA_ACTIVATE_TYPE:
 		esb_ota_handle_activate();
 		break;
+#endif
 	default:
 		LOG_WRN("OTA: Unknown packet type 0x%02X", type);
 		break;
@@ -1095,6 +1133,7 @@ static int ota_send_fw_info(void)
 }
 
 
+#if OTA_USES_STAGING
 static struct esb_ota_page_buf ota_page_buf_view(void)
 {
 	return (struct esb_ota_page_buf){
@@ -1107,6 +1146,7 @@ static struct esb_ota_page_buf ota_page_buf_view(void)
 		.pre_erased = OTA_USE_MCUBOOT,
 	};
 }
+#endif
 #if OTA_USE_RAM_ENGINE
 static void ota_launch_ram_engine(void)
 {

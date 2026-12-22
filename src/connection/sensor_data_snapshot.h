@@ -12,42 +12,42 @@ enum sensor_stream {
 	SENSOR_STREAM_M = 1u << 1,
 };
 
-typedef struct {
+typedef struct sensor_data_capture {
+	uint64_t qa_generation;
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	uint64_t m_generation;
+#endif
 	float q[4];
 	float a[3];
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	float m[3];
 #endif
-	uint64_t qa_generation;
 #ifdef CONFIG_RELAY_PRODUCER_DIAGNOSTICS
 	uint32_t qa_published_ms;
-#endif
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-	uint64_t m_generation;
 #endif
 	bool precise;
 	uint8_t pending;
 } sensor_data_capture_t;
 
 typedef struct {
-	struct k_spinlock lock;
+	uint64_t qa_generation;
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	uint64_t m_generation;
+#endif
 	float q[4];
 	float a[3];
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	float m[3];
 #endif
-	uint64_t qa_generation;
 #ifdef CONFIG_RELAY_PRODUCER_DIAGNOSTICS
 	uint32_t qa_published_ms;
 #endif
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-	uint64_t m_generation;
-#endif
-	bool precise;
 	atomic_t qa_pending;
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	atomic_t m_pending;
 #endif
+	struct k_spinlock lock;
+	bool precise;
 } sensor_data_snapshot_t;
 
 static inline bool sensor_data_snapshot_qa_pending(const sensor_data_snapshot_t *state)

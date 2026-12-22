@@ -62,14 +62,14 @@ static bool tdma_wait_network_tick(uint32_t t){
 #define ESB_CREATE_PAYLOAD(...) {0}
 struct esb_payload{uint8_t pipe,noack,length,data[72];};
 static bool esb_initialized=true,radio_user_disabled,channel_wait_normal,layout_stale;
-static bool raw_rx_active,writer_air,collection,final_valid=true,granted=true;
+static bool raw_rx_active,writer_air,collection,collection_batch,final_valid=true,granted=true;
 static bool esb_layout_granted(void){assert(!profile);return granted;}
 static unsigned esb_conn_state=1,tracker_id=2,esb_radio_lock,tx_clock_users;
 static unsigned irq_depth,queued,started,busy_delays,popped;
 static unsigned direct_fail[3],esb_write_queued,esb_write_dropped,consecutive_enomem_errors;
 static bool inject_claim_irq,source_payload;
 static int queue_error;
-static uint32_t last_tx_time;
+#define ESB_TRACK_LAST_TX 1
 static struct {uint8_t type,noack,length;uint32_t timestamp;} last_tx;
 static struct {unsigned air_waits,air_timeouts;} presence_stats;
 static unsigned irq_lock(void){return irq_depth++;}
@@ -81,6 +81,7 @@ static void atomic_inc(unsigned *p){(*p)++;}
 static unsigned k_uptime_get(void){if(profile && !queued) assert(!waited);return 1000;}
 static bool esb_ota_is_active(void){return false;}
 static bool connection_get_data_collection(void){return collection;}
+static bool connection_get_data_collection_batch(void){return collection_batch;}
 static bool tdma_is_enabled(void){return true;}
 static uint8_t tdma_profile_get(void){return profile;}
 static bool relay_next_repair(uint32_t *t,uint8_t *s){*t=194;*s=RELAY_REPAIR_FIRST_SLOT;return profile;}

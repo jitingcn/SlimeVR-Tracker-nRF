@@ -61,6 +61,14 @@
 #define OTA_SUPPORTED        0
 #endif
 
+#ifndef OTA_USES_STAGING
+#if defined(OTA_BL_SUPPORTED)
+#define OTA_USES_STAGING (OTA_SUPPORTED && (!OTA_USE_RAM_ENGINE || OTA_BL_SUPPORTED))
+#else
+#define OTA_USES_STAGING 1
+#endif
+#endif
+
 #if OTA_USE_RAM_ENGINE
 struct ota_ram_engine_params {
 	/* ESB radio configuration (captured from RADIO registers before entry).

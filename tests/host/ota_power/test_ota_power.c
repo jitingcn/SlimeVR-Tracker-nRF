@@ -231,7 +231,7 @@ static int ota_bl_begin_preflight(uint32_t image_size, uint32_t running_base, ui
 	*staging_base_out = base;
 	return 0;
 }
-static int ota_bl_verify_staged(uint32_t staging_base, uint32_t image_size,
+static int __attribute__((unused)) ota_bl_verify_staged(uint32_t staging_base, uint32_t image_size,
 				const char *board_target, uint8_t *ota_error_out)
 {
 	(void)staging_base;
@@ -243,7 +243,7 @@ static int ota_bl_verify_staged(uint32_t staging_base, uint32_t image_size,
 	}
 	return 0;
 }
-static bool ota_bl_activate_preflight(uint32_t staging_base, uint8_t *ota_error_out)
+static bool __attribute__((unused)) ota_bl_activate_preflight(uint32_t staging_base, uint8_t *ota_error_out)
 {
 	(void)staging_base;
 	if (!bl_activate_ok) {
@@ -252,7 +252,7 @@ static bool ota_bl_activate_preflight(uint32_t staging_base, uint8_t *ota_error_
 	}
 	return true;
 }
-static void ota_bl_activate_and_reset(uint32_t staging_base)
+static void __attribute__((unused)) ota_bl_activate_and_reset(uint32_t staging_base)
 {
 	(void)staging_base;
 	bl_activate_calls++;
@@ -530,6 +530,7 @@ static int prepare_upgrade(void)
 static void fixture(void)
 {
 	memset(&ota, 0, sizeof(ota));
+	raw_ota_scratch_owner = RAW_OTA_SCRATCH_NONE;
 	atomic_set(&ota_reboot_pending, 0);
 	atomic_set(&ota_abort_requested, 0);
 	observe_abort_clear = false;
@@ -617,9 +618,11 @@ static void fixture(void)
 	ota.image_size = ota.bytes_written = 4;
 	ota.image_crc32 = 0x12345678;
 	ota.last_data_time = now_ms;
+#if OTA_USES_STAGING
 	assert(esb_ota_handle_verify() == 0);
 	assert(esb_ota_get_status() == OTA_STATUS_VERIFY_OK);
 	assert(led_test_events[LED_SUCCESS] == 0 && ota_feedback_state == LED_OTA_ACTIVE);
+#endif
 }
 
 static void owner_trace(const char *step)
@@ -1917,7 +1920,7 @@ static void ram_handoff_serializes_abort(void)
 	assert(esb_ota_handle_begin(packet, sizeof(packet)) == -ETIMEDOUT);
 	assert(!esb_ota_is_active() && !sensor_shutdown_calls && !raw_quiesced);
 	assert(!radio_disables && !ram_launches && !atomic_get(&ota_reboot_pending));
-	assert(esb_ota_handle_data(packet, sizeof(packet)) == -EINVAL && !flash_mutations);
+	assert(esb_ota_handle_data(packet, sizeof(packet)) == (OTA_USES_STAGING ? -EINVAL : -ENOTSUP) && !flash_mutations);
 #if CONFIG_CONNECTION_RAW_COLLECTION
 	assert(connection_get_data_collection());
 	assert_raw_history();
@@ -2251,6 +2254,7 @@ int main(void)
 	return 0;
 #endif
 	tcal_sleep_policy();
+#if OTA_USES_STAGING
 	activation_with_competitor(SYS_POWER_REQ_NONE, 0);
 	for (int phase = 0; phase < 4; phase++) {
 		activation_with_competitor(SYS_POWER_REQ_SYSTEM_OFF, phase);
@@ -2270,6 +2274,13 @@ int main(void)
 #endif
 	admitted_errors_recover_without_transport();
 	receiving_and_verified_timeouts();
+#else
+	idle_fixture();
+	assert(esb_ota_handle_verify() == -ENOTSUP);
+	assert(esb_ota_handle_activate() == -ENOTSUP);
+	rejected_begin_does_not_own_hardware();
+	legacy_application_bounds();
+#endif
 	begin_timeout_boots_intact_application();
 	committed_off_rejects_begin();
 #if !OTA_USE_RAM_ENGINE
@@ -2278,7 +2289,9 @@ int main(void)
 #else
 	ram_handoff_serializes_abort();
 #endif
+#if OTA_USES_STAGING
 	abort_precedes_queued_commands();
+#endif
 	inactive_abort_does_not_cancel_next_begin();
 	power_notices();
 	private_off_failure_releases_only_its_gate();

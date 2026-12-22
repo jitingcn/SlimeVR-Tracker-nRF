@@ -9,6 +9,7 @@
 #include "tdma.h"
 #include "connection.h"
 #include "radio_capture.h"
+#include "system/esb_ota_flash.h"
 #include "globals.h"
 
 #include <zephyr/kernel.h>
@@ -23,18 +24,37 @@ struct relay_watch_assignment {
  uint16_t children_mask, member_mask;
 };
 
-struct relay_record {
-	uint8_t data[RELAY_RECORD_MAX_LEN];
-	uint8_t length;
-	uint8_t rssi;
-	uint8_t child;
-	uint8_t epoch;
-	uint16_t capture_frame;
-	bool valid;
-	bool forwarded;
-};
+#define RELAY_RECORD_COUNT (RELAY_MAX_TRACKERS * RELAY_CACHE_MAX_FRAMES)
+#define RELAY_RECORD_WORDS ((RELAY_RECORD_COUNT + 31U) / 32U)
+#define relay_cache (raw_ota_scratch.relay_records)
 
-static struct relay_record records[RELAY_MAX_TRACKERS * RELAY_CACHE_MAX_FRAMES];
+static uint32_t record_valid[RELAY_RECORD_WORDS];
+static uint32_t record_forwarded[RELAY_RECORD_WORDS];
+
+static inline bool record_is_valid(unsigned i)
+{
+	return (record_valid[i >> 5] & (1U << (i & 31U))) != 0U;
+}
+static inline void record_set_valid(unsigned i)
+{
+	record_valid[i >> 5] |= 1U << (i & 31U);
+}
+static inline void record_clear_valid(unsigned i)
+{
+	record_valid[i >> 5] &= ~(1U << (i & 31U));
+}
+static inline bool record_is_forwarded(unsigned i)
+{
+	return (record_forwarded[i >> 5] & (1U << (i & 31U))) != 0U;
+}
+static inline void record_clear_forwarded(unsigned i)
+{
+	record_forwarded[i >> 5] &= ~(1U << (i & 31U));
+}
+static inline uint8_t record_child(const struct relay_record *r)
+{
+	return r->data[1];
+}
 static struct relay_control control_plan;
 static struct {
 	uint8_t expected, heard;
@@ -107,9 +127,16 @@ void relay_control_serviced(void)
 /* Caller holds IRQ lock. Invalid records never expose their old payload. */
 static void relay_cache_invalidate(void)
 {
-	for (unsigned i = 0; i < RELAY_MAX_TRACKERS * RELAY_CACHE_MAX_FRAMES; i++) {
-		records[i].valid = false;
-	}
+	memset(record_valid, 0, sizeof(record_valid));
+}
+
+void relay_release_scratch_locked(void)
+{
+	relay_generation++;
+	control_valid = false;
+	control_account_pending = false;
+	relay_cache_invalidate();
+	pending_report.count = 0;
 }
 
 void relay_reset(void)
@@ -122,6 +149,9 @@ void relay_reset(void)
 	control_valid = false;
 	control_account_pending = false;
 	relay_cache_invalidate();
+	if (raw_ota_scratch_owner == RAW_OTA_SCRATCH_RELAY) {
+		raw_ota_scratch_owner = RAW_OTA_SCRATCH_NONE;
+	}
 	pending_report.count = 0;
 	memset(peer_counts, 0, sizeof(peer_counts));
 	irq_unlock(key);
@@ -198,39 +228,48 @@ static void relay_store(uint8_t child, const struct relay_rx_frame *frame, uint8
 	const struct tdma_layout *snapshot, uint16_t captured, uint32_t generation)
 {
 	unsigned key = irq_lock();
-	if (generation != relay_generation || !snapshot->profile ||
-	    !control_valid || control_plan.epoch != epoch) {
+	if (raw_ota_scratch_owner != RAW_OTA_SCRATCH_RELAY
+		|| generation != relay_generation || !snapshot->profile
+		|| !control_valid || control_plan.epoch != epoch
+		|| frame->length < 2U || frame->length > RELAY_RECORD_MAX_LEN) {
 		irq_unlock(key);
 		return;
 	}
-	struct relay_record *slot = NULL;
-	for (unsigned i = 0;
-		 i < (RELAY_MAX_TRACKERS * relay_control_cache_frames(&control_plan));
-		 i++) {
-		if (records[i].valid && records[i].child == child &&
-		    records[i].capture_frame == captured) {
-			slot = &records[i];
-			stats.replaced++; /* not forwarded within a frame: superseded */
-			break;
+	unsigned limit = RELAY_MAX_TRACKERS * relay_control_cache_frames(&control_plan);
+	int slot_idx = -1;
+	for (unsigned w = 0; w < RELAY_RECORD_WORDS && slot_idx < 0; w++) {
+		for (uint32_t m = record_valid[w]; m; m &= m - 1U) {
+			unsigned i = (w << 5) + (unsigned)__builtin_ctz(m);
+			if (i >= limit) {
+				break;
+			}
+			if (record_child(&relay_cache[i]) == child && relay_cache[i].capture_frame == captured) {
+				slot_idx = (int)i;
+				stats.replaced++; /* not forwarded within a frame: superseded */
+				break;
+			}
 		}
 	}
-	for (unsigned i = 0;
-		 slot == NULL
-		 && i < (RELAY_MAX_TRACKERS * relay_control_cache_frames(&control_plan));
-		 i++) {
-		if (!records[i].valid) {
-			slot = &records[i];
+	if (slot_idx < 0) {
+		for (unsigned w = 0; w < RELAY_RECORD_WORDS; w++) {
+			uint32_t free_bits = ~record_valid[w];
+			if (free_bits) {
+				unsigned i = (w << 5) + (unsigned)__builtin_ctz(free_bits);
+				if (i < limit) {
+					slot_idx = (int)i;
+				}
+				break;
+			}
 		}
 	}
-	if (slot != NULL) {
+	if (slot_idx >= 0) {
+		struct relay_record *slot = &relay_cache[slot_idx];
 		memcpy(slot->data, frame->data, frame->length);
 		slot->length = frame->length;
 		slot->rssi = frame->rssi;
-		slot->child = child;
-		slot->epoch = epoch;
 		slot->capture_frame = captured;
-		slot->forwarded = false;
-		slot->valid = true;
+		record_clear_forwarded((unsigned)slot_idx);
+		record_set_valid((unsigned)slot_idx);
 		repair_diag[child].stored++;
 	} else {
 		stats.overflow++;
@@ -827,6 +866,18 @@ void relay_on_control(const struct relay_control *control, uint8_t helper)
 		relay_control_account();
 	}
 	unsigned key = irq_lock();
+	if (raw_ota_scratch_owner != RAW_OTA_SCRATCH_RELAY) {
+		if (raw_ota_scratch_owner != RAW_OTA_SCRATCH_NONE) {
+			relay_generation++;
+			control_valid = false;
+			relay_cache_invalidate();
+			irq_unlock(key);
+			return;
+		}
+		raw_ota_scratch_owner = RAW_OTA_SCRATCH_RELAY;
+		relay_generation++;
+		relay_cache_invalidate();
+	}
 	if (!control_valid || control_plan.session != control->session ||
 	    control_plan.epoch != control->epoch || control_plan.on_demand != control->on_demand) {
 		relay_generation++;
@@ -849,17 +900,21 @@ void relay_on_control(const struct relay_control *control, uint8_t helper)
 	repair_selected = repair_selected_high = 0;
 	repair_pending_mask = repair_pending_high = 0;
 
-	for (unsigned i = 0; i < RELAY_MAX_TRACKERS * RELAY_CACHE_MAX_FRAMES; i++) {
-		struct relay_record *r = &records[i];
-		uint16_t age = (uint16_t)(control->frame - r->capture_frame);
-		if (r->valid
-			&& (age >= relay_control_cache_frames(control)
-				|| !(relay_control_missing(control, age) & (1U << r->child)))) {
-			if (age >= relay_control_cache_frames(control)) {
-				stats.expired += !r->forwarded;
-				ledger_note(control_plan.session, control->frame - age, r->child, LEDGER_EXPIRE, 0, helper, age);
+	uint8_t cache_frames = relay_control_cache_frames(control);
+	for (unsigned w = 0; w < RELAY_RECORD_WORDS; w++) {
+		for (uint32_t m = record_valid[w]; m; m &= m - 1U) {
+			unsigned i = (w << 5) + (unsigned)__builtin_ctz(m);
+			const struct relay_record *r = &relay_cache[i];
+			uint8_t child = record_child(r);
+			uint16_t age = (uint16_t)(control->frame - r->capture_frame);
+			if (age >= cache_frames
+				|| !(relay_control_missing(control, age) & (1U << child))) {
+				if (age >= cache_frames) {
+					stats.expired += !record_is_forwarded(i);
+					ledger_note(control_plan.session, control->frame - age, child, LEDGER_EXPIRE, 0, helper, age);
+				}
+				record_clear_valid(i);
 			}
-			r->valid = false;
 		}
 	}
 	irq_unlock(key);
@@ -972,33 +1027,44 @@ size_t relay_build_repair(uint8_t *buf, uint8_t slot)
 		irq_unlock(key);
 		return n;
 	}
+	if (raw_ota_scratch_owner != RAW_OTA_SCRATCH_RELAY) {
+		irq_unlock(key);
+		return 0;
+	}
 	size_t length = RELAY_REPAIR_HEADER_LEN;
 	/* A newer pose must not obsolete an older repair held by another helper.
 	 * Fill consecutive missing ages in one packet; a gap waits for the next
 	 * control frame confirmation or the existing cache expiry, never a longer deadline. */
-	/* Classify once instead of scanning all 48 records independently for
-	 * each cache age. Ascending record indices preserve packet ordering. */
+	/* Classify only valid records via bitmap instead of scanning all 80 slots.
+	 * Ascending record indices preserve packet ordering. */
 	uint64_t by_age[RELAY_CACHE_MAX_FRAMES] = {0}, high[RELAY_CACHE_MAX_FRAMES] = {0};
 	uint16_t children = control_plan.grants[grant].children;
-	for (unsigned i = 0; i < RELAY_MAX_TRACKERS * relay_control_cache_frames(&control_plan); i++) {
-		const struct relay_record *r = &records[i];
-		/* A narrow grant usually names one child. Reject unrelated records
-		 * before computing their age or a 64-bit selection mask. */
-		if (!r->valid || !(children & (1U << r->child))) {
-			continue;
-		}
-		uint16_t age = (uint16_t)(control_plan.frame - r->capture_frame);
-		if (age < relay_control_cache_frames(&control_plan)
-			&& !((i < 64 ? repair_selected : repair_selected_high) & (1ULL << (i % 64U)))) {
-			if (i < 64) {
-				by_age[age] |= 1ULL << i;
-			} else {
-				high[age] |= 1ULL << (i - 64U);
+	uint8_t cache_frames = relay_control_cache_frames(&control_plan);
+	unsigned limit = RELAY_MAX_TRACKERS * cache_frames;
+	for (unsigned w = 0; w < RELAY_RECORD_WORDS; w++) {
+		for (uint32_t m = record_valid[w]; m; m &= m - 1U) {
+			unsigned i = (w << 5) + (unsigned)__builtin_ctz(m);
+			if (i >= limit) {
+				break;
+			}
+			const struct relay_record *r = &relay_cache[i];
+			uint8_t child = record_child(r);
+			if (!(children & (1U << child))) {
+				continue;
+			}
+			uint16_t age = (uint16_t)(control_plan.frame - r->capture_frame);
+			if (age < cache_frames
+				&& !((i < 64 ? repair_selected : repair_selected_high) & (1ULL << (i % 64U)))) {
+				if (i < 64) {
+					by_age[age] |= 1ULL << i;
+				} else {
+					high[age] |= 1ULL << (i - 64U);
+				}
 			}
 		}
 	}
 	uint16_t blocked = 0;
-	for (int age = relay_control_cache_frames(&control_plan) - 1; age >= 0; age--) {
+	for (int age = cache_frames - 1; age >= 0; age--) {
 		uint16_t included = 0;
 		uint64_t candidates = by_age[age];
 		while ((candidates || high[age]) && repair.count < RELAY_MAX_CHILDREN) {
@@ -1010,17 +1076,18 @@ size_t relay_build_repair(uint8_t *buf, uint8_t slot)
 				i = 64U + __builtin_ctzll(high[age]);
 				high[age] &= high[age] - 1U;
 			}
-			struct relay_record *r = &records[i];
+			struct relay_record *r = &relay_cache[i];
+			uint8_t child = record_child(r);
 			/* Classification and selection share this IRQ lock. Only gap
 			 * blocking and remaining packet space can reject a candidate. */
-			if ((blocked & (1U << r->child)) || length + RELAY_REPAIR_RECORD_META_LEN + r->length > RELAY_FRAME_MAX) {
+			if ((blocked & (1U << child)) || length + RELAY_REPAIR_RECORD_META_LEN + r->length > RELAY_FRAME_MAX) {
 				continue;
 			}
 			repair.records[repair.count++] = (struct relay_repair_record){
 			    .capture_frame = r->capture_frame,
 			    .source = {.frame = r->data, .length = r->length, .rssi = r->rssi}};
 			length += RELAY_REPAIR_RECORD_META_LEN + r->length;
-			included |= 1U << r->child;
+			included |= 1U << child;
 			if (i < 64) {
 				repair_selected |= 1ULL << i;
 			} else {
@@ -1031,12 +1098,12 @@ size_t relay_build_repair(uint8_t *buf, uint8_t slot)
 			} else {
 				repair_pending_high |= 1ULL << (i - 64U);
 			}
-			repair_diag[r->child].selected++;
-			ledger_note(control_plan.session, control_plan.frame - age, r->child, LEDGER_SELECTED, -(int16_t)r->rssi, control_helper, age);
-			repair_pending[r->child]++;
+			repair_diag[child].selected++;
+			ledger_note(control_plan.session, control_plan.frame - age, child, LEDGER_SELECTED, -(int16_t)r->rssi, control_helper, age);
+			repair_pending[child]++;
 #ifdef CONFIG_RELAY_FRAME_LEDGER
             ledger_pending[ledger_pending_count].frame = control_plan.frame - age;
-            ledger_pending[ledger_pending_count].child = r->child;
+            ledger_pending[ledger_pending_count].child = child;
             ledger_pending[ledger_pending_count++].age = age;
 #endif
 		}
@@ -1045,7 +1112,7 @@ size_t relay_build_repair(uint8_t *buf, uint8_t slot)
 		 * a younger copy held by that owner. Earlier grants and age-one
 		 * gaps retain chronological blocking, including an R1 frame. */
 		bool final_expiring_gap
-			= age == (int)relay_control_cache_frames(&control_plan) - 1 && relay_final_narrow_grant(grant);
+			= age == (int)cache_frames - 1 && relay_final_narrow_grant(grant);
 		if (!final_expiring_gap) {
 			blocked |= relay_control_missing(&control_plan, age) & ~included;
 		}
@@ -1090,13 +1157,10 @@ void relay_repair_result(int result)
 				peer_counts[p->child].rssi_x8 = 0;
 		}
 	}
-	if (result == 0) {
-		for (uint64_t pending = repair_pending_mask; pending; pending &= pending - 1U) {
-			records[__builtin_ctzll(pending)].forwarded = true;
-		}
-		for (uint64_t pending = repair_pending_high; pending; pending &= pending - 1U) {
-			records[64U + __builtin_ctzll(pending)].forwarded = true;
-		}
+	if (result == 0 && raw_ota_scratch_owner == RAW_OTA_SCRATCH_RELAY) {
+		record_forwarded[0] |= (uint32_t)repair_pending_mask;
+		record_forwarded[1] |= (uint32_t)(repair_pending_mask >> 32);
+		record_forwarded[2] |= (uint32_t)repair_pending_high;
 	}
 	pending_report.count = 0;
 	/* A refused packet was never queued. Retain its records for another

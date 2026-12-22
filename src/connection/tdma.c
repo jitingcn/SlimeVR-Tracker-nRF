@@ -82,6 +82,7 @@ static atomic_t tdma_withdrawn;
 #define TDMA_ACTIVATION_QUIET_TICKS 4U
 
 /* Cumulative canary counters; printed only on explicit console request. */
+#if defined(CONFIG_TDMA_DIAGNOSTICS)
 static uint32_t tdma_admitted;
 static uint32_t tdma_deferred_late;
 static uint32_t tdma_deferred_frame_used;
@@ -93,6 +94,10 @@ static uint32_t tdma_ping_startup;
 static uint32_t tdma_ping_deferred_frame;
 static uint32_t tdma_ping_missed_window;
 static uint32_t tdma_deferred_for_ping;
+#define TDMA_DIAG_INC(counter) ((counter)++)
+#else
+#define TDMA_DIAG_INC(counter) ((void)0)
+#endif
 static uint32_t tdma_last_admitted_frame = UINT32_MAX;
 /* Forwarding-slot admission keeps its own one-packet-per-frame record. */
 static uint32_t tdma_repair_admitted_frame = UINT32_MAX;
@@ -719,7 +724,7 @@ static bool tdma_wait_for_admission(const struct tdma_config *config, uint8_t sl
 			*last_pack = config->pack;
 			*last_frame = frame;
 			if (own_slot) {
-				tdma_admitted++;
+				TDMA_DIAG_INC(tdma_admitted);
 			}
 			irq_unlock(key);
 			return true;
@@ -730,18 +735,18 @@ static bool tdma_wait_for_admission(const struct tdma_config *config, uint8_t sl
 
 		if (own_slot && guarded && !counted_guard) {
 			if (own_ping) {
-				tdma_guard_own_ping++;
+				TDMA_DIAG_INC(tdma_guard_own_ping);
 			} else {
-				tdma_guard_previous_ping++;
+				TDMA_DIAG_INC(tdma_guard_previous_ping);
 			}
 			counted_guard = true;
 		}
 		if (own_slot && !unused && !counted_frame_used) {
-			tdma_deferred_frame_used++;
+			TDMA_DIAG_INC(tdma_deferred_frame_used);
 			counted_frame_used = true;
 		}
 		if (own_slot && pos > config->slot_ticks - reserve_ticks && !counted_late) {
-			tdma_deferred_late++;
+			TDMA_DIAG_INC(tdma_deferred_late);
 			counted_late = true;
 		}
 		uint32_t candidate = tdma_frame_eligible(frame, config) && !guarded && unused
@@ -773,7 +778,7 @@ static bool tdma_wait_for_admission(const struct tdma_config *config, uint8_t sl
 		uint32_t ping_delay = in_ping ? 0 : ping_target - clock.receiver_ticks;
 		if (ping_delay <= (uint32_t)(target - clock.receiver_ticks)) {
 			if (own_slot) {
-				tdma_deferred_for_ping++;
+				TDMA_DIAG_INC(tdma_deferred_for_ping);
 			}
 			return false;
 		}
@@ -926,7 +931,7 @@ enum tdma_ping_admission tdma_wait_for_ping_window(void)
 	struct tdma_config config;
 	struct esb_network_clock clock;
 	if (!tdma_config_snapshot(&config) || !tdma_clock_snapshot(&config, &clock)) {
-		tdma_ping_startup++;
+		TDMA_DIAG_INC(tdma_ping_startup);
 		return TDMA_PING_UNAVAILABLE;
 	}
 	if (!tdma_frame_eligible(clock.receiver_ticks / config.frame_ticks, &config)) {
@@ -940,7 +945,7 @@ enum tdma_ping_admission tdma_wait_for_ping_window(void)
 	if (!in_window) {
 		uint32_t distance = target - clock.receiver_ticks;
 		if (distance > config.frame_ticks) {
-			tdma_ping_deferred_frame++;
+			TDMA_DIAG_INC(tdma_ping_deferred_frame);
 			uint32_t wake_ticks = distance - config.frame_ticks;
 			if (wake_ticks <= 32768U / 1000U) {
 				tdma_sleep_network_ticks(wake_ticks);
@@ -967,7 +972,7 @@ enum tdma_ping_admission tdma_wait_for_ping_window(void)
 			tdma_last_ping_pack = config.pack;
 			tdma_last_ping_frame = frame;
 		}
-		tdma_ping_missed_window++;
+		TDMA_DIAG_INC(tdma_ping_missed_window);
 		irq_unlock(key);
 		return TDMA_PING_DEFERRED;
 	}
@@ -975,18 +980,19 @@ enum tdma_ping_admission tdma_wait_for_ping_window(void)
 	tdma_last_ping_frame = frame;
 	tdma_last_admitted_pack = config.pack;
 	tdma_last_admitted_frame = frame;
-	tdma_ping_slotted++;
+	TDMA_DIAG_INC(tdma_ping_slotted);
 	irq_unlock(key);
 	return TDMA_PING_ADMITTED;
 }
 
 void tdma_note_radio_busy(void)
 {
-	tdma_radio_busy++;
+	TDMA_DIAG_INC(tdma_radio_busy);
 }
 
 void tdma_print_stats(void)
 {
+#if defined(CONFIG_TDMA_DIAGNOSTICS)
 	printk(
 		"TDMA ADMIT mode=ping_guard_v2 ok=%u defer_late=%u defer_frame=%u defer_ping=%u guard_own=%u guard_prev=%u radio_busy=%u ping_window=%u ping_startup=%u ping_defer=%u ping_missed=%u\n",
 		tdma_admitted,
@@ -1001,6 +1007,7 @@ void tdma_print_stats(void)
 		tdma_ping_deferred_frame,
 		tdma_ping_missed_window
 	);
+#endif
 }
 
 void tdma_print_stream_refusals(void)

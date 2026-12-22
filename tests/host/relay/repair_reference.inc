@@ -48,11 +48,12 @@ size_t reference_build_repair(uint8_t *buf, uint8_t slot)
 	uint16_t blocked = 0;
 	for (int age = relay_control_cache_frames(&control_plan) - 1; age >= 0; age--) {
 		uint16_t included = 0;
-		for (unsigned i = 0; i < (sizeof(records) / sizeof(records[0])) && repair.count < RELAY_MAX_CHILDREN; i++) {
-			struct relay_record *r = &records[i];
-			if (!r->valid || ((i < 64 ? repair_selected : repair_selected_high) & (1ULL << (i % 64U))) || (blocked & (1U << r->child))
+		for (unsigned i = 0; i < RELAY_RECORD_COUNT && repair.count < RELAY_MAX_CHILDREN; i++) {
+			struct relay_record *r = &relay_cache[i];
+			uint8_t child = record_child(r);
+			if (!record_is_valid(i) || ((i < 64 ? repair_selected : repair_selected_high) & (1ULL << (i % 64U))) || (blocked & (1U << child))
 				|| (uint16_t)(control_plan.frame - r->capture_frame) != age
-				|| !(control_plan.grants[grant].children & (1U << r->child))
+				|| !(control_plan.grants[grant].children & (1U << child))
 				|| length + RELAY_REPAIR_RECORD_META_LEN + r->length > RELAY_FRAME_MAX) {
 				continue;
 			}
@@ -61,25 +62,25 @@ size_t reference_build_repair(uint8_t *buf, uint8_t slot)
 				.source = {.frame = r->data, .length = r->length, .rssi = r->rssi}
 			};
 			length += RELAY_REPAIR_RECORD_META_LEN + r->length;
-			included |= 1U << r->child;
+			included |= 1U << child;
 			if (i < 64) repair_selected |= 1ULL << i;
 			else repair_selected_high |= 1ULL << (i - 64U);
 			if (i < 64) repair_pending_mask |= 1ULL << i;
 			else repair_pending_high |= 1ULL << (i - 64U);
-			repair_diag[r->child].selected++;
+			repair_diag[child].selected++;
 			ledger_note(
 				control_plan.session,
 				control_plan.frame - age,
-				r->child,
+				child,
 				LEDGER_SELECTED,
 				-(int16_t)r->rssi,
 				control_helper,
 				age
 			);
-			repair_pending[r->child]++;
+			repair_pending[child]++;
 #ifdef CONFIG_RELAY_FRAME_LEDGER
 			ledger_pending[ledger_pending_count].frame = control_plan.frame - age;
-			ledger_pending[ledger_pending_count].child = r->child;
+			ledger_pending[ledger_pending_count].child = child;
 			ledger_pending[ledger_pending_count++].age = age;
 #endif
 		}

@@ -323,14 +323,14 @@ static int fill_sub_runtime(uint8_t *buf, const sensor_data_capture_t *capture)
 }
 
 struct composite_builder {
-	uint8_t types[5];
+	int64_t stamp;
 	int64_t *last_times[5];
-	int64_t stamps[5];
-	uint8_t sub_max; /* sub-packet bytes; relay lowers it to the slot's payload cap - 4 */
-	int n;
-	int used;
-	bool has_event, event_checked;
 	struct tracker_event_tx event;
+	uint8_t types[5];
+	uint8_t sub_max; /* sub-packet bytes; relay lowers it to the slot's payload cap - 4 */
+	uint8_t n;
+	uint8_t used;
+	bool has_event, event_checked;
 };
 
 typedef int (*sub_fill_fn)(uint8_t *buf, const sensor_data_capture_t *capture);
@@ -685,9 +685,13 @@ static int64_t dc_conn_error_start;
  * packet for the current collection session.
  */
 union raw_ota_scratch raw_ota_scratch;
+uint8_t raw_ota_scratch_owner;
 static uint8_t raw_ring_valid_bits[(RAW_RING_SIZE + 7) / 8];
 static uint8_t *raw_ring_get(uint16_t sequence)
 {
+	if (raw_ota_scratch_owner != RAW_OTA_SCRATCH_RAW) {
+		return NULL;
+	}
 	uint16_t index = sequence % RAW_RING_SIZE;
 	uint8_t mask = (uint8_t)BIT(index & 7U);
 	if ((raw_ring_valid_bits[index >> 3] & mask) == 0
@@ -699,6 +703,9 @@ static uint8_t *raw_ring_get(uint16_t sequence)
 
 static void raw_ring_store(const uint8_t packet[RAW_PACKET_SIZE])
 {
+	if (raw_ota_scratch_owner != RAW_OTA_SCRATCH_RAW) {
+		return;
+	}
 	uint16_t sequence = sys_get_be16(&packet[2]);
 	uint16_t index = sequence % RAW_RING_SIZE;
 	uint8_t mask = (uint8_t)BIT(index & 7U);
@@ -963,13 +970,35 @@ int connection_set_data_collection(bool enable)
 		k_mutex_unlock(&raw_collection_lock);
 		return -EBUSY;
 	}
+	if (enable) {
+		unsigned scratch_key = irq_lock();
+		if (raw_ota_scratch_owner == RAW_OTA_SCRATCH_OTA) {
+			irq_unlock(scratch_key);
+			k_mutex_unlock(&raw_collection_lock);
+			return -EBUSY;
+		}
+		raw_ota_scratch_owner = RAW_OTA_SCRATCH_RAW;
+#if defined(CONFIG_CONNECTION_RELAY)
+		relay_release_scratch_locked();
+#endif
+		irq_unlock(scratch_key);
+	}
 	bool was_active = connection_get_data_collection();
 	if (enable && connection_get_data_collection_batch()) {
 		atomic_set(&data_collection_batch_active, 0);
 		data_collection_batch_rate_hz = 0;
 		sensor_set_batch_collect(false, 0.0f);
 	}
-	if (!enable) atomic_set(&data_collection_active, 0);
+	if (!enable) {
+		atomic_set(&data_collection_active, 0);
+		if (!connection_get_data_collection_batch()) {
+			unsigned scratch_key = irq_lock();
+			if (raw_ota_scratch_owner == RAW_OTA_SCRATCH_RAW) {
+				raw_ota_scratch_owner = RAW_OTA_SCRATCH_NONE;
+			}
+			irq_unlock(scratch_key);
+		}
+	}
 	if (enable && !was_active) connection_reset_raw_collection(true);
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	if (!enable && was_active) {
@@ -1021,7 +1050,25 @@ int connection_set_data_collection_batch(bool enable, uint16_t rate_hz)
 		atomic_set(&data_collection_batch_active, 0);
 		data_collection_batch_rate_hz = 0;
 		sensor_set_batch_collect(false, 0.0f);
+		if (!connection_get_data_collection()) {
+			unsigned scratch_key = irq_lock();
+			if (raw_ota_scratch_owner == RAW_OTA_SCRATCH_RAW) {
+				raw_ota_scratch_owner = RAW_OTA_SCRATCH_NONE;
+			}
+			irq_unlock(scratch_key);
+		}
 	} else {
+		unsigned scratch_key = irq_lock();
+		if (raw_ota_scratch_owner == RAW_OTA_SCRATCH_OTA) {
+			irq_unlock(scratch_key);
+			k_mutex_unlock(&raw_collection_lock);
+			return -EBUSY;
+		}
+		raw_ota_scratch_owner = RAW_OTA_SCRATCH_RAW;
+#if defined(CONFIG_CONNECTION_RELAY)
+		relay_release_scratch_locked();
+#endif
+		irq_unlock(scratch_key);
 		data_collection_batch_rate_hz = rate_hz;
 		if (!was_active) {
 			connection_reset_raw_collection(false);
@@ -1261,12 +1308,17 @@ bool connection_process_raw_data(void)
 		have_retx = raw_retx_take(&raw_retx, &retx_seq);
 		irq_unlock(irq_key);
 	}
+	uint8_t buf[RAW_PACKET_SIZE];
 	if (have_retx) {
 		uint8_t *packet = raw_ring_get(retx_seq);
+		bool have_packet = packet != NULL;
+		if (have_packet) {
+			memcpy(buf, packet, RAW_PACKET_SIZE);
+		}
 		k_spin_unlock(&raw_request_lock, key);
-		if (packet != NULL) {
-			/* Retransmit from ring buffer */
-			int err = esb_write(packet, false, RAW_PACKET_SIZE);
+		if (have_packet) {
+			/* Retransmit from local copy so raw_ota_scratch is never read unlocked. */
+			int err = esb_write(buf, false, RAW_PACKET_SIZE);
 			if (err != 0) {
 				k_msleep(1);
 			}
@@ -1276,7 +1328,6 @@ bool connection_process_raw_data(void)
 
 	/* Priority 2: metadata and stable calibration requests. Admission failures
 	 * leave the exact packet selected and are retried after the pacing interval. */
-	uint8_t buf[RAW_PACKET_SIZE];
 	if (raw_metadata_pending || raw_cal_pending_mask) {
 		int64_t now = k_uptime_get();
 		int64_t drip_ms = connection_raw_collection_startup_done() ? 200 : 50;
@@ -1604,14 +1655,14 @@ composite_try_add_due(struct composite_builder *builder, uint8_t type, bool want
 		return false;
 	}
 	builder->last_times[builder->n - 1] = last_time;
-	builder->stamps[builder->n - 1] = now;
+	builder->stamp = now;
 	return true;
 }
 
 static uint8_t composite_type_mask(const struct composite_builder *builder)
 {
 	uint8_t types = 0;
-	for (int i = 0; i < builder->n; i++) {
+	for (uint8_t i = 0; i < builder->n; i++) {
 		types |= (uint8_t)(1u << builder->types[i]);
 	}
 	return types;
@@ -1622,9 +1673,9 @@ static uint8_t composite_type_mask(const struct composite_builder *builder)
  * so the data is retried. */
 static void composite_commit_timestamps(const struct composite_builder *builder, uint8_t accepted)
 {
-	for (int i = 0; i < builder->n; i++) {
+	for (uint8_t i = 0; i < builder->n; i++) {
 		if ((accepted & (1u << builder->types[i])) && builder->last_times[i]) {
-			*builder->last_times[i] = builder->stamps[i];
+			*builder->last_times[i] = builder->stamp;
 		}
 	}
 }

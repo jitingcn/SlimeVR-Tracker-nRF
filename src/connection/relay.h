@@ -30,6 +30,8 @@ size_t relay_build_repair(uint8_t *buf, uint8_t slot);
 
 /* Any context: radio session restarted, channel changed or link lost. */
 void relay_reset(void);
+/* Caller holds IRQ lock while reassigning shared raw_ota_scratch away from relay. */
+void relay_release_scratch_locked(void);
 /* Wake the relay worker after a committed role, profile or session change. */
 void relay_wake(void);
 
@@ -47,6 +49,7 @@ void relay_print_status(void);
 #else
 
 static inline void relay_reset(void) {}
+static inline void relay_release_scratch_locked(void) {}
 static inline void relay_wake(void) {}
 static inline void relay_control_serviced(void) {}
 static inline void relay_on_control(const struct relay_control *c, uint8_t h)

@@ -249,7 +249,9 @@ LOG_MODULE_REGISTER(esb_event, LOG_LEVEL_INF);
 
 static void esb_thread(void);
 K_THREAD_DEFINE(esb_thread_id, 1024, esb_thread, NULL, NULL, NULL, ESB_THREAD_PRIORITY, 0, 0);
+#if defined(CONFIG_SOC_SERIES_NRF54L)
 static int64_t last_tx_time = 0;
+#endif
 
 /*
  * nRF54L only: how long to keep HFCLK (and constant latency) up after the last
@@ -271,11 +273,11 @@ static int64_t ping_send_time = 0;
 // Track send cycles for recent PINGs (circular buffer)
 #define PING_HISTORY_SIZE 10
 struct ping_history_entry {
-	uint8_t counter;
 	// ticks at ping send time, NETWORK tick domain (sync/offset math)
 	uint32_t ping_ticks;
 	// ticks at ping send time, KERNEL tick domain (RTT vs t4 stamp)
 	uint32_t ping_ticks_kernel;
+	uint8_t counter;
 	bool valid;
 };
 static struct ping_history_entry ping_history[PING_HISTORY_SIZE] = {0};
@@ -305,7 +307,8 @@ static bool metadata_echo_pending;
 #endif
 static uint8_t received_sens_auto_axis;
 static uint16_t received_sens_auto_revolutions;
-static float received_sens_data[3] = {0};
+static int16_t received_sens_cdeg[3] = {0};
+static int16_t executing_sens_cdeg[3] = {0};
 
 /* Cache a completed transaction until its admitted response is consumed.
  * NORMAL and detected receiver restarts retire the receiver's token epoch. */
@@ -416,6 +419,7 @@ typedef void (*esb_remote_cmd_fn)(void);
 
 struct esb_remote_cmd {
 	uint8_t flag;
+	uint8_t log_mode; /* 0 = handler logs, 1 = LOG_INF, 2 = LOG_WRN */
 	const char *name;
 	esb_remote_cmd_fn fn;
 };
@@ -436,7 +440,6 @@ static int esb_remote_cmd_shutdown(void)
 
 static void esb_remote_cmd_calibrate(void)
 {
-	LOG_INF("Executing remote command: CALIBRATE");
 	sensor_request_calibration();
 }
 
@@ -455,13 +458,11 @@ static void esb_remote_cmd_calibrate_acc(void)
 
 static void esb_remote_cmd_meow(void)
 {
-	LOG_INF("Executing remote command: MEOW");
 	remote_print_meow();
 }
 
 static void esb_remote_cmd_scan(void)
 {
-	LOG_INF("Executing remote command: SCAN");
 	int err = sensor_request_scan(true, true);
 	if (err) {
 		LOG_ERR("Remote sensor scan failed: %d", err);
@@ -471,37 +472,31 @@ static void esb_remote_cmd_scan(void)
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 static void esb_remote_cmd_mag_clear(void)
 {
-	LOG_INF("Executing remote command: MAG_CLEAR");
 	sensor_calibration_clear_mag(NULL, true, true);
 }
 
 static void esb_remote_cmd_mag_cal(void)
 {
-	LOG_INF("Executing remote command: MAG_CAL");
 	sensor_request_calibration_mag();
 }
 
 static void esb_remote_cmd_mag_on(void)
 {
-	LOG_INF("Executing remote command: MAG_ON");
 	sensor_set_mag_enabled(true);
 }
 
 static void esb_remote_cmd_mag_off(void)
 {
-	LOG_INF("Executing remote command: MAG_OFF");
 	sensor_set_mag_enabled(false);
 }
 
 static void esb_remote_cmd_mag_auto_on(void)
 {
-	LOG_INF("Executing remote command: MAG_AUTO_ON");
 	sensor_calibration_set_online_mag_enabled(true);
 }
 
 static void esb_remote_cmd_mag_auto_off(void)
 {
-	LOG_INF("Executing remote command: MAG_AUTO_OFF");
 	sensor_calibration_set_online_mag_enabled(false);
 }
 #endif
@@ -509,7 +504,6 @@ static void esb_remote_cmd_mag_auto_off(void)
 static void esb_remote_cmd_tcal_on(void)
 {
 #if CONFIG_SENSOR_USE_TCAL
-	LOG_INF("Executing remote command: TCAL_ON");
 	sensor_tcal_set_enabled(true);
 #else
 	led_request_event(LED_OWNER_TCAL, led_request_id(), led_event_id(), LED_REJECTED);
@@ -519,7 +513,6 @@ static void esb_remote_cmd_tcal_on(void)
 static void esb_remote_cmd_tcal_off(void)
 {
 #if CONFIG_SENSOR_USE_TCAL
-	LOG_INF("Executing remote command: TCAL_OFF");
 	sensor_tcal_set_enabled(false);
 #else
 	led_request_event(LED_OWNER_TCAL, led_request_id(), led_event_id(), LED_REJECTED);
@@ -580,13 +573,11 @@ static void esb_remote_cmd_test_mode_on(void)
 
 static void esb_remote_cmd_test_mode_off(void)
 {
-	LOG_INF("Executing remote command: TEST_MODE_OFF");
 	test_mode_user_set(false);
 }
 
 static void esb_remote_cmd_reboot(void)
 {
-	LOG_WRN("Executing remote command: REBOOT");
 	int err = sys_user_reboot();
 	if (err) {
 		LOG_WRN("Reboot request rejected: %d", err);
@@ -595,19 +586,16 @@ static void esb_remote_cmd_reboot(void)
 
 static void esb_remote_cmd_clear(void)
 {
-	LOG_WRN("Executing remote command: CLEAR (clear pairing)");
 	esb_clear_pair();
 }
 
 static void esb_remote_cmd_dfu(void)
 {
-	LOG_WRN("Executing remote command: DFU (enter bootloader)");
 	sys_enter_dfu(false);
 }
 
 static void esb_remote_cmd_dfu_ota(void)
 {
-	LOG_WRN("Executing remote command: DFU_OTA (enter OTA bootloader)");
 	sys_enter_dfu(true);
 }
 
@@ -635,8 +623,14 @@ static void esb_remote_cmd_clear_channel(void)
 
 static void esb_remote_cmd_sens_set(void)
 {
-	LOG_INF("Executing remote command: SENS_SET");
-	int err = sensor_calibration_set_sensitivity(received_sens_data);
+	float sens_data[3] = {
+		(float)executing_sens_cdeg[0] / 100.0f,
+		(float)executing_sens_cdeg[1] / 100.0f,
+		(float)executing_sens_cdeg[2] / 100.0f,
+	};
+	LOG_INF("Executing remote command: SENS_SET (%.2f, %.2f, %.2f)",
+		(double)sens_data[0], (double)sens_data[1], (double)sens_data[2]);
+	int err = sensor_calibration_set_sensitivity(sens_data);
 	if (err) {
 		LOG_ERR("Sensitivity update failed: %d", err);
 	}
@@ -644,7 +638,6 @@ static void esb_remote_cmd_sens_set(void)
 
 static void esb_remote_cmd_sens_reset(void)
 {
-	LOG_INF("Executing remote command: SENS_RESET");
 	int err = sensor_calibration_reset_sensitivity();
 	if (err) {
 		LOG_ERR("Sensitivity reset failed: %d", err);
@@ -671,7 +664,6 @@ static void esb_remote_cmd_sens_auto(void)
 
 static void esb_remote_cmd_reset_zro(void)
 {
-	LOG_INF("Executing remote command: RESET_ZRO");
 	int err = sensor_calibration_reset_imu();
 	if (err) {
 		LOG_WRN("IMU calibration reset rejected: %d", err);
@@ -680,7 +672,6 @@ static void esb_remote_cmd_reset_zro(void)
 
 static void esb_remote_cmd_reset_acc(void)
 {
-	LOG_INF("Executing remote command: RESET_ACC");
 	int err = sensor_calibration_reset_accel();
 	if (err) {
 		LOG_WRN("Accelerometer calibration reset rejected: %d", err);
@@ -699,7 +690,6 @@ static int esb_remote_cmd_reset_bat(void)
 
 static void esb_remote_cmd_reset_tcal(void)
 {
-	LOG_INF("Executing remote command: RESET_TCAL");
 #if CONFIG_SENSOR_USE_TCAL
 	sensor_tcal_clear();
 #else
@@ -711,7 +701,6 @@ static void esb_remote_cmd_reset_tcal(void)
 static void esb_remote_cmd_tcal_auto_on(void)
 {
 #if CONFIG_SENSOR_USE_TCAL
-	LOG_INF("Executing remote command: TCAL_AUTO_ON");
 	sensor_tcal_set_auto_calibration(true);
 #else
 	LOG_WRN("Remote command: TCAL_AUTO_ON not supported (T-Cal disabled in config)");
@@ -722,7 +711,6 @@ static void esb_remote_cmd_tcal_auto_on(void)
 static void esb_remote_cmd_tcal_auto_off(void)
 {
 #if CONFIG_SENSOR_USE_TCAL
-	LOG_INF("Executing remote command: TCAL_AUTO_OFF");
 	sensor_tcal_set_auto_calibration(false);
 #else
 	LOG_WRN("Remote command: TCAL_AUTO_OFF not supported (T-Cal disabled in config)");
@@ -732,20 +720,17 @@ static void esb_remote_cmd_tcal_auto_off(void)
 
 static void esb_remote_cmd_ping(void)
 {
-	LOG_INF("Executing remote command: PING");
 	led_identify();
 }
 
 static void esb_remote_cmd_fusion_reset(void)
 {
-	LOG_INF("Executing remote command: FUSION_RESET");
 	sensor_request_fusion_reset(true);
 }
 
 static void esb_remote_cmd_tcal_boot_on(void)
 {
 #if CONFIG_SENSOR_USE_TCAL
-	LOG_INF("Executing remote command: TCAL_BOOT_ON");
 	sensor_boot_cal_set_enabled(true);
 #else
 	LOG_WRN("Remote command: TCAL_BOOT_ON not supported (T-Cal disabled in config)");
@@ -756,7 +741,6 @@ static void esb_remote_cmd_tcal_boot_on(void)
 static void esb_remote_cmd_tcal_boot_off(void)
 {
 #if CONFIG_SENSOR_USE_TCAL
-	LOG_INF("Executing remote command: TCAL_BOOT_OFF");
 	sensor_boot_cal_set_enabled(false);
 #else
 	LOG_WRN("Remote command: TCAL_BOOT_OFF not supported (T-Cal disabled in config)");
@@ -799,7 +783,6 @@ static int esb_remote_cmd_data_collect_on(void)
 
 static void esb_remote_cmd_data_collect_off(void)
 {
-	LOG_INF("Executing remote command: DATA_COLLECT_OFF");
 	connection_stop_raw_collection();
 	led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_SUCCESS);
 }
@@ -822,7 +805,6 @@ static int esb_remote_cmd_data_collect_batch_on(void)
 
 static void esb_remote_cmd_data_collect_batch_off(void)
 {
-	LOG_INF("Executing remote command: DATA_COLLECT_BATCH_OFF");
 	connection_stop_raw_collection();
 	led_request_event(LED_OWNER_SENSOR, led_request_id(), led_event_id(), LED_SUCCESS);
 }
@@ -830,19 +812,16 @@ static void esb_remote_cmd_data_collect_batch_off(void)
 
 static void esb_remote_cmd_ota_query_info(void)
 {
-	LOG_INF("Executing remote command: OTA_QUERY_INFO");
 	esb_ota_handle_query_info();
 }
 
 static void esb_remote_cmd_ota_abort(void)
 {
-	LOG_WRN("Executing remote command: OTA_ABORT");
 	esb_ota_request_abort();
 }
 
 static void esb_remote_cmd_ota_suppress(void)
 {
-	LOG_INF("Executing remote command: OTA_SUPPRESS (reducing poll rate)");
 	connection_set_ota_suppressed(true);
 #if CONFIG_CONNECTION_RAW_COLLECTION
 	connection_stop_raw_collection();
@@ -852,62 +831,61 @@ static void esb_remote_cmd_ota_suppress(void)
 
 static void esb_remote_cmd_ota_unsuppress(void)
 {
-	LOG_INF("Executing remote command: OTA_UNSUPPRESS (resuming normal rate)");
 	connection_set_ota_suppressed(false);
 	led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(), LED_SUCCESS);
 }
 
 static const struct esb_remote_cmd esb_remote_cmds[] = {
-	{ESB_PONG_FLAG_SHUTDOWN, "SHUTDOWN", NULL},
-	{ESB_PONG_FLAG_CALIBRATE, "CALIBRATE", esb_remote_cmd_calibrate},
-	{ESB_PONG_FLAG_CALIBRATE_ACC, "CALIBRATE_ACC", esb_remote_cmd_calibrate_acc},
-	{ESB_PONG_FLAG_MEOW, "MEOW", esb_remote_cmd_meow},
-	{ESB_PONG_FLAG_SCAN, "SCAN", esb_remote_cmd_scan},
+	{ESB_PONG_FLAG_SHUTDOWN, 0, "SHUTDOWN", NULL},
+	{ESB_PONG_FLAG_CALIBRATE, 1, "CALIBRATE", esb_remote_cmd_calibrate},
+	{ESB_PONG_FLAG_CALIBRATE_ACC, 0, "CALIBRATE_ACC", esb_remote_cmd_calibrate_acc},
+	{ESB_PONG_FLAG_MEOW, 1, "MEOW", esb_remote_cmd_meow},
+	{ESB_PONG_FLAG_SCAN, 1, "SCAN", esb_remote_cmd_scan},
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-	{ESB_PONG_FLAG_MAG_CLEAR, "MAG_CLEAR", esb_remote_cmd_mag_clear},
-	{ESB_PONG_FLAG_MAG_CAL, "MAG_CAL", esb_remote_cmd_mag_cal},
-	{ESB_PONG_FLAG_MAG_ON, "MAG_ON", esb_remote_cmd_mag_on},
-	{ESB_PONG_FLAG_MAG_OFF, "MAG_OFF", esb_remote_cmd_mag_off},
-	{ESB_PONG_FLAG_MAG_AUTO_ON, "MAG_AUTO_ON", esb_remote_cmd_mag_auto_on},
-	{ESB_PONG_FLAG_MAG_AUTO_OFF, "MAG_AUTO_OFF", esb_remote_cmd_mag_auto_off},
+	{ESB_PONG_FLAG_MAG_CLEAR, 1, "MAG_CLEAR", esb_remote_cmd_mag_clear},
+	{ESB_PONG_FLAG_MAG_CAL, 1, "MAG_CAL", esb_remote_cmd_mag_cal},
+	{ESB_PONG_FLAG_MAG_ON, 1, "MAG_ON", esb_remote_cmd_mag_on},
+	{ESB_PONG_FLAG_MAG_OFF, 1, "MAG_OFF", esb_remote_cmd_mag_off},
+	{ESB_PONG_FLAG_MAG_AUTO_ON, 1, "MAG_AUTO_ON", esb_remote_cmd_mag_auto_on},
+	{ESB_PONG_FLAG_MAG_AUTO_OFF, 1, "MAG_AUTO_OFF", esb_remote_cmd_mag_auto_off},
 #endif
-	{ESB_PONG_FLAG_REBOOT, "REBOOT", esb_remote_cmd_reboot},
-	{ESB_PONG_FLAG_CLEAR, "CLEAR", esb_remote_cmd_clear},
-	{ESB_PONG_FLAG_DFU, "DFU", esb_remote_cmd_dfu},
-	{ESB_PONG_FLAG_DFU_OTA, "DFU_OTA", esb_remote_cmd_dfu_ota},
-	{ESB_PONG_FLAG_SET_CHANNEL, "SET_CHANNEL", esb_remote_cmd_set_channel},
-	{ESB_PONG_FLAG_CLEAR_CHANNEL, "CLEAR_CHANNEL", esb_remote_cmd_clear_channel},
-	{ESB_PONG_FLAG_SENS_SET, "SENS_SET", esb_remote_cmd_sens_set},
-	{ESB_PONG_FLAG_SENS_RESET, "SENS_RESET", esb_remote_cmd_sens_reset},
-	{ESB_PONG_FLAG_SENS_AUTO, "SENS_AUTO", esb_remote_cmd_sens_auto},
-	{ESB_PONG_FLAG_RESET_ZRO, "RESET_ZRO", esb_remote_cmd_reset_zro},
-	{ESB_PONG_FLAG_RESET_ACC, "RESET_ACC", esb_remote_cmd_reset_acc},
-	{ESB_PONG_FLAG_RESET_BAT, "RESET_BAT", NULL},
-	{ESB_PONG_FLAG_RESET_TCAL, "RESET_TCAL", esb_remote_cmd_reset_tcal},
-	{ESB_PONG_FLAG_TCAL_AUTO_ON, "TCAL_AUTO_ON", esb_remote_cmd_tcal_auto_on},
-	{ESB_PONG_FLAG_TCAL_AUTO_OFF, "TCAL_AUTO_OFF", esb_remote_cmd_tcal_auto_off},
-	{ESB_PONG_FLAG_TCAL_HEATED_START, "TCAL_HEATED_START", esb_remote_cmd_tcal_heated_start},
-	{ESB_PONG_FLAG_PING, "PING", esb_remote_cmd_ping},
-	{ESB_PONG_FLAG_FUSION_RESET, "FUSION_RESET", esb_remote_cmd_fusion_reset},
-	{ESB_PONG_FLAG_TCAL_BOOT_ON, "TCAL_BOOT_ON", esb_remote_cmd_tcal_boot_on},
-	{ESB_PONG_FLAG_TCAL_BOOT_OFF, "TCAL_BOOT_OFF", esb_remote_cmd_tcal_boot_off},
-	{ESB_PONG_FLAG_TCAL_ON, "TCAL_ON", esb_remote_cmd_tcal_on},
-	{ESB_PONG_FLAG_TCAL_OFF, "TCAL_OFF", esb_remote_cmd_tcal_off},
-	{ESB_PONG_FLAG_TDMA_ON, "TDMA_ON", NULL},
-	{ESB_PONG_FLAG_TDMA_OFF, "TDMA_OFF", NULL},
-	{ESB_PONG_FLAG_TEST_MODE_ON, "TEST_MODE_ON", esb_remote_cmd_test_mode_on},
-	{ESB_PONG_FLAG_TEST_MODE_OFF, "TEST_MODE_OFF", esb_remote_cmd_test_mode_off},
+	{ESB_PONG_FLAG_REBOOT, 2, "REBOOT", esb_remote_cmd_reboot},
+	{ESB_PONG_FLAG_CLEAR, 2, "CLEAR", esb_remote_cmd_clear},
+	{ESB_PONG_FLAG_DFU, 2, "DFU", esb_remote_cmd_dfu},
+	{ESB_PONG_FLAG_DFU_OTA, 2, "DFU_OTA", esb_remote_cmd_dfu_ota},
+	{ESB_PONG_FLAG_SET_CHANNEL, 0, "SET_CHANNEL", esb_remote_cmd_set_channel},
+	{ESB_PONG_FLAG_CLEAR_CHANNEL, 0, "CLEAR_CHANNEL", esb_remote_cmd_clear_channel},
+	{ESB_PONG_FLAG_SENS_SET, 0, "SENS_SET", esb_remote_cmd_sens_set},
+	{ESB_PONG_FLAG_SENS_RESET, 1, "SENS_RESET", esb_remote_cmd_sens_reset},
+	{ESB_PONG_FLAG_SENS_AUTO, 0, "SENS_AUTO", esb_remote_cmd_sens_auto},
+	{ESB_PONG_FLAG_RESET_ZRO, 1, "RESET_ZRO", esb_remote_cmd_reset_zro},
+	{ESB_PONG_FLAG_RESET_ACC, 1, "RESET_ACC", esb_remote_cmd_reset_acc},
+	{ESB_PONG_FLAG_RESET_BAT, 0, "RESET_BAT", NULL},
+	{ESB_PONG_FLAG_RESET_TCAL, 1, "RESET_TCAL", esb_remote_cmd_reset_tcal},
+	{ESB_PONG_FLAG_TCAL_AUTO_ON, IS_ENABLED(CONFIG_SENSOR_USE_TCAL) ? 1 : 0, "TCAL_AUTO_ON", esb_remote_cmd_tcal_auto_on},
+	{ESB_PONG_FLAG_TCAL_AUTO_OFF, IS_ENABLED(CONFIG_SENSOR_USE_TCAL) ? 1 : 0, "TCAL_AUTO_OFF", esb_remote_cmd_tcal_auto_off},
+	{ESB_PONG_FLAG_TCAL_HEATED_START, 0, "TCAL_HEATED_START", esb_remote_cmd_tcal_heated_start},
+	{ESB_PONG_FLAG_PING, 1, "PING", esb_remote_cmd_ping},
+	{ESB_PONG_FLAG_FUSION_RESET, 1, "FUSION_RESET", esb_remote_cmd_fusion_reset},
+	{ESB_PONG_FLAG_TCAL_BOOT_ON, IS_ENABLED(CONFIG_SENSOR_USE_TCAL) ? 1 : 0, "TCAL_BOOT_ON", esb_remote_cmd_tcal_boot_on},
+	{ESB_PONG_FLAG_TCAL_BOOT_OFF, IS_ENABLED(CONFIG_SENSOR_USE_TCAL) ? 1 : 0, "TCAL_BOOT_OFF", esb_remote_cmd_tcal_boot_off},
+	{ESB_PONG_FLAG_TCAL_ON, IS_ENABLED(CONFIG_SENSOR_USE_TCAL) ? 1 : 0, "TCAL_ON", esb_remote_cmd_tcal_on},
+	{ESB_PONG_FLAG_TCAL_OFF, IS_ENABLED(CONFIG_SENSOR_USE_TCAL) ? 1 : 0, "TCAL_OFF", esb_remote_cmd_tcal_off},
+	{ESB_PONG_FLAG_TDMA_ON, 0, "TDMA_ON", NULL},
+	{ESB_PONG_FLAG_TDMA_OFF, 0, "TDMA_OFF", NULL},
+	{ESB_PONG_FLAG_TEST_MODE_ON, 0, "TEST_MODE_ON", esb_remote_cmd_test_mode_on},
+	{ESB_PONG_FLAG_TEST_MODE_OFF, 1, "TEST_MODE_OFF", esb_remote_cmd_test_mode_off},
 #if CONFIG_CONNECTION_RAW_COLLECTION
-	{ESB_PONG_FLAG_DATA_COLLECT_ON, "DATA_COLLECT_ON", NULL},
-	{ESB_PONG_FLAG_DATA_COLLECT_OFF, "DATA_COLLECT_OFF", esb_remote_cmd_data_collect_off},
-	{ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON, "DATA_COLLECT_BATCH_ON", NULL},
-	{ESB_PONG_FLAG_DATA_COLLECT_BATCH_OFF, "DATA_COLLECT_BATCH_OFF", esb_remote_cmd_data_collect_batch_off},
-	{ESB_PONG_FLAG_DATA_COLLECT_METADATA, "DATA_COLLECT_METADATA", NULL},
+	{ESB_PONG_FLAG_DATA_COLLECT_ON, 0, "DATA_COLLECT_ON", NULL},
+	{ESB_PONG_FLAG_DATA_COLLECT_OFF, 1, "DATA_COLLECT_OFF", esb_remote_cmd_data_collect_off},
+	{ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON, 0, "DATA_COLLECT_BATCH_ON", NULL},
+	{ESB_PONG_FLAG_DATA_COLLECT_BATCH_OFF, 1, "DATA_COLLECT_BATCH_OFF", esb_remote_cmd_data_collect_batch_off},
+	{ESB_PONG_FLAG_DATA_COLLECT_METADATA, 0, "DATA_COLLECT_METADATA", NULL},
 #endif
-	{ESB_PONG_FLAG_OTA_QUERY_INFO, "OTA_QUERY_INFO", esb_remote_cmd_ota_query_info},
-	{ESB_PONG_FLAG_OTA_ABORT, "OTA_ABORT", esb_remote_cmd_ota_abort},
-	{ESB_PONG_FLAG_OTA_SUPPRESS, "OTA_SUPPRESS", esb_remote_cmd_ota_suppress},
-	{ESB_PONG_FLAG_OTA_UNSUPPRESS, "OTA_UNSUPPRESS", esb_remote_cmd_ota_unsuppress},
+	{ESB_PONG_FLAG_OTA_QUERY_INFO, 1, "OTA_QUERY_INFO", esb_remote_cmd_ota_query_info},
+	{ESB_PONG_FLAG_OTA_ABORT, 2, "OTA_ABORT", esb_remote_cmd_ota_abort},
+	{ESB_PONG_FLAG_OTA_SUPPRESS, 1, "OTA_SUPPRESS", esb_remote_cmd_ota_suppress},
+	{ESB_PONG_FLAG_OTA_UNSUPPRESS, 1, "OTA_UNSUPPRESS", esb_remote_cmd_ota_unsuppress},
 };
 
 static bool esb_pong_is_legacy(uint8_t flag)
@@ -1001,6 +979,13 @@ static uint32_t receiver_restart_detections;
 // Warm-up counter: first few PONGs use faster EMA for quick convergence
 #define SYNC_WARM_UP_COUNT 5
 
+#if defined(CONFIG_LOG) && defined(CONFIG_LOG_MAX_LEVEL) && (CONFIG_LOG_MAX_LEVEL >= LOG_LEVEL_DBG) && defined(LOG_LEVEL) && (LOG_LEVEL >= LOG_LEVEL_DBG)
+#define ESB_TRACK_LAST_TX 1
+#else
+#define ESB_TRACK_LAST_TX 0
+#endif
+
+#if ESB_TRACK_LAST_TX
 // Track last sent packet for TX_FAILED diagnostics
 struct last_tx_info {
 	uint8_t type;        // First byte of payload (packet type)
@@ -1009,6 +994,7 @@ struct last_tx_info {
 	int64_t timestamp;   // When it was sent
 };
 static struct last_tx_info last_tx = {0};
+#endif
 
 // Meow arrays for remote meow command
 static const char *meows[] = {
@@ -1109,6 +1095,11 @@ static int esb_remote_command_execute(uint8_t cmd)
 #endif
 	for (size_t i = 0; i < ARRAY_SIZE(esb_remote_cmds); i++) {
 		if (esb_remote_cmds[i].flag == cmd) {
+			if (esb_remote_cmds[i].log_mode == 2) {
+				LOG_WRN("Executing remote command: %s", esb_remote_cmds[i].name);
+			} else if (esb_remote_cmds[i].log_mode == 1) {
+				LOG_INF("Executing remote command: %s", esb_remote_cmds[i].name);
+			}
 			if (esb_remote_cmds[i].fn) {
 				esb_remote_cmds[i].fn();
 			}
@@ -1995,27 +1986,16 @@ static void esb_receive_pong(const struct esb_payload *payload)
 		}
 
 		uint32_t rtt_us = 0;
-		float pong_sens_data[3] = {0.0f, 0.0f, 0.0f};
+		int16_t pong_sens_cdeg[3] = {0, 0, 0};
 		uint8_t pong_sens_auto_axis = 0;
 		uint16_t pong_sens_auto_revolutions = 0;
 		bool receiver_clock_restarted = false;
 		if (pong_flags == ESB_PONG_FLAG_SENS_SET) {
 			// Special case: SENS_SET command repurposes time sync bytes for data
-			// Skip time sync update
-			int16_t x_int = (int16_t)((payload->data[3] << 8) | payload->data[4]);
-			int16_t y_int = (int16_t)((payload->data[5] << 8) | payload->data[6]);
-			int16_t z_int = (int16_t)((payload->data[8] << 8) | payload->data[9]);
-
-			pong_sens_data[0] = (float)x_int / 100.0f;
-			pong_sens_data[1] = (float)y_int / 100.0f;
-			pong_sens_data[2] = (float)z_int / 100.0f;
-
-			LOG_INF(
-				"Received SENS_SET data: %.2f, %.2f, %.2f",
-				(double)pong_sens_data[0],
-				(double)pong_sens_data[1],
-				(double)pong_sens_data[2]
-			);
+			// Skip time sync update; keep ISR integer-only to avoid FPU stacking
+			pong_sens_cdeg[0] = (int16_t)((payload->data[3] << 8) | payload->data[4]);
+			pong_sens_cdeg[1] = (int16_t)((payload->data[5] << 8) | payload->data[6]);
+			pong_sens_cdeg[2] = (int16_t)((payload->data[8] << 8) | payload->data[9]);
 		} else if (pong_flags == ESB_PONG_FLAG_SENS_AUTO) {
 			pong_sens_auto_axis = payload->data[3];
 			pong_sens_auto_revolutions
@@ -2346,7 +2326,7 @@ static void esb_receive_pong(const struct esb_payload *payload)
 						| ((uint32_t)payload->data[9] << 16)
 						| ((uint32_t)payload->data[10] << 8) | payload->data[11];
 				} else if (pong_flags == ESB_PONG_FLAG_SENS_SET) {
-					memcpy(received_sens_data, pong_sens_data, sizeof(received_sens_data));
+					memcpy(received_sens_cdeg, pong_sens_cdeg, sizeof(received_sens_cdeg));
 				} else if (pong_flags == ESB_PONG_FLAG_SENS_AUTO) {
 					received_sens_auto_axis = pong_sens_auto_axis;
 					received_sens_auto_revolutions = pong_sens_auto_revolutions;
@@ -2974,6 +2954,7 @@ static void event_handler(struct esb_evt const *event)
 		esb_start_queued_tx();
 		tx_failed_count++;
 
+#if ESB_TRACK_LAST_TX
 		// Detailed packet type diagnostics for TX_FAILED
 		const char *pkt_desc = "UNKNOWN";
 		if (last_tx.type == 0x00) {
@@ -3001,6 +2982,7 @@ static void event_handler(struct esb_evt const *event)
 			k_uptime_get() - last_tx.timestamp,
 			event->tx_attempts
 		);
+#endif
 
 		// Log TX statistics every 100 failures for debugging
 		uint32_t now = k_uptime_get_32();
@@ -3788,7 +3770,9 @@ static int esb_submit_guarded(const struct esb_payload *payload, uint32_t wait_c
 		LEDGER_SOURCE_REASON(LEDGER_REFUSAL_QUEUE);
 		err = esb_write_payload(payload);
 		if (err == 0) {
+#if defined(CONFIG_SOC_SERIES_NRF54L)
 			last_tx_time = k_uptime_get();
+#endif
 			esb_write_queued++;
 			consecutive_enomem_errors = 0;
 #ifdef CONFIG_RELAY_LEDGER_TIMING
@@ -3882,11 +3866,13 @@ static int esb_write_clocked(uint8_t *data, bool no_ack, size_t data_length, boo
 	}
 	memcpy(tx_payload.data, data, data_length);
 
+#if ESB_TRACK_LAST_TX
 	// Record this packet for TX_FAILED diagnostics
 	last_tx.type = data[0];
 	last_tx.noack = no_ack;
 	last_tx.length = data_length;
 	last_tx.timestamp = k_uptime_get();
+#endif
 
 	/*
 	 * Synchronized PING already claimed the shared own-slot frame in the
@@ -4105,7 +4091,11 @@ static int esb_write_clocked(uint8_t *data, bool no_ack, size_t data_length, boo
 
 	// Record last TX time
 	if (queue_status == 0) {
+#if defined(CONFIG_SOC_SERIES_NRF54L)
+		unsigned key = irq_lock();
 		last_tx_time = k_uptime_get();
+		irq_unlock(key);
+#endif
 		esb_write_queued++;
 	}
 
@@ -4240,11 +4230,18 @@ int esb_write_maintenance(uint8_t *data)
 				err = esb_queue_ping(&payload);
 				if (err == 0) {
 					maintenance_sent++;
+#if ESB_TRACK_LAST_TX || defined(CONFIG_SOC_SERIES_NRF54L)
+					int64_t tx_now = k_uptime_get();
+#endif
+#if ESB_TRACK_LAST_TX
 					last_tx.type = ESB_PING_TYPE;
 					last_tx.noack = false;
 					last_tx.length = ESB_PING_LEN;
-					last_tx.timestamp = k_uptime_get();
-					last_tx_time = k_uptime_get();
+					last_tx.timestamp = tx_now;
+#endif
+#if defined(CONFIG_SOC_SERIES_NRF54L)
+					last_tx_time = tx_now;
+#endif
 					esb_start_queued_tx();
 				}
 			}
@@ -4311,7 +4308,7 @@ int esb_write_relay(void)
 
 	if (!esb_initialized || esb_conn_state == ESB_ST_PAIRING || radio_user_disabled ||
 	    channel_wait_normal || layout_stale || !tdma_profile_get() || esb_ota_is_active() ||
-	    connection_get_data_collection() || !tdma_is_enabled()) {
+	    connection_get_data_collection() || connection_get_data_collection_batch() || !tdma_is_enabled()) {
 		k_mutex_unlock(&esb_radio_lock);
 		return err;
 	}
@@ -4344,10 +4341,12 @@ int esb_write_relay(void)
 		 * leaving the unchanged final deadline for validation and submission. */
 		{
 			tx_payload.length = length;
+#if ESB_TRACK_LAST_TX
 			last_tx.type = tx_payload.data[0];
 			last_tx.noack = true;
 			last_tx.length = length;
 			last_tx.timestamp = k_uptime_get();
+#endif
 		}
 		/* Hand off before the target so admission's clock/config work does not
 		 * start at the TX edge. It still waits for the unchanged target offset. */
@@ -4385,7 +4384,9 @@ int esb_write_relay(void)
 			LEDGER_REPAIR_REASON(ready ? LEDGER_REFUSAL_QUEUE : LEDGER_REFUSAL_FINAL);
 			err = ready ? esb_write_payload(&tx_payload) : -EAGAIN;
 			if (err == 0) {
+#if defined(CONFIG_SOC_SERIES_NRF54L)
 				last_tx_time = k_uptime_get();
+#endif
 				esb_start_queued_tx();
 			}
 			irq_unlock(key);
@@ -4820,7 +4821,7 @@ bool esb_get_network_clock(struct esb_network_clock *clock)
 	uint32_t local = (uint32_t)net_ticks_from_kernel64(kernel_ticks);
 	clock->receiver_ticks = esb_project_network_ticks(local, reference_ticks, offset, skew_ppb);
 	clock->local_kernel_ticks = kernel_ticks;
-	clock->sync_age_ms = age_ms;
+	clock->sync_age_ms = (int32_t)age_ms;
 	return true;
 }
 
@@ -4888,10 +4889,11 @@ static void esb_thread(void)
 		 * Frequent XO/PLL restarts are unreliable on nRF54L (anomaly 20). */
 		unsigned key = irq_lock();
 		bool clock_ready = clock_status;
+		int64_t last_tx_snapshot = last_tx_time;
 		irq_unlock(key);
 		if (clock_ready && esb_conn_state != ESB_ST_PAIRING && !connection_get_data_collection() &&
-		    esb_is_idle() && last_tx_time != 0 &&
-		    (k_uptime_get() - last_tx_time) > ESB_CLOCK_IDLE_STOP_MS) {
+		    esb_is_idle() && last_tx_snapshot != 0 &&
+		    (k_uptime_get() - last_tx_snapshot) > ESB_CLOCK_IDLE_STOP_MS) {
 			clocks_stop();
 		}
 #endif
@@ -4948,6 +4950,7 @@ static void esb_thread(void)
 				else if (executing_command == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON) executing_batch_rate_hz = received_batch_rate_hz;
 #endif
 				else if (executing_command == ESB_PONG_FLAG_SET_CHANNEL) executing_channel_value = received_channel_value;
+				else if (executing_command == ESB_PONG_FLAG_SENS_SET) memcpy(executing_sens_cdeg, received_sens_cdeg, sizeof(executing_sens_cdeg));
 				irq_unlock(key);
 				int err = esb_remote_command_execute(executing_command);
 				key = irq_lock();

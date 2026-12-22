@@ -72,7 +72,7 @@ static struct {
 	bool noack;
 	size_t length;
 	int64_t timestamp;
-} last_tx;
+} __attribute__((unused)) last_tx;
 struct ping_history_entry {
 	uint8_t counter;
 	uint32_t ping_ticks, ping_ticks_kernel;
@@ -81,7 +81,8 @@ struct ping_history_entry {
 static struct ping_history_entry ping_history[PING_HISTORY_SIZE];
 static unsigned ping_history_idx, consecutive_enomem_errors;
 static unsigned esb_write_dropped, esb_write_dup_queued, esb_write_queued;
-static int64_t last_enomem_time, last_tx_time, ping_send_time;
+static int64_t last_enomem_time, ping_send_time;
+static int64_t __attribute__((unused)) last_tx_time;
 static int64_t now_ms = 1000;
 static bool batch, tdma_enabled, idle = true;
 static uint32_t ping_failures;

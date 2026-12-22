@@ -87,7 +87,7 @@ parts.append(function(sensor, "sensor_update_sensor_state").replace(
 parts.append("static void sensor_update_sensor_state(bool resting) { sensor_update_sensor_state_enum(resting ? SENSOR_REST_OBSERVED : SENSOR_REST_INACTIVE); }")
 flash = (SRC / "system/esb_ota_flash.c").read_text()
 parts.append(function(flash, "esb_ota_flash_flush_page_buf"))
-parts.append(block(ota, r"^static struct esb_ota_page_buf ota_page_buf_view\(void\)\n\{"))
+parts.append("#if OTA_USES_STAGING\n" + block(ota, r"^static struct esb_ota_page_buf ota_page_buf_view\(void\)\n\{") + "\n#endif")
 # Firmware-info scheduling has its own host regression in relay/run_review3.py.
 parts.append("static void ota_service_fw_info(void) {}")
 for name in ("esb_ota_is_active", "esb_ota_get_status", "ota_update_led", "esb_ota_handle_data",
@@ -95,7 +95,10 @@ for name in ("esb_ota_is_active", "esb_ota_get_status", "ota_update_led", "esb_o
              "esb_ota_handle_verify", "ota_activate_impl", "esb_ota_handle_activate",
              "esb_ota_request_abort", "ota_abort", "esb_ota_service", "esb_ota_periodic_status",
              "ota_begin_impl", "esb_ota_handle_begin", "esb_ota_process_rx_packet"):
-    parts.append(function(ota, name))
+    fn = function(ota, name)
+    if name == "ota_activate_impl":
+        fn = "#if OTA_USES_STAGING\n" + fn + "\n#endif"
+    parts.append(fn)
 parts.append("#if OTA_USE_RAM_ENGINE\n" + function(ota, "ota_launch_ram_engine") + "\n#endif")
 # One bounded iteration through the actual no-transport early-continue path.
 # Transport-ready paths are exercised by radio_sessions' full connection loop.
@@ -111,6 +114,7 @@ parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION\n" + connection[raw_start:raw
                  "connection_stop_raw_collection")) +
              "\n#else\n" +
              re.search(r"^union raw_ota_scratch raw_ota_scratch;", ota, re.MULTILINE).group() + "\n" +
+             "uint8_t raw_ota_scratch_owner;\n" +
              "\n".join(function(connection, name) for name in (
                  "connection_get_data_collection", "connection_get_data_collection_batch")) +
              "\n#endif")
@@ -218,7 +222,7 @@ static inline void k_spin_unlock(struct k_spinlock *lock, int key) {
         binary = temporary / f"ota-power-{layout}-{variant}"
         offset, size, storage, limit = layouts[layout]
         command = shlex.split(os.environ.get("CC", "cc")) + [
-            "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
+            "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter", "-Wno-unused-function",
             "-Wno-pointer-to-int-cast", "-g", "-O1",
             *(["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
               if os.environ.get("HOST_SANITIZERS", "1") != "0" else []),
@@ -240,6 +244,7 @@ static inline void k_spin_unlock(struct k_spinlock *lock, int key) {
             f"-DHOST_MANUAL_ONLY={int(variant >= 128)}",
             *([f"-DCONFIG_SOC_NRF{52833 if layout == 'nrf52833' else 52840}=1"]
               if layout != "no-ota" else []),
+            f"-DOTA_BL_SUPPORTED={int(layout != 'nrf52833' and layout != 'no-ota' and not mcuboot)}",
             f"-DCONFIG_ESB_OTA_FORCE_RAM_ENGINE={forced_ram}",
             f"-DCONFIG_CONNECTION_RAW_COLLECTION={int(layout != 'no-raw')}", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
             "-I", str(temporary), "-I", str(SRC), str(HERE / "test_ota_power.c"),

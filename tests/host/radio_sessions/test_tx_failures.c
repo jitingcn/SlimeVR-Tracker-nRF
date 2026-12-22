@@ -35,7 +35,7 @@ static bool esb_is_idle(void) { return idle; }
 static void drop_failed_tx_payload(void) { ++drops; }
 static void esb_start_queued_tx(void) { ++starts; }
 static void clocks_stop(void) { ++clock_stops; }
-static void debug_log(const char *format, ...) { (void)format; }
+static void __attribute__((unused)) debug_log(const char *format, ...) { (void)format; }
 
 /* Classify meaning, not complete message wording or formatting. The focused
  * production cases have two warning classes and one three-counter stats log. */

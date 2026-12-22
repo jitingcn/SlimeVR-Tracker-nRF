@@ -42,6 +42,8 @@ static unsigned irq_lock(void) { return 0; }
 static void irq_unlock(unsigned key) {}
 static int64_t now_ms;
 static int64_t k_uptime_get(void) { return now_ms; }
+static uint8_t raw_ota_scratch_owner;
+enum { RAW_OTA_SCRATCH_NONE = 0, RAW_OTA_SCRATCH_RELAY, RAW_OTA_SCRATCH_RAW, RAW_OTA_SCRATCH_OTA };
 static atomic_t data_collection_active, data_collection_batch_active, raw_collection_session;
 static uint16_t data_collection_batch_rate_hz, raw_sequence;
 static uint8_t tracker_id, raw_request_mask, raw_request_chunk, raw_cal_pending_mask;

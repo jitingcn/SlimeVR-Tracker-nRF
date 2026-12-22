@@ -26,7 +26,7 @@ restart = block(pong, r"^\t+if \(receiver_clock_restarted\) \{")
 snapshot = (SOURCE / "connection/sensor_data_snapshot.h").read_text()
 snapshot_types = (
     block(snapshot, r"^enum sensor_stream \{", True) + "\n"
-    + block(snapshot, r"^typedef struct \{(?=\n\tfloat q\[4\];)") + " sensor_data_capture_t;\n"
+    + block(snapshot, r"^typedef struct sensor_data_capture \{") + " sensor_data_capture_t;\n"
     + block(connection, r"^enum sub_packet_type \{", True)
 )
 header = (SRC / "connection/esb.h").read_text()
@@ -131,7 +131,7 @@ start = pong.index("\t\tif (pong_flags == ESB_PONG_FLAG_WOM_CONTROL)")
 end = pong.rindex("\n\t}")
 commands.append("static void receive_control(uint8_t pong_flags) {\n"
                 + "const struct esb_payload *payload = &rx_payload;\n"
-                + "float pong_sens_data[3] = {0}; uint8_t pong_sens_auto_axis = 0; uint16_t pong_sens_auto_revolutions = 0;\n"
+                + "int16_t pong_sens_cdeg[3] = {0}; uint8_t pong_sens_auto_axis = 0; uint16_t pong_sens_auto_revolutions = 0;\n"
                 + pong[start:end] + "\n}")
 commands.append("static void receive_stop(void) { receive_control(ESB_PONG_FLAG_DATA_COLLECT_BATCH_OFF); }")
 commands.append(re.search(r"^static uint32_t g_last_rx_raw_ticks = [^;]+;", esb, re.MULTILINE).group(0))

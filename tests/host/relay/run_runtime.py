@@ -38,6 +38,9 @@ PREFIX = r'''
 #include "relay_radio.h"
 #include "link_supervision.h"
 #include "tdma.h"
+#include "system/esb_ota_flash.h"
+union raw_ota_scratch raw_ota_scratch;
+uint8_t raw_ota_scratch_owner;
 #define LOG_LEVEL_INF 0
 #define LOG_MODULE_REGISTER(...)
 #define RELAY_THREAD_PRIORITY 3
@@ -160,22 +163,25 @@ static unsigned cache_random(void) {cache_seed^=cache_seed<<13;cache_seed^=cache
 static void cache_equivalence(void) {
  for(unsigned trial=0;trial<10000;trial++) {
   reset();test_layout.profile=1;
+  raw_ota_scratch_owner=RAW_OTA_SCRATCH_RELAY;
   control_helper=0;
   control_plan=(struct relay_control){.frame=100,.on_demand=trial%2,.repair_count=1+trial%5,.members=0xffff};
   unsigned grant=cache_random()%control_plan.repair_count;
   control_plan.grants[grant]=(struct relay_grant){0,(uint16_t)cache_random()};
   for(unsigned age=0;age<relay_control_cache_frames(&control_plan);age++) relay_control_missing(&control_plan, age)=cache_random();
-  for(unsigned i=0;i<(sizeof(records) / sizeof(records[0]));i++) {
-   struct relay_record *r=&records[i];
-   r->valid=i < 16U*relay_control_cache_frames(&control_plan) && cache_random()%3; r->child=1+cache_random()%15;
+  memset(record_valid,0,sizeof(record_valid));
+  for(unsigned i=0;i<RELAY_RECORD_COUNT;i++) {
+   struct relay_record *r=&relay_cache[i];
+   uint8_t child=1+cache_random()%15;
+   if(i < 16U*relay_control_cache_frames(&control_plan) && cache_random()%3) record_set_valid(i);
    r->capture_frame=100-cache_random()%5; r->length=17; r->rssi=20+cache_random()%50;
-   memset(r->data,0,sizeof(r->data));r->data[0]=1;r->data[1]=r->child;r->data[16]=i;
+   memset(r->data,0,sizeof(r->data));r->data[0]=1;r->data[1]=child;r->data[16]=i;
   }
   if (trial==1) {
-   memset(records,0,sizeof(records));control_plan.grants[grant].children=2;
+   memset(relay_cache,0,sizeof(relay_cache));memset(record_valid,0,sizeof(record_valid));control_plan.grants[grant].children=2;
    for(unsigned age=0;age<5;age++)relay_control_missing(&control_plan,age)=0;
-   records[64]=(struct relay_record){.valid=true,.child=1,.capture_frame=96,.length=17,.rssi=50};
-   records[64].data[0]=1;records[64].data[1]=1;
+   relay_cache[64]=(struct relay_record){.capture_frame=96,.length=17,.rssi=50};
+   relay_cache[64].data[0]=1;relay_cache[64].data[1]=1;record_set_valid(64);
   }
   uint64_t selected=((uint64_t)cache_random()<<32)|cache_random();
   repair_selected=selected;repair_selected_high=0;
@@ -249,8 +255,8 @@ static void fast_cache(void) {
  /* A later control frame can grant still-missing records again. */
  relay_on_control(&c,0);assert(relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT));
  /* A gap must not let frame 3 obsolete frame 2 held by another helper. */
- for(unsigned i=0;i<ARRAY_SIZE(records);i++)
-  if(records[i].valid && records[i].capture_frame==2) records[i].valid=false;
+ for(unsigned i=0;i<RELAY_RECORD_COUNT;i++)
+  if(record_is_valid(i) && relay_cache[i].capture_frame==2) record_clear_valid(i);
  relay_on_control(&c,0);
  n=relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT);
  assert(relay_repair_decode(buf,n,&r) && r.count==1 && r.records[0].capture_frame==1);
@@ -268,14 +274,14 @@ static void fast_cache(void) {
  n=relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT);
  assert(relay_repair_decode(buf,n,&r) && r.count==1 && r.records[0].capture_frame==3);
  c.missing[0]=c.missing[1]=c.missing[2]=0;relay_on_control(&c,0);
- for(unsigned i=0;i<ARRAY_SIZE(records);i++)assert(!records[i].valid);
+ for(unsigned i=0;i<RELAY_RECORD_COUNT;i++)assert(!record_is_valid(i));
  now_ticks=c.preamble_ticks+2*RELAY_FRAME_TICKS_MAX;
  struct relay_watch_assignment tr;struct tdma_layout l;
  assert(relay_assignment_get(&tr,&l,NULL));
  uint32_t target;uint8_t slot;assert(!relay_next_repair(&target,&slot));
  now_ticks=c.preamble_ticks+(RELAY_CACHE_FRAMES+1)*RELAY_FRAME_TICKS_MAX;
  assert(!relay_assignment_get(&tr,&l,NULL));
- c.session++;relay_on_control(&c,0);assert(!records[0].valid);
+ c.session++;relay_on_control(&c,0);assert(!record_is_valid(0));
  puts("PASS runtime: three-frame cache, grant selection, failed queue retention and confirmation");
 }
 
@@ -301,33 +307,33 @@ static void d10_control_ownership(void) {
 
 static void reset_before_insert(void) { relay_reset();struct relay_control c={.session=42,.epoch=7};relay_on_control(&c,0); }
 static void failed_store(void) {
- for(unsigned i=0;i<ARRAY_SIZE(records);i++) {
-  memset(&records[i],0xa5,sizeof(records[i])); records[i].valid=true;
+ for(unsigned i=0;i<RELAY_RECORD_COUNT;i++) {
+  memset(&relay_cache[i],0xa5,sizeof(relay_cache[i])); record_set_valid(i);
  }
  relay_reset();
- for(unsigned i=0;i<ARRAY_SIZE(records);i++) assert(!records[i].valid);
+ for(unsigned i=0;i<RELAY_RECORD_COUNT;i++) assert(!record_is_valid(i));
  layout_failed=true;
  struct relay_rx_frame f={.length=17,.data={1,2}};
  test_store(2,&f,7,100);
- for(unsigned i=0;i<ARRAY_SIZE(records);i++)assert(!records[i].valid);
+ for(unsigned i=0;i<RELAY_RECORD_COUNT;i++)assert(!record_is_valid(i));
  layout_failed=false;
  test_layout.profile=1;test_layout.frame_ticks=273;
  struct relay_control fresh={.epoch=7,.session=42};relay_on_control(&fresh,0);
  test_store(2,&f,7,1000);
- assert(records[0].valid && records[0].child==2 && records[0].epoch==7);
- assert(records[0].length==17 && records[0].rssi==f.rssi);
- assert(!memcmp(records[0].data,f.data,17));
+ assert(record_is_valid(0) && record_child(&relay_cache[0])==2);
+ assert(relay_cache[0].length==17 && relay_cache[0].rssi==f.rssi);
+ assert(!memcmp(relay_cache[0].data,f.data,17));
  uint32_t generation=relay_generation;
  irq_hook=reset_before_insert;
  relay_store(2,&f,7,&test_layout,3,generation);
- for(unsigned i=0;i<ARRAY_SIZE(records);i++)assert(!records[i].valid);
+ for(unsigned i=0;i<RELAY_RECORD_COUNT;i++)assert(!record_is_valid(i));
  generation=relay_generation;
  struct relay_watch_assignment tr={0};struct tdma_layout l=test_layout;
  relay_reset();relay_on_control(&fresh,0);
  assert(!relay_head_window(&tr,&l,generation));
  relay_reset();relay_on_control(&fresh,0); /* same session and epoch */
  relay_store(2,&f,7,&test_layout,3,generation);
- for(unsigned i=0;i<ARRAY_SIZE(records);i++)assert(!records[i].valid);
+ for(unsigned i=0;i<RELAY_RECORD_COUNT;i++)assert(!record_is_valid(i));
  relay_reset();
 }
 static void learned_reports(void) {
@@ -417,8 +423,8 @@ static void control_accounting(void) {
  c.grants[0]=(struct relay_grant){.owner=0,.children=2};c.missing[0]=2;
  relay_on_control(&c,0);
  assert(repair_diag[1].grants==before);
- records[0]=(struct relay_record){.valid=true,.child=1,.epoch=7,.capture_frame=100,.length=17,.rssi=50};
- records[0].data[0]=1;records[0].data[1]=1;
+ relay_cache[0]=(struct relay_record){.capture_frame=100,.length=17,.rssi=50};
+ relay_cache[0].data[0]=1;relay_cache[0].data[1]=1;record_set_valid(0);
  uint8_t buf[72];size_t n=relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT);
  struct relay_repair decoded;
  assert(n && relay_repair_decode(buf,n,&decoded) && decoded.count==1);
@@ -447,8 +453,10 @@ static void relay_telemetry(void) {
  assert(!relay_head_active() && !relay_head_active() && stats.lease_expired==1);
  c.preamble_ticks=now_ticks;relay_on_control(&c,0);
  assert(relay_head_active());
- for(unsigned i=0;i<RELAY_MAX_TRACKERS*RELAY_CACHE_FRAMES;i++)
-  records[i]=(struct relay_record){.valid=true,.child=2,.capture_frame=100};
+ for(unsigned i=0;i<RELAY_MAX_TRACKERS*RELAY_CACHE_FRAMES;i++) {
+  relay_cache[i]=(struct relay_record){.capture_frame=100,.length=17,.data={1,2}};
+  record_set_valid(i);
+ }
  struct relay_rx_frame f={.length=17,.data={1,1}};
  relay_store(1,&f,7,&test_layout,100,relay_generation);
  assert(stats.overflow==1);
@@ -456,7 +464,8 @@ static void relay_telemetry(void) {
  reset();test_layout.profile=RELAY_PROFILE_120HZ;
  relay_on_control(&c,0);
  relay_store(1,&f,7,&test_layout,100,relay_generation);
- relay_store(2,&f,7,&test_layout,100,relay_generation);
+ struct relay_rx_frame f2={.length=17,.data={1,2}};
+ relay_store(2,&f2,7,&test_layout,100,relay_generation);
  uint8_t buf[72];
  assert(relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT));
  relay_repair_result(0);
@@ -471,7 +480,7 @@ static void demand_cache(void) {
  for(unsigned age=0;age<5;age++)for(unsigned ch=1;ch<16;ch++) {
  incoming.data[1]=ch;relay_store(ch,&incoming,7,&test_layout,100-age,relay_generation);
  }
- unsigned count=0;for(unsigned i=0;i<80;i++)count+=records[i].valid;assert(count==75);
+ unsigned count=0;for(unsigned i=0;i<80;i++)count+=record_is_valid(i);assert(count==75);
 
  reset();test_layout.profile=RELAY_PROFILE_120HZ;
  struct relay_control c={.session=42,.epoch=7,.frame=100,.members=7,.repair_count=3,.on_demand=true};
@@ -479,7 +488,7 @@ static void demand_cache(void) {
  for(unsigned age=0;age<5;age++)relay_control_missing(&c, age)=2;
  relay_on_control(&c,0);
  for(unsigned age=0;age<5;age++) {
- struct relay_record *r=&records[64+age];*r=(struct relay_record){.valid=true,.child=1,.epoch=7,.capture_frame=100-age,.length=17};r->data[0]=1;r->data[1]=1;
+ struct relay_record *r=&relay_cache[64+age];*r=(struct relay_record){.capture_frame=100-age,.length=17};r->data[0]=1;r->data[1]=1;record_set_valid(64+age);
  }
  uint8_t buf[72];struct relay_repair r;
  size_t n=relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT);
@@ -490,10 +499,10 @@ static void demand_cache(void) {
  c.missing[2]=relay_control_missing(&c, 3)=relay_control_missing(&c, 4)=0;relay_on_control(&c,0);
  n=relay_build_repair(buf,RELAY_REPAIR_FIRST_SLOT);assert(n && relay_repair_decode(buf,n,&r) && r.count==2 && r.records[0].capture_frame==99);
  relay_repair_result(0);
- records[68].valid=records[67].valid=true;relay_control_missing(&c, 4)=2;
- c.frame=101;relay_on_control(&c,0);assert(!records[68].valid && records[67].valid);
- records[64].valid=true;records[64].capture_frame=c.frame;
- c.on_demand=false;relay_on_control(&c,0);assert(!records[64].valid && !records[67].valid && !records[66].valid);
+ record_set_valid(68);record_set_valid(67);relay_control_missing(&c, 4)=2;
+ c.frame=101;relay_on_control(&c,0);assert(!record_is_valid(68) && record_is_valid(67));
+ record_set_valid(64);relay_cache[64].capture_frame=c.frame;
+ c.on_demand=false;relay_on_control(&c,0);assert(!record_is_valid(64) && !record_is_valid(67) && !record_is_valid(66));
  puts("PASS runtime: five-age high-index cache, failed-submit retry, age-five expiry and static three-age fence");
 }
 int main(int argc,char **argv) {
@@ -524,6 +533,6 @@ with tempfile.TemporaryDirectory(prefix="relay-runtime-", dir="/tmp") as tmp:
     binary = Path(tmp) / "runtime"
     subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
         "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function", "-Wno-unused-variable",
-        "-g", "-O1", "-fsanitize=address,undefined", "-I", str(ROOT / "src/connection"),
+        "-g", "-O1", "-fsanitize=address,undefined", "-I", str(ROOT / "src/connection"), "-I", str(ROOT / "src"),
         str(path), "-o", str(binary)], check=True)
     subprocess.run([str(binary), *sys.argv[1:]], check=True)

@@ -620,84 +620,7 @@ bool ota_bl_activate_preflight(uint32_t staging_base, uint8_t *ota_error_out)
 	return true;
 }
 
-struct mbr_copy_bl_cmd {
-	uint32_t command; /* 0 = SD_MBR_COMMAND_COPY_BL */
-	uint32_t bl_src;
-	uint32_t bl_len; /* Length in 32-bit words */
-	uint32_t reserved;
-};
-
-static struct mbr_copy_bl_cmd mbr_cmd_buf __aligned(4);
-
-static __ramfunc FUNC_NORETURN void ota_bl_mbr_trampoline(struct mbr_copy_bl_cmd *cmd)
-{
-	/* Disable SysTick and all external NVIC interrupts. */
-	SysTick->CTRL = 0u;
-	NVIC->ICER[0] = 0xFFFFFFFFu;
-	NVIC->ICPR[0] = 0xFFFFFFFFu;
-#if defined(__NRF_NVIC_ISER_COUNT) && __NRF_NVIC_ISER_COUNT == 2
-	NVIC->ICER[1] = 0xFFFFFFFFu;
-	NVIC->ICPR[1] = 0xFFFFFFFFu;
-#else
-	NVIC->ICER[1] = 0xFFFFFFFFu;
-	NVIC->ICPR[1] = 0xFFFFFFFFu;
-#endif
-	SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk | SCB_ICSR_PENDSVCLR_Msk;
-
-	/* Ensure SVCall has highest configurable priority (0). */
-	NVIC_SetPriority(SVCall_IRQn, 0u);
-
-	/* Feed all enabled WDT reload channels before the 1-page MBR param write. */
-	if ((NRF_WDT->RUNSTATUS & WDT_RUNSTATUS_RUNSTATUS_Msk) != 0u) {
-		uint32_t rren = NRF_WDT->RREN;
-		for (uint32_t i = 0; i < 8u; i++) {
-			if ((rren & (1u << i)) != 0u) {
-				NRF_WDT->RR[i] = WDT_RR_RR_Reload;
-			}
-		}
-	}
-
-	/* Clear stale DFU/recovery markers so the new bootloader boots the app. */
-	NRF_POWER->GPREGRET = 0u;
-
-	/* Refuse SVC handoff if unexpectedly invoked from handler mode (IPSR != 0). */
-	if (__get_IPSR() != 0u) {
-		SCB->AIRCR = (0x5FAu << SCB_AIRCR_VECTKEY_Pos) | SCB_AIRCR_SYSRESETREQ_Msk;
-		__DSB();
-		for (;;) {
-		}
-	}
-
-	/* Atomic MSP switch, VTOR=0, unmask for SVC #0x18, and fallback reset
-	 * without touching any C stack locals after switching MSP. */
-	__asm volatile(
-		"cpsid i\n"
-		"movs  r3, #0\n"
-		"msr   control, r3\n"
-		"isb\n"
-		"msr   msp, %[stack]\n"
-		"str   r3, [%[vtor]]\n"
-		"dsb\n"
-		"isb\n"
-		"msr   basepri, r3\n"
-		"msr   faultmask, r3\n"
-		"cpsie i\n"
-		"isb\n"
-		"mov   r0, %[cmd]\n"
-		"svc   #0x18\n"
-		"cpsid i\n"
-		"str   %[rst_val], [%[aircr]]\n"
-		"dsb\n"
-		"1: b 1b\n"
-		:
-		: [stack] "r"(OTA_BL_RAM_END - 64u),
-		  [vtor] "r"((uint32_t)&SCB->VTOR),
-		  [cmd] "r"((uint32_t)cmd),
-		  [aircr] "r"((uint32_t)&SCB->AIRCR),
-		  [rst_val] "r"((0x5FAu << SCB_AIRCR_VECTKEY_Pos) | SCB_AIRCR_SYSRESETREQ_Msk)
-		: "r0", "r1", "r2", "r3", "memory");
-	__builtin_unreachable();
-}
+extern FUNC_NORETURN void ota_bl_mbr_trampoline(uint32_t staging_base, uint32_t bl_len_words);
 
 void ota_bl_activate_and_reset(uint32_t staging_base)
 {
@@ -713,11 +636,6 @@ void ota_bl_activate_and_reset(uint32_t staging_base)
 		}
 	}
 
-	mbr_cmd_buf.command = 0u; /* SD_MBR_COMMAND_COPY_BL */
-	mbr_cmd_buf.bl_src = staging_base;
-	mbr_cmd_buf.bl_len = OTA_BL_IMAGE_MAX_SIZE / sizeof(uint32_t);
-	mbr_cmd_buf.reserved = 0u;
-
 	esb_disable();
 	__disable_irq();
 
@@ -726,7 +644,7 @@ void ota_bl_activate_and_reset(uint32_t staging_base)
 	__DSB();
 	__ISB();
 
-	ota_bl_mbr_trampoline(&mbr_cmd_buf);
+	ota_bl_mbr_trampoline(staging_base, OTA_BL_IMAGE_MAX_SIZE / sizeof(uint32_t));
 }
 
 #endif /* !OTA_BL_HOST_TEST */

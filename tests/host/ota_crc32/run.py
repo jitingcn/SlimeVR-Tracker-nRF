@@ -56,6 +56,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-ota-crc32-") as directory:
             "-std=c11", "-Wall", "-Wextra", "-Werror", "-g", "-O1",
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
             f"-DOTA_USE_MCUBOOT={mcuboot}",
+            "-DOTA_USES_STAGING=1",
             f"-DOTA_LEGACY_CRC32={int(os.environ.get('OTA_LEGACY_CRC32', '0'))}",
             "-I", str(temporary), "-I", str(SRC), str(HERE / "test_ota_crc32.c"),
             "-o", str(binary),
