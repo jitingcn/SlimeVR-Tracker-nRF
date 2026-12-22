@@ -384,6 +384,7 @@ uint16_t lsm_fifo_read(uint8_t *data, uint16_t capacity_bytes)
 	// Limit read to available buffer space; drain what fits instead of
 	// resyncing and dropping the whole batch (a corrupted DIFF_FIFO or a
 	// long preemption would otherwise cost 2x350us of resync sleeps).
+	uint16_t raw_packet_count = packet_count;
 	uint16_t packet_capacity = capacity_bytes / PACKET_SIZE;
 	if (packet_count > packet_capacity) {
 		LOG_WRN("FIFO read buffer limit reached, %u packets deferred", packet_count - packet_capacity);
@@ -401,12 +402,20 @@ uint16_t lsm_fifo_read(uint8_t *data, uint16_t capacity_bytes)
 		return 0;
 	}
 
-	/* STATUS2 is read-clear. A full FIFO may overrun during the burst, so
-	 * neither the raw batch nor any hub frame is valid until this check. */
-	err = ssi_burst_read(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_FIFO_STATUS1, raw_status, 2);
-	if (err || (raw_status[1] & LSM6DSV_FIFO_OVR_LATCHED)) {
-		lsm_fifo_resync(err ? "FIFO post-read status failed" : "FIFO overflow during read");
-		return 0;
+	/* STATUS2 is read-clear. Always check post-drain overrun while sensor-hub
+	 * continuous FIFO records are stitched across slots, or when the FIFO was
+	 * near full/deferred; otherwise the latched flag catches late overruns on
+	 * the next frame's pre-read status check. */
+	bool check_post_status = raw_packet_count >= 256 || raw_packet_count > packet_capacity;
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	check_post_status |= lsm_ext_is_continuous_active();
+#endif
+	if (check_post_status) {
+		err = ssi_burst_read(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_FIFO_STATUS1, raw_status, 2);
+		if (err || (raw_status[1] & LSM6DSV_FIFO_OVR_LATCHED)) {
+			lsm_fifo_resync(err ? "FIFO post-read status failed" : "FIFO overflow during read");
+			return 0;
+		}
 	}
 	/* The sensor loop treats a nonempty batch with no inertial packets as a
 	 * parse failure. Consume hub records here without returning them, while
@@ -565,4 +574,5 @@ const sensor_imu_t sensor_imu_lsm6dsv = {
 #else
 	.ext_setup = NULL,
 #endif
+	.temp_reg_read = true,
 };

@@ -66,7 +66,7 @@ static void test_icm(const struct icm_case *d)
 	host_bus_reset();
 	host_bus_set_register(d->count + 1, 1);
 	host_bus_set_register(ICM42688_INT_CONFIG1, 0x70);
-	assert(d->init(32768, .0025f, .0025f, &a, &g) == 0);
+	assert(d->init(32768, .0025f, .0025f, &a, &g) == SENSOR_IMU_CLOCK_EXTERNAL);
 	assert(writes_value(d->clock_pin, 0) == 0);
 	assert(host_bus_register(ICM42688_INT_CONFIG1) == 0x60);
 	assert(host_bus_register(ICM42688_FIFO_CONFIG1) == d->fifo_config);
@@ -129,7 +129,7 @@ static void test_icm56686_clock(void)
 	assert(imu->init(32768, .01f, .0025f, &a, &g) == 0);
 	assert(fabsf(a - .01f) < 1e-7f && fabsf(g - .0025f) < 1e-7f);
 	host_bus_set_register(0x17, 1);
-	assert(imu->init(32768, .01f, .0025f, &a, &g) == 0);
+	assert(imu->init(32768, .01f, .0025f, &a, &g) == SENSOR_IMU_CLOCK_EXTERNAL);
 	assert(host_bus_register(0x1f) == 9 && host_bus_register(0x20) == 7);
 	assert(fabsf(a - 1 / 102.4f) < 1e-7f && fabsf(g - 1 / 409.6f) < 1e-7f);
 }
@@ -210,7 +210,7 @@ static void test_icm_state_isolation(void)
 	float a, g;
 	host_bus_reset();
 	host_bus_set_register(ICM42686_FIFO_COUNTH + 1, 1);
-	assert(icm42686_init(16000, .005f, .005f, &a, &g) == 0);
+	assert(icm42686_init(16000, .005f, .005f, &a, &g) == SENSOR_IMU_CLOCK_EXTERNAL);
 	assert(icm_init(0, .005f, .005f, &a, &g) == 0);
 	assert(icm42686_update_odr(.004f, .004f, &a, &g) == 0);
 	assert(fabsf(a - .004f) < 1e-7f && fabsf(g - .004f) < 1e-7f);

@@ -439,4 +439,5 @@ const sensor_imu_t sensor_imu_lsm6dsm
 #else
 	   .ext_setup = NULL,
 #endif
+	   .temp_reg_read = true,
 	};

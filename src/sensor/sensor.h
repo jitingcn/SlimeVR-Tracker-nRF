@@ -132,6 +132,9 @@ typedef struct sensor_fusion {
 	void (*get_quat)(float *);
 	/* NULL when no magnetically independent inclination estimate is available. */
 	void (*get_quat6)(float *);
+	/* Optional combined getter: writes output orientation to q. Returns true
+	 * when q6 holds a distinct 6D attitude, false when q already is 6D. */
+	bool (*get_quats)(float *q, float *q6);
 
 	/* Rest / mag-quality policy (both VQF and EqF implement these). */
 	bool (*get_rest_detected)(void);
@@ -161,9 +164,13 @@ enum sensor_ext_mode {
 #define SENSOR_FIFO_GYRO  (1 << 1)
 #endif
 
+/* Return value from sensor_imu_t::init when external CLKIN was verified and kept active. */
+#define SENSOR_IMU_CLOCK_EXTERNAL 1
+
 typedef struct sensor_imu {
 	/* Periods are in seconds; a positive clock rate requests external CLKIN
-	 * where supported. Return 0 on success, negative on failure. */
+	 * where supported. Return 0 on success (internal clock),
+	 * SENSOR_IMU_CLOCK_EXTERNAL when external CLKIN is active, or negative on failure. */
 	int (*init)(
 		float clock_rate_hz,
 		float accel_period_s,
@@ -211,6 +218,7 @@ typedef struct sensor_imu {
 	uint8_t (*setup_WOM)(void);
 
 	int (*ext_setup)(enum sensor_ext_mode mode); // select auxiliary route; 0 on success, negative on error/unsupported
+	bool temp_reg_read; // true when temp_read() issues a dedicated bus register read
 } sensor_imu_t;
 
 typedef struct sensor_mag {

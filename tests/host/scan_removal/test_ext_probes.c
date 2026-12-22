@@ -67,10 +67,18 @@ int spi_transceive_dt(const struct spi_dt_spec *spec, const struct spi_buf_set *
 	const uint8_t *first = tx->buffers[0].buf;
 	uint8_t reg = first[0];
 	if (rx) {
-		assert(tx->count == 1 && tx->buffers[0].len == 1 && (reg & 0x80));
-		assert(rx->count == 2 && rx->buffers[0].len == 1);
-		uint8_t *out = rx->buffers[1].buf;
-		size_t len = rx->buffers[1].len;
+		uint8_t *out;
+		size_t len;
+		assert(tx->count == 1 && (reg & 0x80));
+		if (rx->count == 1) {
+			assert(tx->buffers[0].len == rx->buffers[0].len && rx->buffers[0].len >= 2);
+			out = (uint8_t *)rx->buffers[0].buf + 1;
+			len = rx->buffers[0].len - 1;
+		} else {
+			assert(tx->buffers[0].len == 1 && rx->count == 2 && rx->buffers[0].len == 1);
+			out = rx->buffers[1].buf;
+			len = rx->buffers[1].len;
+		}
 		reg &= 0x7f;
 #if defined(PROBE_DSV)
 		return model_read_registers(reg, out, len);

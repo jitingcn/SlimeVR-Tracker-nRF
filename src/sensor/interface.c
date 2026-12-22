@@ -88,6 +88,7 @@ static int ssi_report_error(enum sensor_interface_dev dev, const char *operation
 }
 
 #define SPI_PREFIX_MAX 8
+#define SPI_COALESCE_MAX 24U
 
 static uint8_t ssi_read_address(enum sensor_interface_dev dev, uint8_t reg)
 {
@@ -368,11 +369,29 @@ static int ssi_write_read_unreported(enum sensor_interface_dev dev, const void *
 		const size_t dummy_reads = sensor_interface_dev_spi_dummy_reads[dev];
 		if (num_write > SPI_PREFIX_MAX - dummy_reads)
 			return -EMSGSIZE;
+		const size_t prefix = num_write + dummy_reads;
+		if (prefix + num_read <= SPI_COALESCE_MAX) {
+			uint8_t tx_stack[SPI_COALESCE_MAX] = {0};
+			uint8_t rx_stack[SPI_COALESCE_MAX];
+			const size_t total = prefix + num_read;
+			if (num_write > 0) {
+				memcpy(tx_stack, write_buf, num_write);
+			}
+			struct spi_buf tx_buf = {.buf = tx_stack, .len = total};
+			const struct spi_buf_set tx = {.buffers = &tx_buf, .count = 1};
+			struct spi_buf rx_buf = {.buf = rx_stack, .len = total};
+			const struct spi_buf_set rx = {.buffers = &rx_buf, .count = 1};
+			int err = spi_transceive_dt(sensor_interface_dev_spi[dev], &tx, &rx);
+			if (!err && num_read > 0) {
+				memcpy(read_buf, rx_stack + prefix, num_read);
+			}
+			return err;
+		}
 		uint8_t rx_tmp[SPI_PREFIX_MAX];
 		struct spi_buf tx_buf = {.buf = (void *)write_buf, .len = num_write};
 		const struct spi_buf_set tx = {.buffers = &tx_buf, .count = 1};
 		struct spi_buf rx_bufs[] = {
-			{.buf = rx_tmp, .len = num_write + dummy_reads},
+			{.buf = rx_tmp, .len = prefix},
 			{.buf = read_buf, .len = num_read},
 		};
 		const struct spi_buf_set rx = {.buffers = rx_bufs, .count = 2};
@@ -496,6 +515,16 @@ static int ssi_burst_write_unreported(enum sensor_interface_dev dev, uint8_t sta
 	switch (sensor_interface_dev_spec[dev])
 	{
 	case SENSOR_INTERFACE_SPEC_SPI: {
+		if (1U + num_bytes <= SPI_COALESCE_MAX) {
+			uint8_t tx_stack[SPI_COALESCE_MAX];
+			tx_stack[0] = start_addr;
+			if (num_bytes > 0) {
+				memcpy(tx_stack + 1, buf, num_bytes);
+			}
+			struct spi_buf tx_buf = {.buf = tx_stack, .len = 1U + num_bytes};
+			const struct spi_buf_set tx = {.buffers = &tx_buf, .count = 1};
+			return spi_transceive_dt(sensor_interface_dev_spi[dev], &tx, NULL);
+		}
 		struct spi_buf tx_bufs[] = {
 			{.buf = &start_addr, .len = 1},
 			{.buf = (void *)buf, .len = num_bytes},

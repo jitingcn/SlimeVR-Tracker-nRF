@@ -665,15 +665,55 @@ void vqf_get_lin_a(float *lin_a)
 	}
 }
 
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+static float cached_delta = NAN;
+static float cached_delta_sin = 0.0f;
+static float cached_delta_cos = 1.0f;
+
+static void vqf_apply_delta_cached(const float q6[4], float q9[4])
+{
+	float delta = state.delta;
+	if (delta != cached_delta) {
+		float half_delta = delta * 0.5f;
+		cached_delta_sin = sinf(half_delta);
+		cached_delta_cos = cosf(half_delta);
+		cached_delta = delta;
+	}
+	float c = cached_delta_cos;
+	float s = cached_delta_sin;
+	float w = c * q6[0] - s * q6[3];
+	float x = c * q6[1] - s * q6[2];
+	float y = c * q6[2] + s * q6[1];
+	float z = c * q6[3] + s * q6[0];
+	q9[0] = w;
+	q9[1] = x;
+	q9[2] = y;
+	q9[3] = z;
+}
+#endif
+
 void vqf_get_quat(float *q)
+{
+	getQuat6D(&state, q);
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	if (sensor_get_mag_available() && sensor_get_mag_enabled()) {
+		vqf_apply_delta_cached(q, q);
+	}
+#endif
+}
+
+static bool vqf_get_quats(float *q, float *q6)
 {
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	if (sensor_get_mag_available() && sensor_get_mag_enabled()) {
-		getQuat9D(&state, q);
-		return;
+		getQuat6D(&state, q6);
+		vqf_apply_delta_cached(q6, q);
+		return true;
 	}
 #endif
+	ARG_UNUSED(q6);
 	getQuat6D(&state, q);
+	return false;
 }
 
 bool vqf_get_rest_detected(void)
@@ -1139,6 +1179,7 @@ const sensor_fusion_t sensor_fusion_vqf = {
 	.get_mag_dist_detected = vqf_get_mag_dist_detected,
 #endif
 	.get_quat6 = vqf_get_quat6,
+	.get_quats = vqf_get_quats,
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	.rebase_mag = vqf_rebase_mag,
 	.get_mag_ref = vqf_get_mag_ref,

@@ -149,12 +149,14 @@ static void get_quat6(float *out) {
     if(invalid_6d) out[0]=NAN;
 }
 static void update_gyro(float *g,float dt) {(void)g;(void)dt;}
-static struct {bool (*take_rest_observation)(bool*); void (*get_quat)(float*); void (*update_gyro)(float*,float); void (*get_quat6)(float*);}
-    backend={take_observation,get_quat,update_gyro,get_quat6};
+static struct {bool (*take_rest_observation)(bool*); void (*get_quat)(float*); void (*update_gyro)(float*,float); void (*get_quat6)(float*); bool (*get_quats)(float*,float*);}
+    backend={take_observation,get_quat,update_gyro,get_quat6,NULL};
 static const typeof(backend) *sensor_fusion=&backend;
 static int fusion_id=FUSION_VQF;
 static void sensor_diagnostics_on_cal_gyro(float *g) {(void)g;}
 static void sensor_calibration_set_consumer_ready(bool x) {(void)x;}
+static void sensor_calibration_set_tcal_resting(bool x) {(void)x;}
+static void connection_notify_mag_if_due(void) {}
 static void watchdog_pause(int x) {(void)x; suspended++;}
 static void watchdog_resume(int x) {(void)x; resumed++;}
 static int64_t k_uptime_ticks(void) {return now_ms;}
@@ -163,7 +165,7 @@ static void sensor_tcal_continuous_motion_detected(void) {tcal_motion_resets++;}
 static void sensor_tcal_boot_calibration_check(void) {}
 static void sensor_tcal_check_auto_calibration(float t) {(void)t;auto_calibrations++;}
 static bool sensor_tcal_get_auto_calibration(void) {return false;}
-typedef struct {uint32_t sensor_epoch; bool dc_active; uint16_t packets; int g_count,a_count;} sensor_loop_frame_t;
+typedef struct {uint32_t sensor_epoch; bool dc_active, new_mag_data; uint16_t packets; int g_count,a_count;} sensor_loop_frame_t;
 static void sensor_apply_calibration_frame(void) {}
 static bool collection_failure, acquisition_failure;
 static unsigned frame_waits, frame_acquires, frame_publishes;

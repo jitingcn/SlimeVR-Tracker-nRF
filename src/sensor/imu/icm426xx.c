@@ -143,6 +143,7 @@ static int init(struct icm426xx_state *state, bool fifo_inertial_bits, float clo
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_FIFO_CONFIG, BIT(6));
 
 	// FIFO activity is a CLKIN fallback heuristic, not a clock measurement.
+	bool external_clock = false;
 	if (clock_rate > 0) {
 		k_msleep(10);
 		uint8_t raw_count[2];
@@ -159,9 +160,10 @@ static int init(struct icm426xx_state *state, bool fifo_inertial_bits, float clo
 			err |= update_odr(state, accel_period_s, gyro_period_s, accel_actual_period_s, gyro_actual_period_s);
 		} else {
 			LOG_INF("External CLKIN verified: FIFO count=%d", count);
+			external_clock = true;
 		}
 	}
-	return err < 0 ? err : 0;
+	return err < 0 ? err : (external_clock ? SENSOR_IMU_CLOCK_EXTERNAL : 0);
 }
 
 static int shutdown(struct icm426xx_state *state)
@@ -255,6 +257,7 @@ static uint8_t setup_wom(uint8_t wom_fs)
 		prefix##_init, prefix##_shutdown, prefix##_update_fs, prefix##_update_odr, \
 		prefix##_fifo_read, prefix##_fifo_process, prefix##_accel_read, prefix##_gyro_read, \
 		prefix##_temp_read, prefix##_setup_DRDY, prefix##_setup_WOM, imu_none_ext_setup, \
+		false, \
 	}
 
 #if CONFIG_SENSOR_DRV_ICM42688

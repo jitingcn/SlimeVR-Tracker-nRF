@@ -657,7 +657,9 @@ static void test_error_completions(void)
 			out = 0xa5;
 			unsigned go = hw.go_count, data = hw.data_reads;
 			assert(read_sample(0x08, &out, 1) < 0);
-			assert(out == 0xa5 && hw.data_reads == data);
+			/* Merged EXT_DEV_STATUS+RD_DATA burst reads RD_DATA_0 on NACK but
+			 * discards it without touching caller's buffer. */
+			assert(out == 0xa5 && hw.data_reads == data + (hw.nack ? 1U : 0U));
 			assert(hw.go_count == go + !prefetched);
 			hw.omit_done = false;
 			hw.nack = 0;
@@ -680,7 +682,6 @@ static void test_transfer_faults(void)
 		{READ, TOP(ICM45686_I2CM_STATUS)},
 		{ADDRESS, TOP(ICM45686_I2CM_EXT_DEV_STATUS)},
 		{READ, TOP(ICM45686_I2CM_EXT_DEV_STATUS)},
-		{ADDRESS, TOP(ICM45686_I2CM_RD_DATA_0)},
 		{READ, TOP(ICM45686_I2CM_RD_DATA_0)},
 		{READ, TOP(ICM45686_I2CM_RD_DATA_0) + 1},
 	};

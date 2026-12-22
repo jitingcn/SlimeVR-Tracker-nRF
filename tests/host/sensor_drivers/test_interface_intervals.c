@@ -47,8 +47,8 @@ static bool ext_prefetch;
 static int ext_prefetch_error;
 static struct {
 	uint8_t command, value;
-	size_t prefix, tx_count;
-} spi_transfers[8];
+	size_t prefix, tx_count, rx_count, rx_len;
+} spi_transfers[12];
 static size_t spi_transfer_count;
 
 #define CHECK(condition) do { \
@@ -93,10 +93,17 @@ int spi_transceive_dt(
 			spi_transfers[i].value = *(const uint8_t *)tx->buffers[1].buf;
 	}
 	if (rx) {
-		CHECK(rx->count == 2);
-		spi_transfers[i].prefix = rx->buffers[0].len;
-		memset(rx->buffers[0].buf, 0xee, rx->buffers[0].len);
-		memset(rx->buffers[1].buf, 0xa0, rx->buffers[1].len);
+		spi_transfers[i].rx_count = rx->count;
+		if (rx->count == 1) {
+			spi_transfers[i].rx_len = rx->buffers[0].len;
+			memset(rx->buffers[0].buf, 0xa0, rx->buffers[0].len);
+		} else {
+			CHECK(rx->count == 2);
+			spi_transfers[i].prefix = rx->buffers[0].len;
+			spi_transfers[i].rx_len = rx->buffers[0].len + rx->buffers[1].len;
+			memset(rx->buffers[0].buf, 0xee, rx->buffers[0].len);
+			memset(rx->buffers[1].buf, 0xa0, rx->buffers[1].len);
+		}
 	}
 	return 0;
 }
@@ -512,16 +519,26 @@ static int test_spi_prefix_limit(void)
 	CHECK(sensor_interface_spi_configure(SENSOR_INTERFACE_DEV_IMU, 1000000, 1) == 0);
 	CHECK(ssi_write_read(SENSOR_INTERFACE_DEV_IMU, cmd, 8, &value, 1) == -EMSGSIZE);
 	CHECK(ssi_write_read(SENSOR_INTERFACE_DEV_IMU, cmd, 7, &value, 1) == 0);
-	CHECK(spi_transfer_count == 1 && spi_transfers[0].prefix == 8 && value == 0xa0);
+	CHECK(spi_transfer_count == 1 && spi_transfers[0].rx_count == 1 &&
+		spi_transfers[0].rx_len == 9 && value == 0xa0);
 	CHECK(ssi_reg_update_byte(SENSOR_INTERFACE_DEV_IMU, 0x13, 0x0f, 0x05) == 0);
 	CHECK(spi_transfer_count == 3 && spi_transfers[1].command == 0x93 &&
-		spi_transfers[1].prefix == 2 && spi_transfers[2].command == 0x13 && spi_transfers[2].value == 0xa5);
+		spi_transfers[1].rx_count == 1 && spi_transfers[1].rx_len == 3 &&
+		spi_transfers[2].command == 0x13 && spi_transfers[2].value == 0xa5);
 	CHECK(ssi_burst_read(SENSOR_INTERFACE_DEV_IMU, 0x25, &value, 1) == 0);
-	CHECK(spi_transfers[3].command == 0xa5 && spi_transfers[3].prefix == 2 && value == 0xa0);
+	CHECK(spi_transfers[3].command == 0xa5 && spi_transfers[3].rx_count == 1 &&
+		spi_transfers[3].rx_len == 3 && value == 0xa0);
 	CHECK(ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, 0x26, &value, 1) == 0);
-	CHECK(spi_transfers[4].command == 0x26 && spi_transfers[4].tx_count == 2 && spi_transfers[4].value == 0xa0);
+	CHECK(spi_transfers[4].command == 0x26 && spi_transfers[4].tx_count == 1 && spi_transfers[4].value == 0xa0);
 	CHECK(ssi_read(SENSOR_INTERFACE_DEV_IMU, &value, 1) == 0);
-	CHECK(spi_transfers[5].tx_count == 0 && spi_transfers[5].prefix == 1 && value == 0xa0);
+	CHECK(spi_transfers[5].tx_count == 0 && spi_transfers[5].rx_count == 2 &&
+		spi_transfers[5].prefix == 1 && value == 0xa0);
+	uint8_t big[24] = {0};
+	CHECK(ssi_burst_read(SENSOR_INTERFACE_DEV_IMU, 0x27, big, sizeof(big)) == 0);
+	CHECK(spi_transfers[6].command == 0xa7 && spi_transfers[6].rx_count == 2 &&
+		spi_transfers[6].prefix == 2 && big[0] == 0xa0 && big[23] == 0xa0);
+	CHECK(ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, 0x28, big, sizeof(big)) == 0);
+	CHECK(spi_transfers[7].command == 0x28 && spi_transfers[7].tx_count == 2 && spi_transfers[7].value == 0xa0);
 	return EXIT_SUCCESS;
 }
 

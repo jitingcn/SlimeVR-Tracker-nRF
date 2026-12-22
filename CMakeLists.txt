@@ -269,6 +269,9 @@ if(CONFIG_SENSOR_USE_VQF)
   # The exact kernels rely on NaN sentinels and separate rounding of products and sums.
   set_property(SOURCE vqf-c/src/vqf.c APPEND PROPERTY COMPILE_OPTIONS
     -Wno-double-promotion -fno-fast-math -ffp-contract=off)
+  if(NOT CONFIG_SOC_NRF52833)
+    set_property(SOURCE vqf-c/src/vqf.c APPEND PROPERTY COMPILE_OPTIONS -O2)
+  endif()
 endif()
 
 # One UTC stamp for the app sources and generated configuration; a no-op build keeps it.

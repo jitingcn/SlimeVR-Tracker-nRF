@@ -55,6 +55,16 @@ bool sensor_motion_is_active(
 	float lin_accel_ms2,
 	float quat_delta_rad,
 	const struct sensor_rest_evidence *evidence);
+bool sensor_motion_is_quiet_tan2(
+	float lin_accel_ms2,
+	float quat_vec2,
+	float quat_w2,
+	const struct sensor_rest_evidence *evidence);
+bool sensor_motion_is_active_tan2(
+	float lin_accel_ms2,
+	float quat_vec2,
+	float quat_w2,
+	const struct sensor_rest_evidence *evidence);
 bool sensor_activity_score_update(
 	struct sensor_activity_score *state,
 	float angular_speed_dps,

@@ -87,6 +87,9 @@ void sensor_rest_detector_take(struct sensor_rest_detector *state, struct sensor
 #define REST_EXIT_LIN_ACCEL_MS2 1.2f
 #define REST_ENTER_QUAT_RAD (0.60f * (3.14159265358979323846f / 180.0f))
 #define REST_EXIT_QUAT_RAD (1.20f * (3.14159265358979323846f / 180.0f))
+/* Exact tan^2(theta/2) equivalents for 0.60 deg and 1.20 deg. */
+#define REST_ENTER_QUAT_TAN2_HALF 2.7416069e-5f
+#define REST_EXIT_QUAT_TAN2_HALF 1.0967029e-4f
 #define REST_ENTER_ACCEL_DEV_MS2 0.10f
 #define REST_EXIT_ACCEL_DEV_MS2 0.25f
 
@@ -110,6 +113,30 @@ bool sensor_motion_is_active(
 			&& evidence->accel_deviation_squared_m2_s4 > REST_EXIT_ACCEL_DEV_MS2 * REST_EXIT_ACCEL_DEV_MS2)
 		|| lin_accel_ms2 > REST_EXIT_LIN_ACCEL_MS2
 		|| quat_delta_rad > REST_EXIT_QUAT_RAD;
+}
+
+bool sensor_motion_is_quiet_tan2(
+	float lin_accel_ms2,
+	float quat_vec2,
+	float quat_w2,
+	const struct sensor_rest_evidence *evidence)
+{
+	return evidence->accel_valid
+		&& evidence->accel_deviation_squared_m2_s4 < REST_ENTER_ACCEL_DEV_MS2 * REST_ENTER_ACCEL_DEV_MS2
+		&& lin_accel_ms2 < REST_ENTER_LIN_ACCEL_MS2
+		&& quat_vec2 < REST_ENTER_QUAT_TAN2_HALF * quat_w2;
+}
+
+bool sensor_motion_is_active_tan2(
+	float lin_accel_ms2,
+	float quat_vec2,
+	float quat_w2,
+	const struct sensor_rest_evidence *evidence)
+{
+	return (evidence->accel_valid
+			&& evidence->accel_deviation_squared_m2_s4 > REST_EXIT_ACCEL_DEV_MS2 * REST_EXIT_ACCEL_DEV_MS2)
+		|| lin_accel_ms2 > REST_EXIT_LIN_ACCEL_MS2
+		|| quat_vec2 > REST_EXIT_QUAT_TAN2_HALF * quat_w2;
 }
 
 bool sensor_activity_score_update(

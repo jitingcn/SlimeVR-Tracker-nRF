@@ -467,6 +467,7 @@ int icm45_init(
 		return err;
 	}
 
+	bool external_clock = false;
 	if (clock_rate_hz > 0) {
 		k_msleep(6);
 		uint8_t raw_count[2];
@@ -493,12 +494,13 @@ int icm45_init(
 			}
 		} else {
 			LOG_INF("External CLKIN verified: FIFO count=%d", fifo_count);
+			external_clock = true;
 		}
 	}
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	icm45_ext_set_scanning_mode(false);
 #endif
-	return 0;
+	return external_clock ? SENSOR_IMU_CLOCK_EXTERNAL : 0;
 }
 
 int icm45_shutdown(void)
@@ -909,4 +911,5 @@ const sensor_imu_t sensor_imu_icm45686 = {
 #else
 	.ext_setup = NULL,
 #endif
+	.temp_reg_read = false,
 };

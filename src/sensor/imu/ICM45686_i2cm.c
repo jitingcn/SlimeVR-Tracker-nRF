@@ -59,8 +59,8 @@ static int icm45_i2cm_wait_done(uint8_t *status, enum ssi_reporting reporting)
 	}
 }
 
-/** Validate a captured terminal STATUS without re-reading its read-clear bits. */
-static int icm45_i2cm_validate(uint8_t status)
+/** Validate captured terminal STATUS flags (excluding EXT_DEV_STATUS). */
+static int icm45_i2cm_validate_status(uint8_t status)
 {
 	if (status & ICM45686_BIT_I2CM_STATUS_TIMEOUT_ERR) {
 		return -ETIMEDOUT;
@@ -71,9 +71,19 @@ static int icm45_i2cm_validate(uint8_t status)
 			   | ICM45686_BIT_I2CM_STATUS_SRST_ERR))) {
 		return -EIO;
 	}
+	return 0;
+}
+
+/** Validate a captured terminal STATUS without re-reading its read-clear bits. */
+static int icm45_i2cm_validate(uint8_t status)
+{
+	int err = icm45_i2cm_validate_status(status);
+	if (err) {
+		return err;
+	}
 
 	uint8_t dev_status;
-	int err = icm45_bank_read_byte(ICM45686_IPREG_TOP1, ICM45686_I2CM_EXT_DEV_STATUS, &dev_status, SSI_UNREPORTED);
+	err = icm45_bank_read_byte(ICM45686_IPREG_TOP1, ICM45686_I2CM_EXT_DEV_STATUS, &dev_status, SSI_UNREPORTED);
 	if (err) {
 		return err;
 	}
@@ -87,8 +97,15 @@ static int icm45_i2cm_complete(void)
 	return err ? err : icm45_i2cm_validate(status);
 }
 
+static int icm45_i2cm_complete_status(void)
+{
+	uint8_t status;
+	int err = icm45_i2cm_wait_done(&status, SSI_UNREPORTED);
+	return err ? err : icm45_i2cm_validate_status(status);
+}
+
 /** Poll a pending acquisition once; terminal status wins over the deadline. */
-static int icm45_i2cm_poll_complete(int64_t deadline, bool *pending)
+static int icm45_i2cm_poll_complete_status(int64_t deadline, bool *pending)
 {
 	*pending = false;
 	uint8_t status;
@@ -103,7 +120,7 @@ static int icm45_i2cm_poll_complete(int64_t deadline, bool *pending)
 		*pending = true;
 		return 0;
 	}
-	return icm45_i2cm_validate(status);
+	return icm45_i2cm_validate_status(status);
 }
 
 /** Drain even an uncertain GO before changing its command; discarded data is never reused. */
@@ -223,7 +240,7 @@ static int icm45_ext_read(uint8_t addr, uint8_t reg, uint8_t len, uint8_t *buf, 
 	int err;
 	if (matching) {
 		bool pending;
-		err = icm45_i2cm_poll_complete(ext_read_ahead_deadline_ms, &pending);
+		err = icm45_i2cm_poll_complete_status(ext_read_ahead_deadline_ms, &pending);
 		if (err) {
 			return err;
 		}
@@ -251,16 +268,23 @@ static int icm45_ext_read(uint8_t addr, uint8_t reg, uint8_t len, uint8_t *buf, 
 		if (err) {
 			return err;
 		}
-		err = icm45_i2cm_complete();
+		err = icm45_i2cm_complete_status();
 		if (err) {
 			return err;
 		}
 	}
 
-	err = icm45_bank_read(ICM45686_IPREG_TOP1, ICM45686_I2CM_RD_DATA_0, buf, len, SSI_UNREPORTED);
+	_Static_assert(ICM45686_I2CM_EXT_DEV_STATUS + 1 == ICM45686_I2CM_RD_DATA_0,
+		"EXT_DEV_STATUS must precede RD_DATA_0");
+	uint8_t tmp[1 + ICM45686_I2CM_MAX_READ];
+	err = icm45_bank_read(ICM45686_IPREG_TOP1, ICM45686_I2CM_EXT_DEV_STATUS, tmp, 1U + len, SSI_UNREPORTED);
 	if (err) {
 		return err;
 	}
+	if (tmp[0] & 0x01) {
+		return -ENXIO;
+	}
+	memcpy(buf, tmp + 1, len);
 	if (asynchronous) {
 		return icm45_ext_arm_read_ahead(addr, reg, len);
 	}

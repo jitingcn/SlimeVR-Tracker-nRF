@@ -175,7 +175,7 @@ static void test_icm_external_clock(
 			/* Nonempty FIFO keeps init on CLKIN instead of its fallback path. */
 			host_bus_set_register(fifo_count + 1, 1);
 			float a, g;
-			assert(init(cases[i].clock_hz, requested, requested, &a, &g) == 0);
+			assert(init(cases[i].clock_hz, requested, requested, &a, &g) == SENSOR_IMU_CLOCK_EXTERNAL);
 			uint8_t code = side == 0 ? cases[i].faster_code : cases[i].boundary_code;
 			float period = side == 0 ? cases[i].faster_period : cases[i].boundary_actual;
 			assert((host_bus_register(accel) & 0x0f) == code);

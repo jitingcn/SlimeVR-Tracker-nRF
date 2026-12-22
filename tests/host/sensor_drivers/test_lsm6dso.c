@@ -174,7 +174,17 @@ int spi_transceive_dt(const struct spi_dt_spec *spec,
 	if (fail && (reading || !hw.fail_applied))
 		return failure;
 	if (rx != NULL) {
-		if (tx->count != 1 || tx->buffers[0].len != 1 || !(command & 0x80) ||
+		if (tx->count != 1 || !(command & 0x80))
+			return protocol_error();
+		if (rx->count == 1) {
+			if (tx->buffers[0].len != rx->buffers[0].len || rx->buffers[0].len < 2 ||
+				rx->buffers[0].buf == NULL)
+				return protocol_error();
+			uint8_t *buf = rx->buffers[0].buf;
+			buf[0] = 0;
+			return read_registers(command & 0x7f, buf + 1, rx->buffers[0].len - 1);
+		}
+		if (tx->buffers[0].len != 1 ||
 			rx->count != 2 || rx->buffers[0].len != 1 || rx->buffers[1].buf == NULL)
 			return protocol_error();
 		if (rx->buffers[0].buf != NULL)

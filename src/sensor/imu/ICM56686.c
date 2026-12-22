@@ -234,7 +234,7 @@ static int icm56_init(float clock_hz, float accel, float gyro, float *actual_acc
 		uint16_t count;
 		err = fifo_count(&count);
 		if (err || count) {
-			return err;
+			return err ? err : SENSOR_IMU_CLOCK_EXTERNAL;
 		}
 	}
 	LOG_WRN("No FIFO samples with CLKIN, switching to the internal clock");
