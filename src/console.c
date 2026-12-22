@@ -291,47 +291,31 @@ static void console_insert_char_locked(uint8_t byte)
 	}
 }
 
-static void console_backspace_locked(void)
+static void console_delete_at_cursor_locked(bool backspace)
 {
 	uint16_t length;
 
-	if (console_input.cursor == 0U) {
-		return;
-	}
-
-	length = (uint16_t)(console_input.cursor + console_input.tail);
-	console_input.cursor--;
-	for (uint16_t i = console_input.cursor; i + 1U < length; i++) {
-		console_input.line[i] = console_input.line[i + 1U];
-	}
-
-	console_echo_put_locked('\b');
-	if (console_input.tail == 0U) {
-		console_echo_text_locked(" \b");
-	} else {
-		console_echo_text_locked("\x1b[s");
-		for (uint16_t i = console_input.cursor; i < console_input.cursor + console_input.tail; i++) {
-			console_echo_put_locked((uint8_t)console_input.line[i]);
+	if (backspace) {
+		if (console_input.cursor == 0U) {
+			return;
 		}
-		console_echo_text_locked(" \x1b[u");
-	}
-}
-
-static void console_delete_locked(void)
-{
-	uint16_t length;
-
-	if (console_input.tail == 0U) {
-		return;
+		length = (uint16_t)(console_input.cursor + console_input.tail);
+		console_input.cursor--;
+	} else {
+		if (console_input.tail == 0U) {
+			return;
+		}
+		length = (uint16_t)(console_input.cursor + console_input.tail);
 	}
 
-	length = (uint16_t)(console_input.cursor + console_input.tail);
 	for (uint16_t i = console_input.cursor; i + 1U < length; i++) {
 		console_input.line[i] = console_input.line[i + 1U];
 	}
-	console_input.tail--;
+	if (!backspace) {
+		console_input.tail--;
+		console_echo_cursor_locked('C', 1);
+	}
 
-	console_echo_cursor_locked('C', 1);
 	console_echo_put_locked('\b');
 	if (console_input.tail == 0U) {
 		console_echo_text_locked(" \b");
@@ -384,7 +368,7 @@ static void console_apply_escape_locked(uint8_t final)
 		break;
 	case '~':
 		if (console_input.escape_value == 3U) {
-			console_delete_locked();
+			console_delete_at_cursor_locked(false);
 		} else if (console_input.escape_value == 1U || console_input.escape_value == 7U) {
 			console_move_home_locked();
 		} else if (console_input.escape_value == 4U || console_input.escape_value == 8U) {
@@ -493,7 +477,7 @@ static void console_input_byte_locked(uint8_t byte)
 	switch (byte) {
 	case 0x08:
 	case 0x7f:
-		console_backspace_locked();
+		console_delete_at_cursor_locked(true);
 		break;
 	case '\t':
 		break;
@@ -1003,6 +987,19 @@ static void print_mag_calibration_status(void)
 		);
 	}
 }
+
+static void print_mag_matrix(void)
+{
+	for (int i = 0; i < 3; i++) {
+		printk(
+			"%.5f %.5f %.5f %.5f\n",
+			(double)retained->magBAinv[0][i],
+			(double)retained->magBAinv[1][i],
+			(double)retained->magBAinv[2][i],
+			(double)retained->magBAinv[3][i]
+		);
+	}
+}
 #endif
 
 static void print_sensor_summary(void)
@@ -1109,15 +1106,7 @@ static void print_sensor_detail(void)
 #endif
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	printk("Mag matrix (stored):\n");
-	for (int i = 0; i < 3; i++) {
-		printk(
-			"%.5f %.5f %.5f %.5f\n",
-			(double)retained->magBAinv[0][i],
-			(double)retained->magBAinv[1][i],
-			(double)retained->magBAinv[2][i],
-			(double)retained->magBAinv[3][i]
-		);
-	}
+	print_mag_matrix();
 	print_mag_calibration_status();
 #endif
 }
@@ -1157,10 +1146,11 @@ static void print_battery(void)
 		uint32_t hours = unplugged_time / 3600000000;
 		unplugged_time %= 3600000000;
 		uint8_t minutes = unplugged_time / 60000000;
+		unsigned pct = ((unsigned)calibrated_pptt + 50u) / 100u;
 		if (hours > 0 || minutes > 0) {
-			printk("Battery: %.0f%% (Read %uh %umin ago)\n", (double)calibrated_pptt / 100.0, hours, minutes);
+			printk("Battery: %u%% (Read %uh %umin ago)\n", pct, hours, minutes);
 		} else {
-			printk("Battery: %.0f%%\n", (double)calibrated_pptt / 100.0);
+			printk("Battery: %u%%\n", pct);
 		}
 	} else if (battery_mV > 0) {
 		printk("Battery: %d mV (charge level not available)\n", battery_mV);
@@ -1228,10 +1218,14 @@ static void print_battery_tracker(void)
 	int16_t calibrated_pptt = sys_get_calibrated_battery_pptt(pptt);
 	uint64_t unplugged_time = sys_get_last_unplugged_time();
 	if (battery_mV > 0 && calibrated_pptt >= 0) {
+		unsigned raw_mag = (unsigned)(pptt < 0 ? -pptt : pptt);
 		printk(
-			"\nBattery: %.2f%% (Raw %.2f%%, %d mV)\n",
-			(double)calibrated_pptt / 100.0,
-			(double)pptt / 100.0,
+			"\nBattery: %u.%02u%% (Raw %s%u.%02u%%, %d mV)\n",
+			(unsigned)calibrated_pptt / 100u,
+			(unsigned)calibrated_pptt % 100u,
+			pptt < 0 ? "-" : "",
+			raw_mag / 100u,
+			raw_mag % 100u,
 			battery_mV
 		);
 	} else if (battery_mV > 0) {
@@ -1276,12 +1270,20 @@ static void print_battery_tracker(void)
 	int16_t last_calibrated_max = sys_get_calibrated_battery_pptt(last_max);
 	uint64_t last_runtime = sys_get_last_cycle_runtime();
 	if (last_min >= 0 && last_max >= 0 && last_runtime > 0) {
+		unsigned cal_max_mag = (unsigned)(last_calibrated_max < 0 ? -last_calibrated_max : last_calibrated_max);
+		unsigned cal_min_mag = (unsigned)(last_calibrated_min < 0 ? -last_calibrated_min : last_calibrated_min);
 		printk(
-			"\nLast discharge cycle: %.2f%% -> %.2f%% (Raw %.2f%% -> %.2f%%)\n",
-			(double)last_calibrated_max / 100.0,
-			(double)last_calibrated_min / 100.0,
-			(double)last_max / 100.0,
-			(double)last_min / 100.0
+			"\nLast discharge cycle: %s%u.%02u%% -> %s%u.%02u%% (Raw %u.%02u%% -> %u.%02u%%)\n",
+			last_calibrated_max < 0 ? "-" : "",
+			cal_max_mag / 100u,
+			cal_max_mag % 100u,
+			last_calibrated_min < 0 ? "-" : "",
+			cal_min_mag / 100u,
+			cal_min_mag % 100u,
+			(unsigned)last_max / 100u,
+			(unsigned)last_max % 100u,
+			(unsigned)last_min / 100u,
+			(unsigned)last_min % 100u
 		);
 		print_uptime(last_runtime, "Last cycle runtime");
 	} else {
@@ -1293,15 +1295,16 @@ static void print_battery_tracker(void)
 	int16_t max = sys_get_calibrated_battery_range_max_pptt();
 	if (min >= 0 && max >= 0) {
 		printk(
-			"\nCalibration: %.0f%% - %.0f%% (%.0f%% coverage)\n",
-			(double)min / 100.0,
-			(double)max / 100.0,
-			(double)coverage
+			"\nCalibration: %d%% - %d%% (%u%% coverage)\n",
+			min / 100,
+			max / 100,
+			(unsigned)coverage
 		);
 	} else {
 		printk("\nCalibration: None\n");
 	}
-	printk("Cycle count: ~%.2f\n", (double)sys_get_battery_cycles() / 20.0);
+	uint32_t cycles_centi = sys_get_battery_cycles() * 5u;
+	printk("Cycle count: ~%u.%02u\n", cycles_centi / 100u, cycles_centi % 100u);
 
 	// Print debug information
 	sys_print_battery_tracker_debug();
@@ -1456,6 +1459,22 @@ static bool console_require_args(size_t argc, size_t minimum, size_t maximum, co
 	}
 	printk("%s", usage ? usage : "Invalid number of arguments\n");
 	console_reject();
+	return false;
+}
+
+static bool parse_on_off(const char *arg, bool *enabled)
+{
+	if (arg == NULL) {
+		return false;
+	}
+	if (strcmp(arg, "on") == 0) {
+		*enabled = true;
+		return true;
+	}
+	if (strcmp(arg, "off") == 0) {
+		*enabled = false;
+		return true;
+	}
 	return false;
 }
 
@@ -1808,15 +1827,11 @@ static void console_cmd_tcal(size_t argc, char **argv)
 		return;
 	}
 
-	if (strcmp(subcmd, "on") == 0) {
-		sensor_tcal_set_enabled(true);
-		if (sensor_tcal_get_enabled()) {
-			printk("T-Cal enabled\n");
-		}
-	} else if (strcmp(subcmd, "off") == 0) {
-		sensor_tcal_set_enabled(false);
-		if (!sensor_tcal_get_enabled()) {
-			printk("T-Cal disabled\n");
+	bool toggle;
+	if (parse_on_off(subcmd, &toggle)) {
+		sensor_tcal_set_enabled(toggle);
+		if (sensor_tcal_get_enabled() == toggle) {
+			printk("T-Cal %s\n", toggle ? "enabled" : "disabled");
 		}
 	} else if (strcmp(subcmd, "status") == 0) {
 		sensor_tcal_status();
@@ -1829,16 +1844,10 @@ static void console_cmd_tcal(size_t argc, char **argv)
 	} else if (strcmp(subcmd, "clear") == 0) {
 		cmd_reset_tcal();
 	} else if (strcmp(subcmd, "auto") == 0) {
-		char *auto_arg = arg2;
-		if (strcmp(auto_arg, "on") == 0) {
-			sensor_tcal_set_auto_calibration(true);
-			if (sensor_tcal_get_auto_calibration()) {
-				printk("T-Cal auto on (sleep inhibited)\n");
-			}
-		} else if (strcmp(auto_arg, "off") == 0) {
-			sensor_tcal_set_auto_calibration(false);
-			if (!sensor_tcal_get_auto_calibration()) {
-				printk("T-Cal auto off\n");
+		if (parse_on_off(arg2, &toggle)) {
+			sensor_tcal_set_auto_calibration(toggle);
+			if (sensor_tcal_get_auto_calibration() == toggle) {
+				printk("%s\n", toggle ? "T-Cal auto on (sleep inhibited)" : "T-Cal auto off");
 			}
 		} else {
 			printk("Usage: tcal auto <on|off>\n");
@@ -1942,12 +1951,9 @@ static void console_cmd_tcal(size_t argc, char **argv)
 				       (double)retained->bootCalState.doffset[2]);
 			}
 			printk("Usage: tcal boot <on|off>\n");
-		} else if (strcmp(boot_arg, "on") == 0) {
-			sensor_boot_cal_set_enabled(true);
-			printk("Boot cal on\n");
-		} else if (strcmp(boot_arg, "off") == 0) {
-			sensor_boot_cal_set_enabled(false);
-			printk("Boot cal off\n");
+		} else if (parse_on_off(boot_arg, &toggle)) {
+			sensor_boot_cal_set_enabled(toggle);
+			printk("Boot cal %s\n", toggle ? "on" : "off");
 		} else {
 			printk("Usage: tcal boot <on|off>\n");
 			console_reject();
@@ -1985,28 +1991,20 @@ static void console_cmd_mag(size_t argc, char **argv)
 		printk("Magnetometer: %s\nHardware: %s\nMag matrix (stored):\n",
 		       sensor_get_mag_enabled() ? "enabled" : "disabled",
 		       sensor_get_sensor_mag_name());
-		for (int i = 0; i < 3; i++) {
-			printk(
-				"%.5f %.5f %.5f %.5f\n",
-				(double)retained->magBAinv[0][i],
-				(double)retained->magBAinv[1][i],
-				(double)retained->magBAinv[2][i],
-				(double)retained->magBAinv[3][i]
-			);
-		}
+		print_mag_matrix();
 		print_mag_calibration_status();
 	} else {
 		char *subcmd = arg;
-		if (strcmp(subcmd, "on") == 0 || strcmp(subcmd, "off") == 0) {
-			int err = sensor_set_mag_enabled(strcmp(subcmd, "on") == 0);
+		bool enabled;
+		if (parse_on_off(subcmd, &enabled)) {
+			int err = sensor_set_mag_enabled(enabled);
 			if (err) {
 				printk("Mag setting failed (%d)\n", err);
 			} else {
 				printk("Mag: %s\n", subcmd);
 			}
 		} else if (strcmp(subcmd, "auto") == 0 || strcmp(subcmd, "online") == 0) {
-			bool enabled = strcmp(arg2, "on") == 0;
-			if (enabled || strcmp(arg2, "off") == 0) {
+			if (parse_on_off(arg2, &enabled)) {
 				int err = sensor_calibration_set_online_mag_enabled(enabled);
 				const char *state = enabled ? "enabled" : "disabled";
 				if (err) {
@@ -2019,11 +2017,11 @@ static void console_cmd_mag(size_t argc, char **argv)
 				console_reject();
 			}
 		} else if (strcmp(subcmd, "debug") == 0) {
-			if (strcmp(arg2, "on") != 0 && strcmp(arg2, "off") != 0) {
+			if (!parse_on_off(arg2, &enabled)) {
 				printk("Usage: mag debug <on|off>\n");
 				console_reject();
 			} else {
-				sensor_calibration_set_online_mag_debug(strcmp(arg2, "on") == 0);
+				sensor_calibration_set_online_mag_debug(enabled);
 				printk("Online mag debug: %s (runtime)\n",
 				       sensor_calibration_get_online_mag_debug() ? "on" : "off");
 			}
@@ -2171,18 +2169,17 @@ static void console_cmd_radio(size_t argc, char **argv)
 	ARG_UNUSED(argc);
 	char *arg = argv[1];
 
-	if (strcmp(arg, "off") == 0) {
-		int err = esb_user_set_enabled(false);
+	bool enabled;
+	if (parse_on_off(arg, &enabled)) {
+		int err = esb_user_set_enabled(enabled);
 		if (err) {
-			printk("ESB disable failed: %d\n", err);
+			if (enabled) {
+				printk("ESB enable failed\n");
+			} else {
+				printk("ESB disable failed: %d\n", err);
+			}
 		} else {
-			printk("ESB disabled\n");
-		}
-	} else if (strcmp(arg, "on") == 0) {
-		if (esb_user_set_enabled(true)) {
-			printk("ESB enable failed\n");
-		} else {
-			printk("ESB enabled\n");
+			printk("ESB %s\n", enabled ? "enabled" : "disabled");
 		}
 	} else {
 		printk("Usage: radio <on|off>\n");
@@ -2367,48 +2364,32 @@ static void console_cmd_reset(size_t argc, char **argv)
 static void console_cmd_tdma(size_t argc, char **argv)
 {
 	char *arg = argc > 1 ? argv[1] : NULL;
+	bool enabled;
 
-	if (arg && strcmp(arg, "on") == 0) {
+	if (parse_on_off(arg, &enabled)) {
 		if (!console_require_args(argc, 2, 2, NULL)) {
 			return;
 		}
-		int err = tdma_user_set_enabled(true);
+		int err = tdma_user_set_enabled(enabled);
 		if (err) {
-			printk("TDMA enable rejected: %d.\n", err);
+			printk("TDMA %s rejected: %d.\n", enabled ? "enable" : "disable", err);
 		} else {
-			printk("TDMA enabled\n");
-		}
-	} else if (arg && strcmp(arg, "off") == 0) {
-		if (!console_require_args(argc, 2, 2, NULL)) {
-			return;
-		}
-		int err = tdma_user_set_enabled(false);
-		if (err) {
-			printk("TDMA disable rejected: %d.\n", err);
-		} else {
-			printk("TDMA disabled\n");
+			printk("TDMA %s\n", enabled ? "enabled" : "disabled");
 		}
 	} else if (arg && strcmp(arg, "capture") == 0) {
 #if defined(CONFIG_TDMA_DIAGNOSTICS)
 		char *state = argc > 2 ? argv[2] : NULL;
-		if (argc > 3 || (state != NULL && strcmp(state, "on") != 0 && strcmp(state, "off") != 0)) {
+		if (argc > 3 || (state != NULL && !parse_on_off(state, &enabled))) {
 			printk("Usage: tdma capture [on|off]\n");
 			console_reject();
 			return;
 		}
-		if (state && strcmp(state, "on") == 0) {
-			int err = radio_capture_user_set_enabled(true);
+		if (state != NULL) {
+			int err = radio_capture_user_set_enabled(enabled);
 			if (err) {
-				printk("RADIO capture enable rejected: %d.\n", err);
+				printk("RADIO capture %s rejected: %d.\n", enabled ? "enable" : "disable", err);
 			} else {
-				printk("RADIO capture enabled\n");
-			}
-		} else if (state && strcmp(state, "off") == 0) {
-			int err = radio_capture_user_set_enabled(false);
-			if (err) {
-				printk("RADIO capture disable rejected: %d.\n", err);
-			} else {
-				printk("RADIO capture disabled\n");
+				printk("RADIO capture %s\n", enabled ? "enabled" : "disabled");
 			}
 		} else {
 			printk("RADIO capture: %s\n", radio_capture_is_enabled() ? "enabled" : "disabled");
@@ -2439,19 +2420,14 @@ static void console_cmd_tdma(size_t argc, char **argv)
 static void console_cmd_test(size_t argc, char **argv)
 {
 	char *arg = argc > 1 ? argv[1] : NULL;
+	bool enabled;
 
-	if (arg && strcmp(arg, "on") == 0) {
+	if (parse_on_off(arg, &enabled)) {
 		if (!console_require_args(argc, 2, 2, NULL)) {
 			return;
 		}
-		test_mode_user_set(true);
-		printk("Test mode enabled\n");
-	} else if (arg && strcmp(arg, "off") == 0) {
-		if (!console_require_args(argc, 2, 2, NULL)) {
-			return;
-		}
-		test_mode_user_set(false);
-		printk("Test mode disabled\n");
+		test_mode_user_set(enabled);
+		printk("Test mode %s\n", enabled ? "enabled" : "disabled");
 	} else {
 		if (argc != 1) {
 			printk("Usage: test [on|off]\n");
