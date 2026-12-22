@@ -195,6 +195,8 @@ static bool ota_bl_is_bootloader_request(uint32_t flash_base)
 {
 #if ADAFRUIT_BOOTLOADER && defined(CONFIG_SOC_NRF52840)
 	return flash_base == 0x000F4000u;
+#elif ADAFRUIT_BOOTLOADER && defined(CONFIG_SOC_NRF52833)
+	return flash_base == 0x00074000u;
 #else
 	(void)flash_base;
 	return false;
@@ -583,6 +585,13 @@ static void fixture(void)
 	flash_ready = true;
 	flash_mutations = flash_result = crc_result = 0;
 	flash_last_write_len = 0;
+	bl_acl_blocks_app = false;
+	bl_preflight_result = bl_verify_result = 0;
+	bl_preflight_err = 0x13;
+	bl_verify_err = 0x04;
+	bl_activate_err = 0x10;
+	bl_activate_ok = true;
+	bl_activate_calls = 0;
 #if CONFIG_CONNECTION_RAW_COLLECTION
 	atomic_clear(&data_collection_active);
 	atomic_clear(&data_collection_batch_active);
@@ -2237,6 +2246,78 @@ static void data_integrity_and_crc32_guards(void)
 }
 #endif
 
+#if OTA_BL_SUPPORTED
+static void bootloader_ota_staging_and_preflight_rejection(void)
+{
+#if defined(CONFIG_SOC_NRF52833)
+	const uint32_t bl_base = 0x00074000u;
+#else
+	const uint32_t bl_base = 0x000F4000u;
+#endif
+	const uint32_t bl_size = 0x9838u;
+	uint8_t packet[OTA_BEGIN_PACKET_SIZE];
+
+	/* Insufficient free flash rejects at BEGIN without owning hardware. */
+	idle_fixture();
+	bl_preflight_result = -ENOMEM;
+	bl_preflight_err = OTA_STATUS_SIZE_ERROR;
+	begin_packet(packet, bl_size);
+	packet[61] = (uint8_t)((bl_base >> 12) >> 8);
+	packet[62] = (uint8_t)(bl_base >> 12);
+	packet[63] = crc8_ccitt(0, packet, 63);
+	assert(esb_ota_handle_begin(packet, sizeof(packet)) == -ENOMEM);
+	assert(esb_ota_get_status() == OTA_STATUS_SIZE_ERROR && !esb_ota_is_active());
+	assert(suspend_calls == 0 && flash_mutations == 0 && ram_launches == 0 && bl_activate_calls == 0);
+
+	/* A subsequent normal application OTA BEGIN still succeeds cleanly. */
+	bl_preflight_result = 0;
+	begin_packet(packet, 4);
+	assert(esb_ota_handle_begin(packet, sizeof(packet)) == 0);
+	assert(!ota.is_bootloader);
+#if OTA_USE_RAM_ENGINE
+	assert(ram_launches == 1);
+#else
+	assert(ota.state == OTA_STATE_READY);
+#endif
+
+	/* Bootloader OTA bypasses RAM engine, stages 40 KiB below storage, and activates via MBR. */
+	idle_fixture();
+	begin_packet(packet, bl_size);
+	packet[61] = (uint8_t)((bl_base >> 12) >> 8);
+	packet[62] = (uint8_t)(bl_base >> 12);
+	packet[63] = crc8_ccitt(0, packet, 63);
+	assert(esb_ota_handle_begin(packet, sizeof(packet)) == 0);
+	assert(ota.is_bootloader && ota.state == OTA_STATE_READY);
+	assert(ota.target_flash_base == bl_base);
+	assert(ota.staging_base == ((HOST_EXPECTED_APP_END - 0xA000u) & ~(OTA_FLASH_PAGE_SIZE - 1u)));
+	assert(ram_launches == 0 && suspend_calls == 1);
+
+	uint32_t sent = 0;
+	uint16_t seq = 0;
+	while (sent < bl_size) {
+		uint32_t chunk = bl_size - sent;
+		if (chunk > 48u) {
+			chunk = 48u;
+		}
+		uint8_t data_pkt[OTA_DATA_HEADER_SIZE + 48];
+		memset(data_pkt, 0xA5, OTA_DATA_HEADER_SIZE + chunk);
+		data_pkt[0] = ESB_OTA_DATA_TYPE;
+		data_pkt[1] = connection_get_id();
+		data_pkt[2] = (uint8_t)(seq >> 8);
+		data_pkt[3] = (uint8_t)seq;
+		assert(esb_ota_handle_data(data_pkt, OTA_DATA_HEADER_SIZE + chunk) == 0);
+		sent += chunk;
+		seq++;
+	}
+	assert(ota.bytes_written == bl_size);
+	assert(esb_ota_handle_verify() == 0 && esb_ota_get_status() == OTA_STATUS_VERIFY_OK);
+	assert(esb_ota_handle_activate() == 0 && esb_ota_get_status() == OTA_STATUS_COMPLETE);
+	assert(bl_activate_calls == 1 && copies == 0 && ram_launches == 0);
+	power_iteration();
+	assert(physical_reboots == 1 && physical_offs == 0);
+}
+#endif
+
 int main(void)
 {
 #if CONFIG_CONNECTION_RAW_COLLECTION
@@ -2271,6 +2352,9 @@ int main(void)
 	rejected_begin_does_not_own_hardware();
 #if !OTA_USE_MCUBOOT
 	legacy_application_bounds();
+#endif
+#if OTA_BL_SUPPORTED
+	bootloader_ota_staging_and_preflight_rejection();
 #endif
 	admitted_errors_recover_without_transport();
 	receiving_and_verified_timeouts();

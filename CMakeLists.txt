@@ -148,7 +148,10 @@ if(NOT CONFIG_CONNECTION_RAW_COLLECTION)
   list(FILTER app_sources EXCLUDE REGEX ".*/sensor/raw_collection\\.c$")
 endif()
 if(NOT CONFIG_SOC_NRF52840)
-  list(FILTER app_sources EXCLUDE REGEX ".*/system/(ota_flash_copy|ota_bootloader_trampoline)\\.c$")
+  list(FILTER app_sources EXCLUDE REGEX ".*/system/ota_flash_copy\\.c$")
+endif()
+if(NOT CONFIG_SOC_NRF52840 AND NOT CONFIG_SOC_NRF52833)
+  list(FILTER app_sources EXCLUDE REGEX ".*/system/ota_bootloader_trampoline\\.c$")
 endif()
 if(NOT CONFIG_SENSOR_USE_MAGNETOMETER)
   list(FILTER app_sources EXCLUDE REGEX ".*/sensor/scan_ext\\.c$")
@@ -156,7 +159,8 @@ if(NOT CONFIG_SENSOR_USE_MAGNETOMETER)
 endif()
 list(FILTER app_sources EXCLUDE REGEX ".*/sensor/imu/.*\\.c$")
 list(FILTER app_sources EXCLUDE REGEX ".*/sensor/mag/.*\\.c$")
-# The OTA paths that rewrite the app must not gain calls or tables in flash.
+# Isolate bare-metal OTA flash writers and the MBR handoff trampoline from LTO,
+# jump tables, implicit libc calls, and stack-protector accesses.
 set_source_files_properties(src/system/ota_ram_engine.c src/system/ota_flash_copy.c src/system/ota_bootloader_trampoline.c PROPERTIES
   COMPILE_OPTIONS "-fno-lto;-fno-jump-tables;$<$<C_COMPILER_ID:GNU>:-fno-tree-loop-distribute-patterns>;-fno-builtin;-fno-stack-protector"
 )

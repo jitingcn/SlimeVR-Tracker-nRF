@@ -244,7 +244,7 @@ static inline void k_spin_unlock(struct k_spinlock *lock, int key) {
             f"-DHOST_MANUAL_ONLY={int(variant >= 128)}",
             *([f"-DCONFIG_SOC_NRF{52833 if layout == 'nrf52833' else 52840}=1"]
               if layout != "no-ota" else []),
-            f"-DOTA_BL_SUPPORTED={int(layout != 'nrf52833' and layout != 'no-ota' and not mcuboot)}",
+            f"-DOTA_BL_SUPPORTED={int(layout != 'no-ota' and not mcuboot)}",
             f"-DCONFIG_ESB_OTA_FORCE_RAM_ENGINE={forced_ram}",
             f"-DCONFIG_CONNECTION_RAW_COLLECTION={int(layout != 'no-raw')}", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
             "-I", str(temporary), "-I", str(SRC), str(HERE / "test_ota_power.c"),

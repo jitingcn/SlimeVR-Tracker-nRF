@@ -5,8 +5,9 @@
 /*
  * Bootloader OTA validation and Nordic MBR SD_MBR_COMMAND_COPY_BL handoff.
  *
- * Active on Adafruit UF2 nRF52840 tracker targets (and host unit tests);
- * nRF52833 trackers lack the 40 KiB staging margin and compile this unit empty.
+ * Active on Adafruit UF2 nRF52840 and nRF52833 tracker targets (and host
+ * unit tests). Targets without 40 KiB of free flash above the running image
+ * reject bootloader OTA at BEGIN preflight with OTA_STATUS_SIZE_ERROR.
  */
 
 #include "ota_bootloader.h"
@@ -639,7 +640,7 @@ void ota_bl_activate_and_reset(uint32_t staging_base)
 	esb_disable();
 	__disable_irq();
 
-	/* Disable MPU before entering __ramfunc (SRAM is XN under Zephyr MPU). */
+	/* Disable MPU before handing off to MBR (reset-like memory map for SVC #0x18). */
 	MPU->CTRL = 0u;
 	__DSB();
 	__ISB();

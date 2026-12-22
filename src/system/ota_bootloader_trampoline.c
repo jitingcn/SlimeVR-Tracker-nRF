@@ -3,9 +3,11 @@
 	Copyright (c) 2026 SlimeVR Contributors
 */
 /*
- * Self-contained RAM trampoline for Nordic MBR SD_MBR_COMMAND_COPY_BL handoff.
- * Compiled without LTO, jump tables, builtins, or stack protector so nothing
- * inside the RAM closure can branch back into flash.
+ * Self-contained trampoline for Nordic MBR SD_MBR_COMMAND_COPY_BL handoff.
+ * Compiled without LTO, jump tables, builtins, or stack protector so the MSP
+ * switch, VTOR=0 handoff, and fallback reset do not touch stack locals or
+ * helper calls. Executes from app flash because COPY_BL only writes the MBR
+ * parameter page before resetting and never modifies app flash.
  */
 
 #include "ota_bootloader.h"
@@ -26,7 +28,7 @@ struct mbr_copy_bl_cmd {
 
 static struct mbr_copy_bl_cmd mbr_cmd_buf __aligned(4);
 
-__ramfunc FUNC_NORETURN void ota_bl_mbr_trampoline(uint32_t staging_base, uint32_t bl_len_words)
+FUNC_NORETURN void ota_bl_mbr_trampoline(uint32_t staging_base, uint32_t bl_len_words)
 {
 	mbr_cmd_buf.command = 0u; /* SD_MBR_COMMAND_COPY_BL */
 	mbr_cmd_buf.bl_src = staging_base;

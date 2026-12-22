@@ -75,7 +75,12 @@ static void test_acl(void)
 	assert(ota_bl_acl_range_protected_raw(regions, 2, 0x000FE000u, 0x1000u, ACL_READ | ACL_WRITE));
 	assert(ota_bl_acl_range_protected_raw(regions, 2, 0x00000000u, 0x1000u, ACL_READ));
 	assert(!ota_bl_acl_range_protected_raw(regions, 2, 0x000E4000u, 0xA000u, ACL_READ | ACL_WRITE));
-	assert(!ota_bl_acl_range_protected_raw(regions, 2, 0x000F4000u, 0u, ACL_WRITE));
+	/* nRF52833 ACL ranges (bootloader 0x74000..0x80000, staging 0x64000..0x6E000) */
+	struct ota_bl_acl_region regions_833[1] = {
+		{.addr = 0x00074000u, .size = 0x0000C000u, .perm = ACL_WRITE},
+	};
+	assert(ota_bl_acl_range_protected_raw(regions_833, 1, 0x0007E000u, 0x1000u, ACL_WRITE));
+	assert(!ota_bl_acl_range_protected_raw(regions_833, 1, 0x00064000u, 0xA000u, ACL_READ | ACL_WRITE));
 }
 
 static void test_mbr_uicr(void)
@@ -96,6 +101,11 @@ static void test_mbr_uicr(void)
 					 0x000F4000u, 0x000FE000u, 0x000F4000u, 0x000FE000u) != 0);
 	assert(ota_bl_check_mbr_and_uicr(0x00000011u, 0x0AA5u, 0xFFFFFFFFu, 0xFFFFFFFFu,
 					 0x000F4000u, 0x000FE000u, 0x000F4000u, 0x000FE000u) != 0);
+	/* nRF52833 MBR/UICR bootloader and parameter page addresses */
+	assert(ota_bl_check_mbr_and_uicr(0x0A81u, 0x0AA5u, 0xFFFFFFFFu, 0xFFFFFFFFu,
+					 0x00074000u, 0x0007E000u, 0x00074000u, 0x0007E000u) == 0);
+	assert(ota_bl_check_mbr_and_uicr(0x0A81u, 0x0AA5u, 0x000F4000u, 0x000FE000u,
+					 0x00074000u, 0x0007E000u, 0x00074000u, 0x0007E000u) != 0);
 }
 
 static void test_existing_app(void)
@@ -148,6 +158,25 @@ static void test_existing_app(void)
 	put_le32(app + 4, 0xFFFFFFFFu);
 	assert(ota_bl_check_existing_app_mem(OTA_BL_SD_MAGIC_NUMBER, 0x00026000u, 0x00026000u,
 					     0x000E4000u, 0x20040000u, &s, app, sizeof(app)) != 0);
+
+	/* nRF52833 layout: running_base=0x1000, staging_base=0x64000, ram_end=0x20020000 */
+	put_le32(app + 0, 0x20020000u);
+	put_le32(app + 4, 0x00001201u);
+	s.bank_0 = BANK_VALID_APP;
+	s.bank_0_size = sizeof(app);
+	s.bank_0_crc = ota_bl_crc16_nordic_mem(app, sizeof(app));
+	assert(ota_bl_check_existing_app_mem(0xFFFFFFFFu, 0xFFFFFFFFu, 0x00001000u, 0x00064000u,
+					     0x20020000u, &s, app, sizeof(app)) == 0);
+	/* App exceeding staging boundary (e.g. insufficient free flash) rejected */
+	s.bank_0_size = 0x00064000u;
+	assert(ota_bl_check_existing_app_mem(0xFFFFFFFFu, 0xFFFFFFFFu, 0x00001000u, 0x00064000u,
+					     0x20020000u, &s, app, sizeof(app)) != 0);
+	/* SP above 128 KiB SRAM rejected with erased settings */
+	put_le32(app + 0, 0x20040000u);
+	s.bank_0 = 0xFFFFu;
+	s.bank_0_crc = 0xFFFFu;
+	assert(ota_bl_check_existing_app_mem(0xFFFFFFFFu, 0xFFFFFFFFu, 0x00001000u, 0x00064000u,
+					     0x20020000u, &s, app, sizeof(app)) != 0);
 }
 
 static void test_staged_validation(void)
@@ -284,6 +313,23 @@ static void test_staged_validation(void)
 					  0x000F4000u, 0x000FD800u, 0x100000u, 0x20008000u,
 					  0x40000u, 0x20040000u, 0xADA52840u, &err) != 0);
 	assert(err == OTA_STATUS_VERIFY_FAIL);
+
+	/* nRF52833 layout: 512 KiB flash, 128 KiB RAM, BL at 0x74000, family 0x621E937A */
+	uint32_t sz833 = build_bl_image(cur, 0x00074000u, 0x80000u, 0x20000u, 0x621E937Au,
+					0x12097693u, "Kawazu");
+	build_bl_image(staged, 0x00074000u, 0x80000u, 0x20000u, 0x621E937Au,
+		       0x12097693u, "Kawazu");
+	assert(ota_bl_validate_staged_mem(staged, sz833, cur, "kawazu_uf2/nrf52833",
+					  0x00074000u, 0x0007D800u, 0x80000u, 0x20008000u,
+					  0x20000u, 0x20020000u, 0x621E937Au, &err) == 0);
+	/* Cross-SoC nRF52840 bootloader image rejected on nRF52833 */
+	build_bl_image(staged, 0x00074000u, 0x100000u, 0x40000u, 0xADA52840u,
+		       0x12097693u, "Kawazu");
+	put_le32(staged + 0, 0x20020000u);
+	assert(ota_bl_validate_staged_mem(staged, sz833, cur, "kawazu_uf2/nrf52833",
+					  0x00074000u, 0x0007D800u, 0x80000u, 0x20008000u,
+					  0x20000u, 0x20020000u, 0x621E937Au, &err) != 0);
+	assert(err == OTA_STATUS_BOARD_MISMATCH);
 }
 
 int main(void)
