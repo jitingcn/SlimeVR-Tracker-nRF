@@ -41,6 +41,7 @@ static inline int atomic_inc(atomic_t *value) { return __atomic_fetch_add(value,
 static inline int atomic_dec(atomic_t *value) { return __atomic_fetch_sub(value, 1, __ATOMIC_SEQ_CST); }
 #define IS_ENABLED(option) 0
 enum tdma_ping_admission { TDMA_PING_UNAVAILABLE, TDMA_PING_DEFERRED, TDMA_PING_ADMITTED };
+enum tdma_presleep_result { TDMA_PRESLEEP_READY = 0, TDMA_PRESLEEP_DEFER, TDMA_PRESLEEP_BYPASS };
 static void clocks_stop(void);
 static void host_tx_success(void);
 
@@ -96,7 +97,7 @@ static bool defer_pong_on_queue, pong_waiting, coherent_pong;
 static struct esb_payload queued[8];
 static unsigned queued_count;
 static unsigned tx_success_count, clock_releases;
-static bool finish_during_wait, deny_admission, check_tx_clock, check_ping_window;
+static bool finish_during_wait, finish_during_presleep, deny_presleep, deny_admission, check_tx_clock, check_ping_window;
 static int clock_start_error, sync_age = -1;
 struct onoff_manager { int unused; };
 struct onoff_client;
@@ -211,6 +212,19 @@ static bool esb_is_idle(void)
 }
 static void tdma_note_radio_busy(void)
 {
+}
+static enum tdma_presleep_result tdma_presleep_for_slot(uint8_t size, uint32_t lead_ticks)
+{
+	(void)size;
+	(void)lead_ticks;
+	if (finish_during_presleep) {
+		finish_during_presleep = false;
+		host_tx_success();
+	}
+	if (deny_presleep) {
+		return TDMA_PRESLEEP_DEFER;
+	}
+	return TDMA_PRESLEEP_READY;
 }
 static bool tdma_wait_for_slot(uint8_t size)
 {
@@ -343,6 +357,8 @@ static void reset(void)
 	clock_releases = 0;
 	now_ms = 1000;
 	finish_during_wait = false;
+	finish_during_presleep = false;
+	deny_presleep = false;
 	deny_admission = false;
 	check_tx_clock = false;
 	check_ping_window = false;
@@ -386,6 +402,34 @@ static void clock_lifetime(void)
 	assert(!clock_status);
 	assert(clock_releases == 1);
 	puts("clock lifetime: prior TX completion cannot disable a waiting successor");
+
+	/* Prior TX completion during Profile 0 pre-sleep drops HFXO until restarted. */
+	reset();
+	tdma_enabled = true;
+	finish_during_presleep = true;
+	check_tx_clock = true;
+	err = esb_write(mag, true, sizeof(mag));
+	assert(err == 0);
+	assert(queued_count == 1);
+	assert(clock_status);
+	assert(clock_releases == 1);
+	idle = true;
+	host_tx_success();
+	assert(!clock_status);
+	assert(clock_releases == 2);
+
+	/* Pre-sleep deferral on cold clock returns -EAGAIN without starting HFXO. */
+	reset();
+	cold_clock();
+	unsigned releases = clock_releases;
+	tdma_enabled = true;
+	deny_presleep = true;
+	err = esb_write(mag, true, sizeof(mag));
+	assert(err == -EAGAIN);
+	assert(!clock_status);
+	assert(clock_releases == releases);
+	assert(queued_count == 0);
+	puts("deferred HFXO: pre-sleep drops prior clock and skips cold start on defer");
 }
 
 static void cold_ping(void)

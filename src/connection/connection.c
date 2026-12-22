@@ -148,8 +148,6 @@ static void ping_stats_attempt(uint32_t now)
 	atomic_inc(&ping_sched_stats.attempts_in_window);
 }
 
-static void connection_signal_wake(void);
-
 void connection_request_ping_resync(void)
 {
 	/* Called from ESB event context. The connection thread owns the deadline. */
@@ -157,6 +155,7 @@ void connection_request_ping_resync(void)
 	atomic_set(&ping_server_phase_aligned, 0);
 	ping_aligned_interval_ms = 0;
 	atomic_set(&next_ping_deadline_ms, (atomic_val_t)k_uptime_get_32());
+	connection_request_info_burst();
 	connection_signal_wake();
 }
 
@@ -493,6 +492,8 @@ void connection_update_sensor_ids(int imu, int mag)
 	imu_id = get_server_constant_imu_id(imu);
 	mag_id = get_server_constant_mag_id(mag);
 	sensor_ids_set = true;
+	connection_request_info_burst();
+	connection_signal_wake();
 }
 
 void connection_update_sensor_data(float *q, float *a)
@@ -520,16 +521,27 @@ void connection_update_sensor_data(float *q, float *a)
 
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 static int64_t last_mag_time = 0;
+static atomic_t last_mag_sent_ms32 = ATOMIC_INIT(-100);
 #endif
 
 #if CONFIG_SENSOR_USE_MAGNETOMETER
+static bool connection_pose_paced(void);
+
 void connection_update_sensor_mag(float *m)
 {
 	if (!v_finite(m, 3)) {
 		return;
 	}
 	sensor_data_snapshot_publish_m(&sensor_data_snapshot, m);
-	connection_signal_wake();
+}
+
+void connection_notify_mag_if_due(void)
+{
+	if (!connection_pose_paced()
+	    && sensor_data_snapshot_m_pending(&sensor_data_snapshot)
+	    && (int32_t)(k_uptime_get_32() - (uint32_t)atomic_get(&last_mag_sent_ms32)) >= 100) {
+		connection_signal_wake();
+	}
 }
 #endif
 
@@ -613,6 +625,21 @@ void connection_update_status(int status)
 //|rssi    | |3      |id      |svr_stat|status  |resv |rssi    |
 //| |4      |id      |q0               |q1               |q2               |q3               |m0 |m1 |m2 |
 //| |5      |id      |runtime (uint64, us)                              |resv              |rssi |
+
+#define INFO_INTERVAL_MS 1000
+#define INFO_BURST_INTERVAL_MS 150
+#define INFO_BURST_COUNT 5
+static atomic_t info_burst_remaining = ATOMIC_INIT(INFO_BURST_COUNT);
+
+void connection_request_info_burst(void)
+{
+	atomic_set(&info_burst_remaining, INFO_BURST_COUNT);
+}
+
+static int64_t connection_info_interval_ms(void)
+{
+	return atomic_get(&info_burst_remaining) > 0 ? INFO_BURST_INTERVAL_MS : INFO_INTERVAL_MS;
+}
 
 static int64_t last_info_time = 0;
 static int64_t last_status_time = 0;
@@ -1482,7 +1509,8 @@ static void connection_update_native_test_request(bool active, int64_t now)
 	previous_tps = tps;
 	if (relay_native_test_requested != requested) {
 		relay_native_test_requested = requested;
-		last_info_time = now - 100;
+		connection_request_info_burst();
+		last_info_time = now - INFO_BURST_INTERVAL_MS;
 	}
 }
 #endif
@@ -1512,7 +1540,7 @@ static uint16_t connection_pose_rate_tps(void)
 int connection_pose_min_send_interval_ms(void)
 {
 	uint16_t tps = connection_pose_rate_tps();
-	return tps ? (1000U + tps / 2U) / tps : 1000U;
+	return tps ? (1000U + tps / 2U) / tps : 500U;
 }
 
 static void test_rate_schedule_sync(uint64_t now_us)
@@ -1676,6 +1704,17 @@ static void composite_commit_timestamps(const struct composite_builder *builder,
 	for (uint8_t i = 0; i < builder->n; i++) {
 		if ((accepted & (1u << builder->types[i])) && builder->last_times[i]) {
 			*builder->last_times[i] = builder->stamp;
+		}
+	}
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	if (accepted & (1u << SUB_PACKET_QUAT_MAG)) {
+		atomic_set(&last_mag_sent_ms32, (atomic_val_t)(uint32_t)builder->stamp);
+	}
+#endif
+	if (accepted & (1u << SUB_PACKET_INFO)) {
+		atomic_val_t rem = atomic_get(&info_burst_remaining);
+		while (rem > 0 && !atomic_cas(&info_burst_remaining, rem, rem - 1)) {
+			rem = atomic_get(&info_burst_remaining);
 		}
 	}
 }
@@ -1870,7 +1909,7 @@ void connection_relay_wake(void)
 	connection_signal_wake();
 }
 
-static void connection_signal_wake(void)
+void connection_signal_wake(void)
 {
 	k_sem_give(&connection_wake_sem);
 }
@@ -1961,7 +2000,7 @@ static int64_t connection_next_deadline_ms(int64_t now)
 		}
 #endif
 		if (sensor_ids_set) {
-			int64_t i_dl = last_info_time + 100;
+			int64_t i_dl = last_info_time + connection_info_interval_ms();
 			if (i_dl < deadline) {
 				deadline = i_dl;
 			}
@@ -2082,6 +2121,9 @@ static uint32_t connection_service_ping(int64_t now)
 static void connection_thread(void)
 {
 	bool stream_clock_held = false;
+	int64_t last_led_publish_ms = -100;
+	bool prev_led_radio = false, prev_led_hid = false, prev_led_output = false;
+	bool prev_radio_ready = false, prev_conn_error = false, prev_profile = false;
 	/* Register connection thread with watchdog */
 	if (watchdog_register_thread(WDT_CHANNEL_CONNECTION, 0) < 0) {
 		LOG_ERR("Connection watchdog registration failed");
@@ -2109,19 +2151,33 @@ static void connection_thread(void)
 		watchdog_feed(WDT_CHANNEL_CONNECTION);
 		bool radio_ready = esb_ready();
 		bool hid_ready = connection_hid_output_ready();
-		struct led_connection_facts led_facts = {0};
-		esb_led_connection_facts(&led_facts);
-		led_facts.output_ready = sensor_output_ready();
-		if (hid_ready && !radio_ready) led_facts.radio_required = false;
-		led_connection_publish(&led_facts);
+		bool output_ready = sensor_output_ready();
+		if (now - last_led_publish_ms >= 100 || radio_ready != prev_led_radio
+		    || hid_ready != prev_led_hid || output_ready != prev_led_output) {
+			struct led_connection_facts led_facts = {0};
+			esb_led_connection_facts(&led_facts);
+			led_facts.output_ready = output_ready;
+			if (hid_ready && !radio_ready) led_facts.radio_required = false;
+			led_connection_publish(&led_facts);
+			last_led_publish_ms = now;
+			prev_led_radio = radio_ready;
+			prev_led_hid = hid_ready;
+			prev_led_output = output_ready;
+		}
 		connection_feedback_maintenance_update();
 
 		/* Adaptive PING interval based on connection health */
-		if (get_status(SYS_STATUS_CONNECTION_ERROR)) {
+		bool conn_error = get_status(SYS_STATUS_CONNECTION_ERROR);
+		if (conn_error) {
 			ping_interval_ms = 1450;
 		} else {
 			ping_interval_ms = PING_INTERVAL_MS;
 		}
+		if ((radio_ready && !prev_radio_ready) || (prev_conn_error && !conn_error)) {
+			connection_request_info_burst();
+		}
+		prev_radio_ready = radio_ready;
+		prev_conn_error = conn_error;
 
 #if CONFIG_CONNECTION_RAW_COLLECTION
 		/* Collection lifetime is independent of transport admission: channel
@@ -2166,6 +2222,10 @@ static void connection_thread(void)
 			tdma_profile_drop();
 		}
 		bool stream = radio_ready && tdma_profile_get();
+		if (prev_profile && !stream) {
+			connection_request_info_burst();
+		}
+		prev_profile = stream;
 		bool pose_paced = connection_pose_paced();
 		test_rate_select_transport(stream, pose_paced);
 		uint32_t stream_target = 0;
@@ -2323,12 +2383,13 @@ static void connection_thread(void)
 		bool mag_due = !pose_paced && sensor_data_snapshot_m_pending(&sensor_data_snapshot)
 			&& (now - last_mag_time >= 100);
 #endif
-		bool info_due = !pose_paced && sensor_ids_set && now - last_info_time >= 100;
+		bool info_due = !pose_paced && sensor_ids_set && now - last_info_time >= connection_info_interval_ms();
 		bool status_due = !pose_paced && now - last_status_time >= 1000;
 		bool runtime_due = !pose_paced && now - last_runtime_time >= 1000;
 
 		/* Low-frequency fields may always piggyback on a quat/test packet. */
-		bool info_soon = sensor_ids_set && (now - last_info_time > 100 - COMPOSITE_LOOKAHEAD_MS);
+		int64_t info_interval = connection_info_interval_ms();
+		bool info_soon = sensor_ids_set && (now - last_info_time > info_interval - COMPOSITE_LOOKAHEAD_MS);
 		bool status_soon = (now - last_status_time > 1000 - COMPOSITE_LOOKAHEAD_MS);
 		bool runtime_soon = (now - last_runtime_time > 1000 - COMPOSITE_LOOKAHEAD_MS);
 		if (quat_ready || info_due || status_due || runtime_due
@@ -2398,7 +2459,7 @@ static void connection_thread(void)
 				bool split_info = stream && builder.sub_max < 2U + SUB_DATA_LEN_QUAT + SUB_DATA_LEN_INFO;
 				/* The narrow slot can carry compact pose + INFO, or pose +
 				 * status/runtime. The oldest periodic deadline gets space first. */
-				int64_t info_deadline = last_info_time + 100;
+				int64_t info_deadline = last_info_time + info_interval;
 				bool info_first = split_info && info_wanted
 					&& (!status_wanted || info_deadline <= last_status_time + 1000)
 					&& (!runtime_wanted || info_deadline <= last_runtime_time + 1000);
@@ -2433,7 +2494,7 @@ static void connection_thread(void)
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 				if (mag_due) {
 					composite_try_add_due(&builder, SUB_PACKET_QUAT_MAG, true, &last_mag_time, now);
-				} else
+				}
 #endif
 				if (info_due) {
 					composite_try_add_due(&builder, SUB_PACKET_INFO, true, &last_info_time, now);
@@ -2460,6 +2521,19 @@ static void connection_thread(void)
 			}
 			if (accepted != composite_type_mask(&builder)) {
 				k_msleep(connection_send_retry_ms());
+				continue;
+			}
+			if (stream || pose_paced) {
+				continue;
+			}
+			now = k_uptime_get();
+			if (sensor_data_snapshot_qa_pending(&sensor_data_snapshot)) {
+				continue;
+			}
+			if (channel_searching) {
+				k_msleep(5);
+			} else {
+				connection_idle_wait(now);
 			}
 			continue;
 		}

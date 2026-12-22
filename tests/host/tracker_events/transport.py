@@ -117,6 +117,7 @@ static uint16_t target_tps=128;
 static uint32_t now_ms=10000;
 static uint64_t clock_us=10000000;
 static int64_t last_mag_time=10000, last_info_time=10000, last_status_time=10000, last_runtime_time=10000;
+static atomic_t last_mag_sent_ms32 = ATOMIC_INIT(-100);
 static unsigned sends, mirrors, selects, completes, raw_calls, ping_calls, sleeps;
 static unsigned radio_rotations, hid_rotations, captures;
 static uint8_t radio_rotation_types[1024], hid_rotation_types[1024];
@@ -820,8 +821,9 @@ def build_source(source=None):
                  "test_rate_advance", "test_rate_stream_due", "test_rate_stream_advance"):
         parts.append(function(source, name))
     parts.append("#if defined(CONFIG_CONNECTION_RELAY)\n" + function(source, "connection_update_native_test_request") + "\n#endif")
+    parts.append(source[source.index("#define INFO_INTERVAL_MS"):source.index("\nstatic int64_t last_info_time")])
     start = source.index("#define COMPOSITE_LOOKAHEAD_MS")
-    end = source.index("\nstatic void connection_signal_wake(", start)
+    end = source.index("\nvoid connection_signal_wake(", start)
     parts.append(source[start:end])
     for name in ("connection_send_retry_ms", "connection_send_tracker_event"):
         parts.append(function(source, name))
@@ -837,7 +839,7 @@ def build_source(source=None):
     start = thread.index("\t\tbool channel_searching =")
     end = thread.rindex("\n\t}")
     parts.append("#define sensor_data_snapshot_capture capture_with_hook\n"
-                 + "static void iteration(void) { int64_t now=now_ms; bool radio_ready=esb_ready(), hid_ready=connection_hid_output_ready(); do {\n"
+                 + "static void iteration(void) { int64_t now=now_ms; bool radio_ready=esb_ready(), hid_ready=connection_hid_output_ready(); bool prev_profile=stream_enabled; do {\n"
                  + thread[start:end] + "\n} while (0); }\n#undef sensor_data_snapshot_capture")
     return "\n\n".join(parts)
 

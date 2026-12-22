@@ -29,6 +29,10 @@ uint32_t get_ping_interval_ms(void);
 void connection_print_ping_stats(void);
 /** Force the next PING to run immediately without old receiver-time slot gating. */
 void connection_request_ping_resync(void);
+/** Wake the connection thread from ISR or thread context. */
+void connection_signal_wake(void);
+/** Request a short high-rate SUB_PACKET_INFO burst after registration/link changes. */
+void connection_request_info_burst(void);
 /* Relay thread: a child frame is waiting to be forwarded. */
 void connection_relay_wake(void);
 /** Wake the single connection owner for newly due event work. */
@@ -45,6 +49,7 @@ void connection_update_sensor_data(float *q, float *a);
 int connection_pose_min_send_interval_ms(void);
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 void connection_update_sensor_mag(float *m);
+void connection_notify_mag_if_due(void);
 #endif
 void connection_update_sensor_temp(float temp);
 void connection_update_battery(bool battery_available, bool plugged, bool charged, uint32_t battery_pptt, int battery_mV);

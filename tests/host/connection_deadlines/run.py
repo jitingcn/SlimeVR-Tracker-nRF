@@ -49,9 +49,11 @@ prefix = r'''
 #define K_MSEC(x) ((uint64_t)(x) * 1000)
 typedef int64_t atomic_t;
 typedef int64_t atomic_val_t;
+#define ATOMIC_INIT(x) (x)
 static int64_t atomic_get(const atomic_t *p) { return *p; }
 static int64_t atomic_set(atomic_t *p, int64_t v) { int64_t old = *p; *p = v; return old; }
 enum tdma_ping_admission { TDMA_PING_UNAVAILABLE, TDMA_PING_DEFERRED, TDMA_PING_ADMITTED };
+enum tdma_presleep_result { TDMA_PRESLEEP_READY = 0, TDMA_PRESLEEP_DEFER, TDMA_PRESLEEP_BYPASS };
 static atomic_t tdma_cfg_pack;
 static uint8_t tdma_slot_index_init;
 static uint64_t virtual_us;
@@ -107,6 +109,8 @@ static atomic_t next_ping_deadline_ms;
 static bool test_wake_delay_valid;
 static uint64_t test_wake_delay_us, test_delay_us, observed_wait_us;
 static bool esb_ready(void) { return radio_ready; }
+static void relay_wake(void) {}
+bool tdma_is_enabled(void);
 static bool esb_ota_is_active(void) { return false; }
 #define SYS_STATUS_CONNECTION_ERROR 1
 static bool get_status(int status) { (void)status; return false; }
@@ -161,14 +165,16 @@ static bool tdma_config_get(uint8_t *slot, uint8_t *width, uint16_t *frame) {
 ''']
 parts += [function(capture, name) for name in
           ("metric_index", "duration_bucket", "phase_bucket", "radio_capture_process")]
+parts += [connection[connection.index("#define INFO_INTERVAL_MS"):connection.index("\nstatic int64_t last_info_time")]]
 parts += [function(connection, name) for name in ("connection_pose_paced", "connection_next_deadline_ms", "connection_idle_wait")]
 start = connection.index("#if CONFIG_SENSOR_USE_MAGNETOMETER\n\t\tbool mag_due =")
 end = connection.index("\n\n", start)
 parts += ["static unsigned due_mask(int64_t now) {\n bool pose_paced = connection_pose_paced();\n" + connection[start:end] + "\nreturn mag_due | (info_due << 1) | (status_due << 2) | (runtime_due << 3);\n}"]
 parts += [r'''
 static void deadlines(void) {
+    info_burst_remaining = 0;
     for (unsigned field = 0; field < 4; ++field) {
-        int64_t interval = field < 2 ? 100 : 1000;
+        int64_t interval = field == 0 ? 100 : 1000;
         m_pending = field == 0; sensor_ids_set = field == 1;
         test_enabled = false;
         last_mag_time = last_info_time = last_status_time = last_runtime_time = 10000;
@@ -186,6 +192,16 @@ static void deadlines(void) {
         connection_idle_wait(deadline);
         assert(observed_wait_us > 0 && due_mask(deadline) == 0);
     }
+    /* INFO burst tightens interval from 1000ms to 150ms until exhausted. */
+    m_pending = false; sensor_ids_set = true; test_enabled = false;
+    last_mag_time = last_status_time = last_runtime_time = 10000;
+    last_info_time = 1000;
+    connection_request_info_burst();
+    connection_idle_wait(1000 + INFO_BURST_INTERVAL_MS - 1);
+    assert(observed_wait_us > 0 && due_mask(1000 + INFO_BURST_INTERVAL_MS - 1) == 0);
+    connection_idle_wait(1000 + INFO_BURST_INTERVAL_MS);
+    assert(observed_wait_us == 0 && due_mask(1000 + INFO_BURST_INTERVAL_MS) == (1U << 1));
+    info_burst_remaining = 0;
     /* Target-rate mode must not emit low-frequency standalone packets. */
     test_enabled = true; test_delay_us = 125;
     m_pending = sensor_ids_set = true;
@@ -443,8 +459,11 @@ static void receiver_clock_rollover(void) {
     struct esb_network_clock clock;
     assert(tdma_config_snapshot(&config) && tdma_clock_snapshot(&config, &clock));
     freeze_clock = true;
-    assert(!tdma_wait_until_network_tick(&config, clock, clock.receiver_ticks + 3));
+    assert(!tdma_wait_until_network_tick(&config, clock, clock.receiver_ticks + 2));
     assert(busy_calls == TDMA_FINE_SPINS);
+    busy_calls = sleep_calls = 0;
+    assert(!tdma_wait_until_network_tick(&config, clock, clock.receiver_ticks + 3));
+    assert(sleep_calls == TDMA_COARSE_SLEEPS && busy_calls == 0);
     busy_calls = sleep_calls = 0;
     assert(!tdma_wait_until_network_tick(&config, clock, clock.receiver_ticks + 100));
     assert(sleep_calls == TDMA_COARSE_SLEEPS && busy_calls == 0);

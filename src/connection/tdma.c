@@ -350,7 +350,8 @@ static uint32_t tdma_next_frame(uint32_t frame, const struct tdma_config *config
 #define TDMA_SEARCH_FRAMES 5
 #define TDMA_MAX_RELATIVE_TICKS (32768U + TDMA_SEARCH_FRAMES * TDMA_MAX_TRACKERS * UINT8_MAX \
 	+ TDMA_PING_WINDOW_SLOTS * UINT8_MAX + TDMA_PING_LATE_TOLERANCE_TICKS)
-#define TDMA_COARSE_WAKE_LEAD_TICKS 4
+#define TDMA_COARSE_WAKE_LEAD_TICKS_NATIVE 2U
+#define TDMA_COARSE_WAKE_LEAD_TICKS_RELAY 4U
 #define TDMA_COARSE_SLEEPS 8
 #define TDMA_FINE_SPINS 32 /* At most 320 us of 10 us busy waits. */
 
@@ -374,9 +375,11 @@ static bool tdma_wait_until_network_tick(
 	if (distance > TDMA_MAX_RELATIVE_TICKS) {
 		return false;
 	}
+	uint32_t wake_lead = (config->pack & TDMA_PROFILE_BIT)
+		? TDMA_COARSE_WAKE_LEAD_TICKS_RELAY : TDMA_COARSE_WAKE_LEAD_TICKS_NATIVE;
 	uint64_t start_local = clock.local_kernel_ticks;
 	uint64_t budget_us = net_ticks_to_us_ceil64(
-		distance + config->slot_ticks + TDMA_COARSE_WAKE_LEAD_TICKS);
+		distance + config->slot_ticks + wake_lead);
 	unsigned spins = 0, sleeps = 0;
 	for (;;) {
 		if (!tdma_clock_snapshot(config, &clock) || clock.local_kernel_ticks < start_local
@@ -393,13 +396,13 @@ static bool tdma_wait_until_network_tick(
 		if (remaining == 0x80000000U || remaining > TDMA_MAX_RELATIVE_TICKS) {
 			return false;
 		}
-		if (remaining > TDMA_COARSE_WAKE_LEAD_TICKS) {
+		if (remaining > wake_lead) {
 			if (sleeps++ >= TDMA_COARSE_SLEEPS) {
 				return false;
 			}
 			/* Anchor the existing wake lead to the sampled kernel time.
 			 * Relative sleeps add their entry work and an alignment tick. */
-			uint64_t ticks = ((uint64_t)(remaining - TDMA_COARSE_WAKE_LEAD_TICKS)
+			uint64_t ticks = ((uint64_t)(remaining - wake_lead)
 				* CONFIG_SYS_CLOCK_TICKS_PER_SEC + 32767U) / 32768U;
 			k_sleep(K_TIMEOUT_ABS_TICKS(clock.local_kernel_ticks + ticks));
 		} else {
@@ -685,6 +688,49 @@ static bool tdma_stream_admit(uint8_t slot, uint8_t reserve, bool consume)
 	}
 }
 
+static bool tdma_find_next_slot_target(
+	const struct tdma_config *config, uint8_t slot, uint32_t frame, uint32_t slot_start,
+	int32_t pos, bool guarded, bool unused, uint32_t admitted_pack, uint32_t admitted_frame,
+	uint32_t receiver_ticks, bool own_slot, uint32_t *target_out
+)
+{
+	uint32_t candidate = tdma_frame_eligible(frame, config) && !guarded && unused
+		&& pos < TDMA_SLOT_TARGET_OFFSET ? frame : tdma_next_frame(frame, config);
+	bool found = false;
+	uint32_t target = 0;
+	for (unsigned i = 0; i < TDMA_SEARCH_FRAMES; i++) {
+		bool ignored;
+		if (tdma_frame_eligible(candidate, config)
+			&& !tdma_admission_guarded(candidate, slot, config, &ignored)
+			&& (config->pack != admitted_pack || candidate != admitted_frame)) {
+			target = candidate * config->frame_ticks + slot_start + TDMA_SLOT_TARGET_OFFSET;
+			found = true;
+			break;
+		}
+		candidate = tdma_next_frame(candidate, config);
+	}
+	if (!found || (uint32_t)(target - receiver_ticks) > TDMA_MAX_RELATIVE_TICKS) {
+		return false;
+	}
+	if (!own_slot && tdma_own_opportunity_before(config, receiver_ticks, target)) {
+		return false;
+	}
+	uint32_t ping_frame, ping_target;
+	bool in_ping;
+	if (!tdma_ping_target(receiver_ticks, config, &ping_frame, &ping_target, &in_ping)) {
+		return false;
+	}
+	uint32_t ping_delay = in_ping ? 0 : ping_target - receiver_ticks;
+	if (ping_delay <= (uint32_t)(target - receiver_ticks)) {
+		if (own_slot) {
+			TDMA_DIAG_INC(tdma_deferred_for_ping);
+		}
+		return false;
+	}
+	*target_out = target;
+	return true;
+}
+
 /* The caller already sampled and promoted the slot configuration. */
 static bool tdma_wait_for_admission(const struct tdma_config *config, uint8_t slot, uint8_t reserve_ticks,
 	uint32_t *last_pack, uint32_t *last_frame)
@@ -749,37 +795,9 @@ static bool tdma_wait_for_admission(const struct tdma_config *config, uint8_t sl
 			TDMA_DIAG_INC(tdma_deferred_late);
 			counted_late = true;
 		}
-		uint32_t candidate = tdma_frame_eligible(frame, config) && !guarded && unused
-			&& pos < TDMA_SLOT_TARGET_OFFSET ? frame : tdma_next_frame(frame, config);
-		bool found = false;
 		uint32_t target = 0;
-		for (unsigned i = 0; i < TDMA_SEARCH_FRAMES; i++) {
-			bool ignored;
-			if (tdma_frame_eligible(candidate, config)
-				&& !tdma_admission_guarded(candidate, slot, config, &ignored)
-				&& (config->pack != admitted_pack || candidate != admitted_frame)) {
-				target = candidate * config->frame_ticks + slot_start + TDMA_SLOT_TARGET_OFFSET;
-				found = true;
-				break;
-			}
-			candidate = tdma_next_frame(candidate, config);
-		}
-		if (!found || (uint32_t)(target - clock.receiver_ticks) > TDMA_MAX_RELATIVE_TICKS) {
-			return false;
-		}
-		if (!own_slot && tdma_own_opportunity_before(config, clock.receiver_ticks, target)) {
-			return false;
-		}
-		uint32_t ping_frame, ping_target;
-		bool in_ping;
-		if (!tdma_ping_target(clock.receiver_ticks, config, &ping_frame, &ping_target, &in_ping)) {
-			return false;
-		}
-		uint32_t ping_delay = in_ping ? 0 : ping_target - clock.receiver_ticks;
-		if (ping_delay <= (uint32_t)(target - clock.receiver_ticks)) {
-			if (own_slot) {
-				TDMA_DIAG_INC(tdma_deferred_for_ping);
-			}
+		if (!tdma_find_next_slot_target(config, slot, frame, slot_start, pos, guarded, unused,
+			admitted_pack, admitted_frame, clock.receiver_ticks, own_slot, &target)) {
 			return false;
 		}
 		if (!tdma_wait_until_network_tick(config, clock, target)) {
@@ -787,6 +805,60 @@ static bool tdma_wait_for_admission(const struct tdma_config *config, uint8_t sl
 		}
 	}
 	return false;
+}
+
+enum tdma_presleep_result tdma_presleep_for_slot(uint8_t payload_length, uint32_t lead_ticks)
+{
+	if (!tdma_is_enabled()) {
+		return TDMA_PRESLEEP_BYPASS;
+	}
+	struct tdma_config config;
+	if (!tdma_config_snapshot(&config)) {
+		return TDMA_PRESLEEP_DEFER;
+	}
+	if (config.pack & TDMA_PROFILE_BIT) {
+		return TDMA_PRESLEEP_BYPASS;
+	}
+	uint8_t reserve_ticks = tdma_reserve_ticks(payload_length);
+	uint8_t slot = config.slot_index;
+	if (config.slot_ticks <= reserve_ticks || slot >= config.total_slots) {
+		return TDMA_PRESLEEP_DEFER;
+	}
+	struct esb_network_clock clock;
+	unsigned key = irq_lock();
+	if (!tdma_clock_snapshot(&config, &clock)) {
+		irq_unlock(key);
+		return TDMA_PRESLEEP_DEFER;
+	}
+	uint32_t frame = clock.receiver_ticks / config.frame_ticks;
+	uint32_t phase = clock.receiver_ticks % config.frame_ticks;
+	uint32_t slot_start = (uint32_t)slot * config.slot_ticks;
+	int32_t pos = (int32_t)phase - (int32_t)slot_start;
+	uint32_t admitted_pack = tdma_last_admitted_pack;
+	uint32_t admitted_frame = tdma_last_admitted_frame;
+	bool unused = config.pack != admitted_pack || frame != admitted_frame;
+	bool own_ping;
+	bool guarded = tdma_admission_guarded(frame, slot, &config, &own_ping);
+	bool in_slot = tdma_frame_eligible(frame, &config) && !guarded && unused
+		&& pos >= TDMA_SLOT_TARGET_OFFSET && pos <= config.slot_ticks - reserve_ticks;
+	irq_unlock(key);
+	if (in_slot) {
+		return TDMA_PRESLEEP_READY;
+	}
+	uint32_t target = 0;
+	if (!tdma_find_next_slot_target(&config, slot, frame, slot_start, pos, guarded, unused,
+		admitted_pack, admitted_frame, clock.receiver_ticks, true, &target)) {
+		return TDMA_PRESLEEP_DEFER;
+	}
+	uint32_t distance = target - clock.receiver_ticks;
+	if (distance > lead_ticks) {
+		uint64_t sleep_ticks = ((uint64_t)(distance - lead_ticks)
+			* CONFIG_SYS_CLOCK_TICKS_PER_SEC) / 32768U;
+		if (sleep_ticks > 0) {
+			k_sleep(K_TIMEOUT_ABS_TICKS(clock.local_kernel_ticks + sleep_ticks));
+		}
+	}
+	return TDMA_PRESLEEP_READY;
 }
 
 static bool tdma_wait_for_data_admission(uint8_t reserve_ticks)

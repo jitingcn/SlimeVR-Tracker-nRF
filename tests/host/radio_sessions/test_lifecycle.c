@@ -17,6 +17,9 @@
 #define ESB_PONG_FLAG_DATA_COLLECT_METADATA 3
 #define SYS_STATUS_CONNECTION_ERROR 2
 #define COMPOSITE_LOOKAHEAD_MS 10
+#ifndef ATOMIC_INIT
+#define ATOMIC_INIT(x) (x)
+#endif
 #include "snapshot_types.inc"
 struct tdma_layout {uint8_t profile,slot_index,slot_ticks,epoch;};
 static int esb_relay_clock(bool hold) { (void)hold;return 0; }
@@ -25,6 +28,7 @@ static bool esb_relay_profile_lost(void) { return false; }
 static void tdma_profile_drop(void) {}
 static bool tdma_stream_next(uint32_t *t,bool *b) { (void)t;(void)b;return false; }
 static bool esb_relay_control_window(uint32_t t) { (void)t;return false; }
+static uint32_t esb_relay_acquisition_sleep_ms(bool ok) { (void)ok;return 1; }
 static bool tdma_wait_network_tick(uint32_t t) { (void)t;return true; }
 static bool tdma_layout_get(struct tdma_layout *l) { (void)l;return false; }
 

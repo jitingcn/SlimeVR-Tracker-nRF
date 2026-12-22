@@ -56,7 +56,7 @@ payload += "\n" + function(esb, "esb_queue_ping")
 payload += "\n" + function(esb, "esb_prepare_ping")
 clocked_writer = re.search(r"^static int esb_write_clocked\(", esb, re.MULTILINE)
 if clocked_writer:
-    payload += "\n" + function(esb, "esb_submit_guarded")
+    payload += "\nstatic bool esb_pre_jitter_done;\n" + function(esb, "esb_submit_guarded")
     payload += "\n" + function(esb, "esb_write_clocked")
 payload += "\n" + function(esb, "esb_write")
 if re.search(r"^int esb_write_ping\(", esb, re.MULTILINE):
@@ -245,7 +245,8 @@ with tempfile.TemporaryDirectory(prefix="tracker-radio-sessions-") as directory:
     (temporary / "snapshot_types.inc").write_text(snapshot_types)
     suppression_start = connection.index("static struct k_spinlock ota_suppress_lock;")
     suppression_end = connection.index("\n#if CONFIG_CONNECTION_RAW_COLLECTION", suppression_start)
-    lifecycle = connection[suppression_start:suppression_end]
+    info_burst_block = connection[connection.index("#define INFO_INTERVAL_MS"):connection.index("\nstatic int64_t last_info_time")]
+    lifecycle = info_burst_block + "\n" + connection[suppression_start:suppression_end]
     lifecycle += "\n" + "\n".join(function(connection, name) for name in (
         "connection_set_ota_suppressed", "connection_get_ota_suppressed",
         "connection_ota_suppression_active", "ping_build", "connection_service_ping", "connection_thread"))

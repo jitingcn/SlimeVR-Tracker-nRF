@@ -137,6 +137,8 @@ static uint32_t k_cycle_get_32(void) { return (uint32_t)now; }
 static bool esb_ota_is_active(void) { return ota_active; }
 static unsigned abort_requests;
 static void esb_ota_request_abort(void) { ++abort_requests; }
+static void connection_signal_wake(void) {}
+static void connection_request_info_burst(void) {}
 static bool esb_is_idle(void) { assert(!irq_depth); return idle; }
 static void esb_clear_time_sync_state(void) { server_time_synced = false; }
 static void tdma_set_enabled(bool enabled) { tdma_enabled = enabled; }

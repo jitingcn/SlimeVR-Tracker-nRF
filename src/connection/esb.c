@@ -188,6 +188,9 @@ static int64_t search_deadline;
 static int64_t search_probe_at;
 static atomic_t channel_redirect_pending;
 static uint8_t channel_redirect;
+#if defined(CONFIG_CONNECTION_RELAY)
+static atomic_t capture_rx_acquired;
+#endif
 static bool channel_confirm_capable;
 static bool channel_legacy_peer;
 static bool channel_confirmed;
@@ -1927,6 +1930,7 @@ static void esb_receive_pong(const struct esb_payload *payload)
 				channel_wait_normal = true;
 				atomic_set(&channel_found, false);
 				ping_pending = false;
+				connection_signal_wake();
 				return;
 			}
 			channel_confirmed = true;
@@ -1944,11 +1948,15 @@ static void esb_receive_pong(const struct esb_payload *payload)
 		if (atomic_get(&channel_redirect_pending)) {
 			return;
 		}
+		bool was_extended = own_pong_seen && relay_pong_is_extended(own_pong_length);
 		own_pong_time = k_uptime_get();
 		own_pong_seen = true;
 		receiver_heard_time = own_pong_time;
 		receiver_heard_seen = true;
 		own_pong_length = (uint8_t)payload->length;
+		if (was_extended && !relay_pong_is_extended(own_pong_length)) {
+			connection_request_info_burst();
+		}
 		atomic_set(&channel_heard, true);
 		uint8_t rx_ctr = payload->data[2];
 		// set ping valid first
@@ -2225,6 +2233,7 @@ static void esb_receive_pong(const struct esb_payload *payload)
 				&& relay_member_slot(own_trailer.pending_member_mask, tracker_id) >= 0;
 			if (private_member && server_time_synced && channel_wait_normal) {
 				atomic_set(&channel_found, true);
+				connection_signal_wake();
 			}
 			bool private_width = (tdma_profile_get() && tdma_sticks == RELAY_SLOT_TICKS)
 							  || (private_geometry && tdma_sticks == private_geometry->slot_ticks
@@ -2258,6 +2267,7 @@ static void esb_receive_pong(const struct esb_payload *payload)
 				);
 				if (valid_schedule && server_time_synced && channel_wait_normal) {
 					atomic_set(&channel_found, true);
+					connection_signal_wake();
 				}
 			}
 			if ((!private_geometry || keep_current) && tdma_epoch == tdma_get_config_epoch()) {
@@ -2615,6 +2625,7 @@ bool esb_relay_control_window(uint32_t start)
 		esb_relay_clock(false);
 		return false;
 	}
+	atomic_set(&capture_rx_acquired, 1);
 	if (!relay_radio_prepare(radio_channel, BIT(1), true)) {
 		radio_capture_rx_window_stop();
 		esb_raw_rx_end();
@@ -3097,6 +3108,7 @@ static void event_handler(struct esb_evt const *event)
 						       rx_payload.data, rx_payload.length);
 						ota_rx_queue[head].length = rx_payload.length;
 						atomic_set(&ota_rx_head, next);
+						connection_signal_wake();
 					}
 				}
 				else {
@@ -3132,6 +3144,7 @@ static void esb_presence_reset(void)
 #if defined(CONFIG_CONNECTION_RELAY)
 	if (!raw_rx_active) {
 		radio_capture_rx_release();
+		atomic_clear(&capture_rx_acquired);
 	}
 #endif
 	relay_reset();
@@ -3803,12 +3816,16 @@ static int esb_submit_guarded(const struct esb_payload *payload, uint32_t wait_c
 	return err;
 }
 
+static bool esb_pre_jitter_done;
+
 #if defined(__GNUC__) && !defined(__clang__)
 /* Attribute provenance: Round 10 grant/source/repair cohorts and round 11 acceptance retained this group; no isolated attribute-only saving is established. Keep pending A/B. */
 __attribute__((optimize("O3")))
 #endif
 static int esb_write_clocked(uint8_t *data, bool no_ack, size_t data_length, bool stream_source)
 {
+	bool jitter_done = esb_pre_jitter_done;
+	esb_pre_jitter_done = false;
 	LEDGER_SOURCE_REASON(LEDGER_REFUSAL_NONE);
 #ifdef CONFIG_RELAY_LEDGER_TIMING
 	ledger_source_admit_cycles = ledger_source_write_cycles;
@@ -3936,9 +3953,11 @@ static int esb_write_clocked(uint8_t *data, bool no_ack, size_t data_length, boo
 		} else
 #endif
 		{
-			uint32_t jitter_us = (k_cycle_get_32() & 0x3FF) % 1000;
-			if (jitter_us > 100) {
-				k_usleep(jitter_us);
+			if (!jitter_done) {
+				uint32_t jitter_us = (k_cycle_get_32() & 0x3FF) % 1000;
+				if (jitter_us > 100) {
+					k_usleep(jitter_us);
+				}
 			}
 		}
 	}
@@ -4187,16 +4206,100 @@ int esb_write(uint8_t *data, bool no_ack, size_t data_length)
 		k_mutex_unlock(&esb_radio_lock);
 		return -EACCES;
 	}
+	bool jitter_done = false;
+#if !defined(CONFIG_SOC_SERIES_NRF54L) && !IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH)
+	if (data_length < 1) {
+		LOG_ERR("Invalid data length %u", data_length);
+		k_mutex_unlock(&esb_radio_lock);
+		return -EINVAL;
+	}
+	if (channel_wait_normal && !esb_ota_is_active()
+	    && data[0] != ESB_PING_TYPE && data[0] != ESB_OTA_FW_INFO_TYPE) {
+		LEDGER_SOURCE_REASON(LEDGER_REFUSAL_CHANNEL);
+		k_mutex_unlock(&esb_radio_lock);
+		return -EAGAIN;
+	}
+	bool pre_is_ping = data[0] == ESB_PING_TYPE;
+	bool pre_is_raw = (data[0] >= 0x10 && data[0] <= 0x14);
+	bool pre_is_batch_raw = pre_is_raw && connection_get_data_collection_batch();
+	bool pre_is_batch_stream = pre_is_batch_raw
+		&& data[0] != ESB_RAW_META_TYPE && data[0] != ESB_RAW_CAL_TYPE;
+	bool pre_no_ack = no_ack || pre_is_batch_stream || tdma_profile_get();
+	bool pre_tdma = tdma_is_enabled();
+	bool pre_guarded_noack = pre_no_ack && !pre_is_raw && pre_tdma;
+	bool pre_admission_checks_grant = pre_guarded_noack && tdma_profile_get();
+	if ((layout_stale || (!pre_admission_checks_grant && !esb_layout_granted()))
+	    && !esb_ota_is_active() && !pre_is_ping && data[0] != ESB_OTA_FW_INFO_TYPE) {
+		LEDGER_SOURCE_REASON(LEDGER_REFUSAL_LAYOUT);
+		k_mutex_unlock(&esb_radio_lock);
+		return -EAGAIN;
+	}
+	static uint32_t hfxo_lead_ticks = 66U; /* ~2.0 ms initial conservative lead */
+	static uint32_t hfxo_max_start_ticks;
+	static uint8_t hfxo_start_samples;
+	bool can_presleep = (pre_is_batch_raw || (pre_no_ack && !pre_is_raw))
+		&& !pre_is_ping && atomic_get(&tx_clock_users) == 0 && !tdma_profile_get();
+	if (can_presleep) {
+#if CONFIG_CONNECTION_TDMA
+		if (pre_tdma) {
+			enum tdma_presleep_result pre = tdma_presleep_for_slot((uint8_t)data_length, hfxo_lead_ticks);
+			if (pre == TDMA_PRESLEEP_DEFER) {
+				direct_fail[0]++;
+				LEDGER_SOURCE_REASON(LEDGER_REFUSAL_ADMISSION);
+				if (esb_is_idle() && esb_conn_state != ESB_ST_PAIRING && !connection_get_data_collection()) {
+					clocks_stop();
+				}
+				k_mutex_unlock(&esb_radio_lock);
+				return -EAGAIN;
+			}
+		} else
+#endif
+		{
+			uint32_t jitter_us = (k_cycle_get_32() & 0x3FF) % 1000;
+			if (jitter_us > 100) {
+				k_usleep(jitter_us);
+			}
+			jitter_done = true;
+		}
+	}
+#endif
 	atomic_inc(&tx_clock_users);
 	/* The reference prevents clocks_stop while the existing HFXO is used. */
+#if !defined(CONFIG_SOC_SERIES_NRF54L) && !IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH)
+	bool cold_start = !clock_status;
+	uint64_t start_ticks = cold_start ? k_uptime_ticks() : 0;
+#endif
 	int err = clock_status ? 0 : clocks_start();
+#if !defined(CONFIG_SOC_SERIES_NRF54L) && !IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH)
+	if (err == 0 && cold_start) {
+		uint64_t elapsed = net_ticks_from_kernel64(k_uptime_ticks() - start_ticks);
+		if (elapsed > 66U) {
+			elapsed = 66U;
+		}
+		if ((uint32_t)elapsed > hfxo_max_start_ticks) {
+			hfxo_max_start_ticks = (uint32_t)elapsed;
+		}
+		if (hfxo_start_samples < 8U) {
+			hfxo_start_samples++;
+		}
+		if (hfxo_start_samples >= 8U) {
+			uint32_t adapted = hfxo_max_start_ticks + 6U;
+			if (adapted < 16U) {
+				adapted = 16U;
+			}
+			hfxo_lead_ticks = adapted < 66U ? adapted : 66U;
+		}
+	}
+#endif
 #ifdef CONFIG_RELAY_LEDGER_TIMING
 	ledger_source_setup_cycles = relay_cycle_now();
 	ledger_source_wait_cycles = ledger_source_final_cycles = ledger_source_start_cycles = 0;
 #endif
 
 	if (err == 0) {
+		esb_pre_jitter_done = jitter_done;
 		err = esb_write_clocked(data, no_ack, data_length, false);
+		esb_pre_jitter_done = false;
 		/* Reporting can log and must run after the guarded submission. */
 		esb_write_rate_tick();
 	}
@@ -4403,15 +4506,35 @@ int esb_write_relay(void)
  * Returns true while ordinary producer work must yield to rendezvous. */
 bool esb_channel_search_poll(bool blocked)
 {
-	/* A joiner's staging may already have promoted in the sensor thread.
-	 * The private fast path must not strand channel proof or a retune. */
-	if (!pair_provisional && !channel_wait_normal && !channel_search
-	    && !atomic_get(&channel_found) && !atomic_get(&channel_redirect_pending)
-	    && tdma_profile_get()) {
-		return false;
-	}
 	static int64_t ping_warning_at;
 	static uint32_t ping_warning_session;
+
+	/* A joiner's staging may already have promoted in the sensor thread.
+	 * The fast path must not strand channel proof, a retune, or capture release. */
+	if (!pair_provisional && !channel_wait_normal && !channel_search
+	    && !atomic_get(&channel_found) && !atomic_get(&channel_redirect_pending)) {
+		if (tdma_profile_get()) {
+			return false;
+		}
+		if (esb_initialized && esb_conn_state != ESB_ST_PAIRING && !blocked
+		    && !esb_ota_is_active() && atomic_get(&ota_rx_head) == atomic_get(&ota_rx_tail)
+		    && ping_warning_at == 0
+#if defined(CONFIG_CONNECTION_RELAY)
+		    && !atomic_get(&capture_rx_acquired)
+#endif
+		) {
+			unsigned age_key = irq_lock();
+			int64_t now_fast = k_uptime_get();
+			uint32_t lost_ms = (uint32_t)((uint32_t)now_fast - own_pong_time);
+			struct link_inputs link = esb_link_inputs_locked((uint32_t)now_fast);
+			irq_unlock(age_key);
+			bool keep_channel = IS_ENABLED(CONFIG_CONNECTION_RELAY)
+				? link_classify(&link) != LINK_LOST : ping_failures < 3 && lost_ms < 4500;
+			if (keep_channel) {
+				return false;
+			}
+		}
+	}
 
 	k_mutex_lock(&esb_radio_lock, K_FOREVER);
 	if (pair_provisional && k_uptime_get() >= pair_confirm_deadline) {
@@ -4433,6 +4556,7 @@ bool esb_channel_search_poll(bool blocked)
 	unsigned capture_key = irq_lock();
 	if (!raw_rx_active && !tdma_profile_get()) {
 		radio_capture_rx_release();
+		atomic_clear(&capture_rx_acquired);
 	}
 	irq_unlock(capture_key);
 #endif

@@ -23,6 +23,8 @@ static atomic_t channel_heard, channel_found, channel_redirect_pending;
 static bool channel_confirm_capable, channel_legacy_peer, channel_confirmed, ping_channel_confirm_sent;
 static bool esb_ota_is_active(void) { return false; }
 static void esb_ota_request_abort(void) { assert(false); }
+static void connection_signal_wake(void) {}
+static void connection_request_info_burst(void) {}
 static uint8_t ping_ctr_sent;
 static uint32_t own_pong_time;
 static bool own_pong_seen;

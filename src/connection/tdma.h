@@ -87,6 +87,17 @@ void tdma_init(uint8_t tracker_id);
 bool tdma_wait_for_slot(uint8_t payload_length);
 bool tdma_admit_stream_source(uint8_t payload_length);
 
+/** Pre-sleep result before starting HFXO for a Profile 0 data slot. */
+enum tdma_presleep_result {
+	TDMA_PRESLEEP_READY = 0,
+	TDMA_PRESLEEP_DEFER,
+	TDMA_PRESLEEP_BYPASS,
+};
+
+/** Sleep until lead_ticks before the next eligible Profile 0 own slot without
+ * mutating admission state, so HFXO can stay off across the wait. */
+enum tdma_presleep_result tdma_presleep_for_slot(uint8_t payload_length, uint32_t lead_ticks);
+
 /** Result of attempting the current deterministic guarded PING window. */
 enum tdma_ping_admission {
 	TDMA_PING_UNAVAILABLE,

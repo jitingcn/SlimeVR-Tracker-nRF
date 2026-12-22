@@ -36,6 +36,7 @@ static int connection_request_raw_retransmit(uint16_t sequence)
 #define OTA_RX_QUEUE_SIZE 16
 static struct { uint8_t data[64], length; } ota_rx_queue[OTA_RX_QUEUE_SIZE];
 static atomic_t ota_rx_head, ota_rx_tail;
+static void connection_signal_wake(void) {}
 #define main enabled_regression_main
 #include "test_commands.c"
 #undef main
