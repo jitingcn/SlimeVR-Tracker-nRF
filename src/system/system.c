@@ -975,13 +975,18 @@ int sys_write(uint16_t id, void *retained_ptr, const void *data, size_t len)
 
 void sys_read(uint16_t id, void *data, size_t len)
 {
+	(void)sys_read_status(id, data, len);
+}
+
+int sys_read_status(uint16_t id, void *data, size_t len)
+{
 	k_mutex_lock(&sys_storage_lock, K_FOREVER);
 	memset(data, 0, len);
 
 	if (!sys_nvs_init()) {
 		LOG_ERR("sys_read: NVS init failed, cannot read ID %d", id);
 		k_mutex_unlock(&sys_storage_lock);
-		return;
+		return -EIO;
 	}
 	int err = nvs_read(&fs, id, data, len);
 	if (err < 0) {
@@ -993,12 +998,13 @@ void sys_read(uint16_t id, void *data, size_t len)
 			LOG_WRN("Read data set to zero");
 		}
 		k_mutex_unlock(&sys_storage_lock);
-		return;
+		return err;
 	}
 	if ((size_t)err < len) {
 		LOG_WRN("Short NVS read for ID %d: got %d bytes, expected %zu", id, err, len);
 	}
 	k_mutex_unlock(&sys_storage_lock);
+	return 0;
 }
 
 int sys_clear(void)

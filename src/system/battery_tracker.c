@@ -18,6 +18,17 @@ enum battery_cache_valid {
 
 static K_MUTEX_DEFINE(battery_tracker_lock);
 static uint8_t valid_cache_mask = 0; // track when data should be recalculated
+static uint64_t interval_avg_cache[19];
+static uint32_t interval_avg_valid_mask = 0;
+
+static inline unsigned pptt_abs(int32_t v)
+{
+	return (unsigned)(v < 0 ? -v : v);
+}
+
+#define PPTT_SIGN(v) ((v) < 0 ? "-" : "")
+#define PPTT_INT(v) (pptt_abs(v) / 100u)
+#define PPTT_FRAC(v) (pptt_abs(v) % 100u)
 
 // #define DEBUG true
 
@@ -133,11 +144,22 @@ static int32_t get_interval_span(uint8_t i)
 
 static uint64_t cb_runtime_avg(uint8_t i, uint64_t *out)
 {
-	struct battery_tracker_interval interval = {0};
-	sys_read(BATT_STATS_INTERVAL_0 + i, &interval, sizeof(interval));
-	if (interval.cycles == 0)
+	if (i >= ARRAY_SIZE(interval_avg_cache))
 		return 0;
-	*out = interval.runtime / interval.cycles;
+	if (!(interval_avg_valid_mask & (1U << i)))
+	{
+		struct battery_tracker_interval interval = {0};
+		int err = sys_read_status(BATT_STATS_INTERVAL_0 + i, &interval, sizeof(interval));
+		uint64_t avg = interval.cycles ? interval.runtime / interval.cycles : 0;
+		if (err == 0 || err == -ENOENT)
+		{
+			interval_avg_cache[i] = avg;
+			interval_avg_valid_mask |= (1U << i);
+		}
+		*out = avg;
+		return avg;
+	}
+	*out = interval_avg_cache[i];
 	return *out;
 }
 
@@ -166,6 +188,7 @@ static uint64_t extrapolate_runtime(uint64_t (*cb)(uint8_t, uint64_t *),
 {
 	uint64_t known_sum = 0;
 	uint64_t known_span_sum = 0;
+	uint64_t missing_span_sum = 0;
 
 	for (uint8_t i = 0; i < 19; i++)
 	{
@@ -173,27 +196,34 @@ static uint64_t extrapolate_runtime(uint64_t (*cb)(uint8_t, uint64_t *),
 			continue;
 
 		uint64_t val = 0;
+		uint64_t span = (uint64_t)get_interval_span(i);
 		if (cb(i, &val) == 0)
+		{
+			missing_span_sum += span;
 			continue;
+		}
 
 		known_sum += val;
-		known_span_sum += get_interval_span(i);
+		known_span_sum += span;
 	}
 
 	uint64_t rate = 0;
 	if (known_span_sum > 0)
 		rate = known_sum / known_span_sum;
 
-	if (rate == 0)
+	if (rate == 0 && mask != 0)
 	{
-		uint64_t all_sum = 0, all_span = 0;
+		uint64_t all_sum = known_sum;
+		uint64_t all_span = known_span_sum;
 		for (uint8_t i = 0; i < 19; i++)
 		{
+			if (mask & (1U << i))
+				continue;
 			uint64_t val = 0;
 			if (cb(i, &val) == 0)
 				continue;
 			all_sum += val;
-			all_span += get_interval_span(i);
+			all_span += (uint64_t)get_interval_span(i);
 		}
 		if (all_span > 0)
 			rate = all_sum / all_span;
@@ -202,20 +232,7 @@ static uint64_t extrapolate_runtime(uint64_t (*cb)(uint8_t, uint64_t *),
 	if (rate == 0)
 		return 0;
 
-	uint64_t total = known_sum;
-	for (uint8_t i = 0; i < 19; i++)
-	{
-		if (mask && !(mask & (1U << i)))
-			continue;
-
-		uint64_t val = 0;
-		if (cb(i, &val) > 0)
-			continue;
-
-		total += rate * get_interval_span(i);
-	}
-
-	return total;
+	return known_sum + rate * missing_span_sum;
 }
 
 static uint64_t extrapolate_interval_runtime(uint64_t (*cb)(uint8_t, uint64_t *),
@@ -238,7 +255,10 @@ static void update_statistics(void)
 	tracker.last_battery_runtime = retained->battery_runtime_sum;
 
 	sys_write(BATT_STATS_LAST_RUN_ID, NULL, &tracker, sizeof(tracker));
-	LOG_DBG("Discharge: %6.2f%% -> %5.2f%%, %llu us", (double)tracker.last_max_battery_pptt / 100.0, (double)tracker.last_min_battery_pptt / 100.0, k_ticks_to_us_floor64(tracker.last_battery_runtime));
+	LOG_DBG("Discharge: %s%u.%02u%% -> %s%u.%02u%%, %llu us",
+		PPTT_SIGN(tracker.last_max_battery_pptt), PPTT_INT(tracker.last_max_battery_pptt), PPTT_FRAC(tracker.last_max_battery_pptt),
+		PPTT_SIGN(tracker.last_min_battery_pptt), PPTT_INT(tracker.last_min_battery_pptt), PPTT_FRAC(tracker.last_min_battery_pptt),
+		k_ticks_to_us_floor64(tracker.last_battery_runtime));
 }
 
 static void update_runtime(void)
@@ -261,11 +281,15 @@ static void reset_tracker(int16_t pptt)
 	int32_t saved_pptt = ((int32_t)pptt + 499) / 500 * 500;
 	retained->battery_pptt_saved = (int16_t)saved_pptt;
 	if (pptt >= 0)
-		LOG_INF("Reset battery tracker: start=%.2f%%, saved=%.2f%%, first interval below %.2f%%, valid below %.2f%%",
-			(double)pptt / 100.0,
-			(double)retained->battery_pptt_saved / 100.0,
-			(double)(retained->battery_pptt_saved - 500) / 100.0,
-			(double)(pptt - 800) / 100.0);
+	{
+		int32_t first_below = (int32_t)retained->battery_pptt_saved - 500;
+		int32_t valid_below = (int32_t)pptt - 800;
+		LOG_INF("Reset battery tracker: start=%s%u.%02u%%, saved=%s%u.%02u%%, first interval below %s%u.%02u%%, valid below %s%u.%02u%%",
+			PPTT_SIGN(pptt), PPTT_INT(pptt), PPTT_FRAC(pptt),
+			PPTT_SIGN(retained->battery_pptt_saved), PPTT_INT(retained->battery_pptt_saved), PPTT_FRAC(retained->battery_pptt_saved),
+			PPTT_SIGN(first_below), PPTT_INT(first_below), PPTT_FRAC(first_below),
+			PPTT_SIGN(valid_below), PPTT_INT(valid_below), PPTT_FRAC(valid_below));
+	}
 	else
 		LOG_DBG("Reset battery tracker");
 }
@@ -275,6 +299,11 @@ static bool write_interval(uint8_t interval_id, uint64_t runtime)
 	struct battery_tracker_interval interval = {0};
 	sys_read(BATT_STATS_INTERVAL_0 + interval_id, &interval, sizeof(interval));
 
+	if (interval.cycles == UINT16_MAX)
+	{
+		interval.runtime /= 2;
+		interval.cycles /= 2;
+	}
 	interval.cycles++;
 	interval.runtime += runtime;
 	if (runtime < interval.runtime_min || interval.runtime_min == 0)
@@ -288,6 +317,11 @@ static bool write_interval(uint8_t interval_id, uint64_t runtime)
 		return false;
 	}
 	valid_cache_mask = 0; // invalidate all
+	if (interval_id < ARRAY_SIZE(interval_avg_cache))
+	{
+		interval_avg_cache[interval_id] = interval.runtime / interval.cycles;
+		interval_avg_valid_mask |= (1U << interval_id);
+	}
 	LOG_INF("Interval %u saved: %u cycles, %llu us total (current: %llu us, min: %llu us, max: %llu us)",
 		interval_id, interval.cycles, k_ticks_to_us_floor64(interval.runtime),
 		k_ticks_to_us_floor64(runtime), k_ticks_to_us_floor64(interval.runtime_min), k_ticks_to_us_floor64(interval.runtime_max));
@@ -402,7 +436,6 @@ static void update_curve(void)
 {
 	// Only the power thread reaches this function (including shutdown paths).
 	// Keep its bounded scratch off the 1024-byte power stack.
-	static uint64_t intervals[19];
 	static int16_t curve[18];
 	uint64_t curve_runtime = 0;
 
@@ -410,18 +443,18 @@ static void update_curve(void)
 	int32_t last_valid = -1;
 	uint8_t valid_intervals = 0;
 
-	// read intervals
+	// read intervals and refresh the average cache
 	for (uint8_t i = 0; i < 19; i++)
 	{
 		struct battery_tracker_interval interval = {0};
-		sys_read(BATT_STATS_INTERVAL_0 + i, &interval, sizeof(interval));
+		int err = sys_read_status(BATT_STATS_INTERVAL_0 + i, &interval, sizeof(interval));
 #if DEBUG
 		LOG_DBG("Interval %u: %u cycles, %llu us", i, interval.cycles, k_ticks_to_us_floor64(interval.runtime));
 #endif
+		uint64_t interval_runtime = 0;
 		if (interval.cycles > 0)
 		{
-			uint64_t interval_runtime = interval.runtime / interval.cycles;
-			intervals[i] = interval_runtime;
+			interval_runtime = interval.runtime / interval.cycles;
 			curve_runtime += interval_runtime;
 			if (first_valid < 0)
 				first_valid = i;
@@ -429,9 +462,14 @@ static void update_curve(void)
 			valid_intervals++;
 			// the valid intervals should be continuous, if there is a gap the average is used instead
 		}
+		interval_avg_cache[i] = interval_runtime;
+		if (err == 0 || err == -ENOENT)
+		{
+			interval_avg_valid_mask |= (1U << i);
+		}
 		else
 		{
-			intervals[i] = 0;
+			interval_avg_valid_mask &= ~(1U << i);
 		}
 	}
 
@@ -459,17 +497,21 @@ static void update_curve(void)
 	uint64_t runtime = 0;
 	for (int32_t i = first_valid; i < last_valid; i++)
 	{
-		runtime += intervals[i] ? intervals[i] : average_runtime;
+		runtime += interval_avg_cache[i] ? interval_avg_cache[i] : average_runtime;
 		int32_t curve_point = (int32_t)(runtime * (uint64_t)cal_span / curve_runtime) + lo_cal;
 		curve[i] = (int16_t)curve_point;
 #if DEBUG
-		LOG_DBG("Map %5.2f%% -> %5.2f%%, %llu us", (i + 1) * 5.0, (double)curve[i] / 100.0, k_ticks_to_us_floor64(intervals[i]));
+		LOG_DBG("Map %u%% -> %s%u.%02u%%, %llu us", (unsigned)(i + 1) * 5u,
+			PPTT_SIGN(curve[i]), PPTT_INT(curve[i]), PPTT_FRAC(curve[i]),
+			k_ticks_to_us_floor64(interval_avg_cache[i]));
 #endif
 	}
 
 	sys_write(BATT_STATS_CURVE_ID, retained->battery_pptt_curve, curve, sizeof(curve));
 	// sys_write updates the retained curve even if flash persistence fails.
-	valid_cache_mask &= (uint8_t)~(BATTERY_CACHE_REMAINING_TIME_ESTIMATE | BATTERY_CACHE_CALIBRATED_PPTT);
+	valid_cache_mask &= (uint8_t)~(
+		BATTERY_CACHE_RUNTIME_ESTIMATE | BATTERY_CACHE_REMAINING_TIME_ESTIMATE | BATTERY_CACHE_CALIBRATED_PPTT
+	);
 }
 
 static int16_t apply_curve(int16_t pptt)
@@ -544,8 +586,8 @@ static bool startup_soc_rebound(int16_t pptt, bool plugged, int16_t *filtered_pp
 int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_pptt, bool plugged)
 {
 	k_mutex_lock(&battery_tracker_lock, K_FOREVER);
-	LOG_DBG("sys_update_battery_tracker: pptt=%.2f%%, plugged=%d, tracker_valid=%d",
-		(double)pptt / 100.0, plugged, is_tracker_valid());
+	LOG_DBG("sys_update_battery_tracker: pptt=%s%u.%02u%%, plugged=%d, tracker_valid=%d",
+		PPTT_SIGN(pptt), PPTT_INT(pptt), PPTT_FRAC(pptt), plugged, is_tracker_valid());
 
 	if (plugged)
 	{
@@ -594,7 +636,7 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 	else if (!is_tracker_valid())
 	{
 		// Unplugged with invalid/uninitialized tracker - initialize it
-		LOG_INF("Tracker initialized: %.2f%%", (double)pptt / 100.0);
+		LOG_INF("Tracker initialized: %s%u.%02u%%", PPTT_SIGN(pptt), PPTT_INT(pptt), PPTT_FRAC(pptt));
 		reset_tracker(pptt);
 	}
 	else if (rebound)
@@ -612,7 +654,9 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 		{
 			if (confirm_anomaly(BATTERY_ANOMALY_DROP, now))
 			{
-				LOG_WRN("Unaccounted change to battery SOC: %.2f%% (min) -> %.2f%%", (double)retained->min_battery_pptt / 100.0, (double)pptt / 100.0);
+				LOG_WRN("Unaccounted change to battery SOC: %s%u.%02u%% (min) -> %s%u.%02u%%",
+					PPTT_SIGN(retained->min_battery_pptt), PPTT_INT(retained->min_battery_pptt), PPTT_FRAC(retained->min_battery_pptt),
+					PPTT_SIGN(pptt), PPTT_INT(pptt), PPTT_FRAC(pptt));
 				update_statistics();
 				reset_tracker(pptt);
 			}
@@ -625,7 +669,9 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 		{
 			if (confirm_anomaly(BATTERY_ANOMALY_REBOUND, now))
 			{
-				LOG_ERR("Abnormal change to battery SOC: %.2f%% (min) -> %.2f%%", (double)retained->min_battery_pptt / 100.0, (double)pptt / 100.0);
+				LOG_ERR("Abnormal change to battery SOC: %s%u.%02u%% (min) -> %s%u.%02u%%",
+					PPTT_SIGN(retained->min_battery_pptt), PPTT_INT(retained->min_battery_pptt), PPTT_FRAC(retained->min_battery_pptt),
+					PPTT_SIGN(pptt), PPTT_INT(pptt), PPTT_FRAC(pptt));
 				update_statistics();
 				reset_tracker(pptt);
 				update_curve(); // it is also possible for a device to have no usable charge indicators
@@ -641,7 +687,15 @@ int16_t sys_update_filtered_battery_tracker(int16_t pptt, int16_t unhysteretic_p
 		{
 			clear_pending_anomaly();
 			uint64_t delta = k_ticks_to_us_floor64(now - last_saved_time);
-			LOG_INF("Rapid SOC change: %.2f%%/min (%.2f%% -> %.2f%% in %llu us)", (double)(pptt - last_saved_pptt) / 100.0 / ((double)delta / 60000000), (double)last_saved_pptt / 100.0, (double)pptt / 100.0, delta);
+			int64_t rate_num = (int64_t)(pptt - last_saved_pptt) * 60000000LL;
+			bool rate_neg = rate_num < 0;
+			uint64_t rate_abs = rate_neg ? (uint64_t)(-rate_num) : (uint64_t)rate_num;
+			uint64_t rate_mag = delta > 0 ? (rate_abs + delta / 2u) / delta : 0;
+			LOG_INF("Rapid SOC change: %s%llu.%02u%%/min (%s%u.%02u%% -> %s%u.%02u%% in %llu us)",
+				rate_neg && rate_mag > 0 ? "-" : "",
+				(unsigned long long)(rate_mag / 100u), (unsigned)(rate_mag % 100u),
+				PPTT_SIGN(last_saved_pptt), PPTT_INT(last_saved_pptt), PPTT_FRAC(last_saved_pptt),
+				PPTT_SIGN(pptt), PPTT_INT(pptt), PPTT_FRAC(pptt), delta);
 			update_statistics();
 			reset_tracker(pptt);
 			last_saved_pptt = pptt; // reset saved pptt
@@ -783,8 +837,8 @@ static uint64_t get_remaining_time_estimate(void)
 		result += interval_runtime * partial_pptt / 500;
 	}
 
-	LOG_DBG("Remaining: raw=%.2f%%, full_intervals=%u, %llu us",
-		(double)pptt / 100.0, full_intervals,
+	LOG_DBG("Remaining: raw=%s%u.%02u%%, full_intervals=%u, %llu us",
+		PPTT_SIGN(pptt), PPTT_INT(pptt), PPTT_FRAC(pptt), full_intervals,
 		k_ticks_to_us_floor64(result));
 
 	valid_cache_mask |= BATTERY_CACHE_REMAINING_TIME_ESTIMATE;
@@ -906,6 +960,7 @@ uint64_t sys_get_last_cycle_runtime(void)
 static void invalidate_tracker_history(void)
 {
 	valid_cache_mask = 0;
+	interval_avg_valid_mask = 0;
 	last_unplugged_runtime = 0;
 	last_saved_pptt = -1;
 	clear_pending_anomaly();
@@ -980,17 +1035,17 @@ void sys_print_battery_tracker_debug(void)
 	if (!battery_pptt_is_valid(max_pptt))
 		printk("  max_battery_pptt: INVALID (%d)\n", max_pptt);
 	else
-		printk("  max_battery_pptt: %.2f%%\n", (double)max_pptt / 100.0);
+		printk("  max_battery_pptt: %s%u.%02u%%\n", PPTT_SIGN(max_pptt), PPTT_INT(max_pptt), PPTT_FRAC(max_pptt));
 
 	if (!battery_pptt_is_valid(min_pptt))
 		printk("  min_battery_pptt: INVALID (%d)\n", min_pptt);
 	else
-		printk("  min_battery_pptt: %.2f%%\n", (double)min_pptt / 100.0);
+		printk("  min_battery_pptt: %s%u.%02u%%\n", PPTT_SIGN(min_pptt), PPTT_INT(min_pptt), PPTT_FRAC(min_pptt));
 
 	if (!battery_pptt_is_valid(saved_pptt))
 		printk("  battery_pptt_saved: INVALID (%d)\n", saved_pptt);
 	else
-		printk("  battery_pptt_saved: %.2f%%\n", (double)saved_pptt / 100.0);
+		printk("  battery_pptt_saved: %s%u.%02u%%\n", PPTT_SIGN(saved_pptt), PPTT_INT(saved_pptt), PPTT_FRAC(saved_pptt));
 
 	printk("  battery_runtime_sum: %llu us\n", k_ticks_to_us_floor64(runtime_sum));
 	if (runtime_saved == UINT64_MAX)
@@ -999,10 +1054,14 @@ void sys_print_battery_tracker_debug(void)
 		printk("  battery_runtime_saved: %llu us\n", k_ticks_to_us_floor64(runtime_saved));
 
 	printk("\nCurrent session:\n");
-	printk("  last_unplugged_pptt: %.2f%%\n", (double)unplugged_pptt / 100.0);
+	printk("  last_unplugged_pptt: %s%u.%02u%%\n", PPTT_SIGN(unplugged_pptt), PPTT_INT(unplugged_pptt), PPTT_FRAC(unplugged_pptt));
 
 	if (runtime_saved == UINT64_MAX)
-		printk("  Waiting for next interval start at: %.2f%%\n", (double)(saved_pptt - 500) / 100.0);
+	{
+		int32_t wait_pptt = (int32_t)saved_pptt - 500;
+		printk("  Waiting for next interval start at: %s%u.%02u%%\n",
+			PPTT_SIGN(wait_pptt), PPTT_INT(wait_pptt), PPTT_FRAC(wait_pptt));
+	}
 	else if (valid)
 	{
 		// Calculate current interval progress
@@ -1013,9 +1072,9 @@ void sys_print_battery_tracker_debug(void)
 		// Show what's needed to record next interval
 		int32_t next_interval_pptt = (int32_t)saved_pptt - 500;
 		int32_t valid_below_pptt = (int32_t)max_pptt - 800;
-		printk("  next_interval triggers at: %.2f%% (valid if <= %.2f%%)\n",
-			(double)next_interval_pptt / 100.0,
-			(double)valid_below_pptt / 100.0);
+		printk("  next_interval triggers at: %s%u.%02u%% (valid if <= %s%u.%02u%%)\n",
+			PPTT_SIGN(next_interval_pptt), PPTT_INT(next_interval_pptt), PPTT_FRAC(next_interval_pptt),
+			PPTT_SIGN(valid_below_pptt), PPTT_INT(valid_below_pptt), PPTT_FRAC(valid_below_pptt));
 	}
 
 	printk("\nInterval data from NVS:\n");
@@ -1024,8 +1083,8 @@ void sys_print_battery_tracker_debug(void)
 	{
 		if (cycles[i] > 0)
 		{
-			printk("  Interval %u (%.0f%%-%.0f%%): %u cycles, avg %llu us\n",
-				i, (double)(i + 1) * 5.0, (double)i * 5.0,
+			printk("  Interval %u (%u%%-%u%%): %u cycles, avg %llu us\n",
+				i, (unsigned)(i + 1) * 5u, (unsigned)i * 5u,
 				cycles[i], k_ticks_to_us_floor64(averages[i]));
 			valid_count++;
 		}
@@ -1041,8 +1100,8 @@ void sys_print_battery_tracker_debug(void)
 	{
 		bool learned = curve[i] > 0;
 		int32_t point = learned ? curve[i] : default_battery_pptt_curve[i];
-		printk("  %.0f%% -> %.2f%%%s\n", (double)(i + 1) * 5.0,
-			(double)point / 100.0, learned ? "" : " (default)");
+		printk("  %u%% -> %s%u.%02u%%%s\n", (unsigned)(i + 1) * 5u,
+			PPTT_SIGN(point), PPTT_INT(point), PPTT_FRAC(point), learned ? "" : " (default)");
 		if (learned)
 			has_curve = true;
 	}

@@ -113,7 +113,9 @@ static bool update_battery(int16_t battery_pptt)
 		if (samples < BATTERY_MIN_SAMPLES || battery_pptt == 0)
 		{
 			if (!device_plugged)
-				LOG_INF("Change to battery SOC: %5.2f%% -> %5.2f%%", (double)average_pptt / 100.0, (double)battery_pptt / 100.0);
+				LOG_INF("Change to battery SOC: %u.%02u%% -> %u.%02u%%",
+					(unsigned)average_pptt / 100u, (unsigned)average_pptt % 100u,
+					(unsigned)battery_pptt / 100u, (unsigned)battery_pptt % 100u);
 			memset(last_pptt, -1, sizeof(last_pptt)); // reset array
 			last_pptt_index = 0;
 			samples = 1;
@@ -123,7 +125,9 @@ static bool update_battery(int16_t battery_pptt)
 			&& ((battery_pptt > average_pptt) == (pending_jump_pptt > average_pptt)))
 		{
 			if (!device_plugged)
-				LOG_INF("Change to battery SOC: %5.2f%% -> %5.2f%%", (double)average_pptt / 100.0, (double)battery_pptt / 100.0);
+				LOG_INF("Change to battery SOC: %u.%02u%% -> %u.%02u%%",
+					(unsigned)average_pptt / 100u, (unsigned)average_pptt % 100u,
+					(unsigned)battery_pptt / 100u, (unsigned)battery_pptt % 100u);
 			memset(last_pptt, -1, sizeof(last_pptt)); // reset array
 			last_pptt[0] = pending_jump_pptt;
 			last_pptt_index = 1;

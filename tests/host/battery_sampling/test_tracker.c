@@ -61,10 +61,15 @@ static void k_mutex_unlock(struct k_mutex *mutex)
 }
 static unsigned char storage[21][64];
 static int write_error, write_calls;
-static void sys_read(uint16_t id, void *data, size_t len)
+static int sys_read_status(uint16_t id, void *data, size_t len)
 {
     assert(id < ARRAY_SIZE(storage) && len <= sizeof(storage[0]));
     memcpy(data, storage[id], len);
+    return 0;
+}
+static void sys_read(uint16_t id, void *data, size_t len)
+{
+    (void)sys_read_status(id, data, len);
 }
 static int sys_write(uint16_t id, void *retained_ptr, const void *data, size_t len)
 {
