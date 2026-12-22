@@ -45,8 +45,21 @@ config LOG_MAX_LEVEL
     depends on LOG
     default 4
     range 0 4
+config LOG_BUFFER_SIZE
+    int "Number of bytes dedicated for the logger internal buffer"
+    depends on LOG_MODE_DEFERRED
+    default 1024
+config UDC_DRIVER
+    bool "USB device controller driver"
+config USB_DEVICE_STACK_NEXT
+    bool "USB device stack"
+config USBD_HID_SUPPORT
+    bool "USB HID support"
+config UART_CONSOLE
+    bool "UART console"
 config UDC_BUF_POOL_SIZE
     int
+    depends on UDC_DRIVER
 choice USBD_LOG_LEVEL_CHOICE
     bool "USB log"
 config USBD_LOG_LEVEL_ERR
@@ -162,19 +175,34 @@ def main():
         assert "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION" not in defaults_text
         assert "#define CONFIG_LOG_SPEED 1" in defaults_text
         assert "#define CONFIG_LOG_MAX_LEVEL 4" in defaults_text
+        assert "#define CONFIG_LOG_BUFFER_SIZE 8192" in defaults_text
         nrf52833 = config("nrf52833-log-defaults", {"SOC_NRF52833": "y"}).read_text()
         assert "CONFIG_LOG_SPEED" not in nrf52833
         assert "#define CONFIG_LOG_MAX_LEVEL 3" in nrf52833
-        config("nrf52833-log-override", {"SOC_NRF52833": "y", "LOG_SPEED": "y", "LOG_MAX_LEVEL": 4})
+        assert "#define CONFIG_LOG_BUFFER_SIZE 4096" in nrf52833
+        config("nrf52833-log-override", {"SOC_NRF52833": "y", "LOG_SPEED": "y", "LOG_MAX_LEVEL": 4, "LOG_BUFFER_SIZE": 8192})
         log_off = config("log-disabled", {"LOG": "n"}).read_text()
         assert "CONFIG_LOG_SPEED" not in log_off
         assert "CONFIG_LOG_MAX_LEVEL" not in log_off
+        assert "CONFIG_LOG_BUFFER_SIZE" not in log_off
         non_deferred = config("log-non-deferred", {"LOG_MODE_DEFERRED": "n"}).read_text()
         assert "CONFIG_LOG_SPEED" not in non_deferred
         assert "#define CONFIG_LOG_MAX_LEVEL 4" in non_deferred
+        assert "CONFIG_LOG_BUFFER_SIZE" not in non_deferred
         non_deferred_833 = config("log-non-deferred-833", {"SOC_NRF52833": "y", "LOG_MODE_DEFERRED": "n"}).read_text()
         assert "CONFIG_LOG_SPEED" not in non_deferred_833
         assert "#define CONFIG_LOG_MAX_LEVEL 3" in non_deferred_833
+        assert "CONFIG_LOG_BUFFER_SIZE" not in non_deferred_833
+        udc_cdc = config("udc-cdc-pool", {"UDC_DRIVER": "y"}).read_text()
+        assert "#define CONFIG_UDC_BUF_POOL_SIZE 2048" in udc_cdc
+        udc_hid = config("udc-hid-pool", {
+            "UDC_DRIVER": "y",
+            "USB_DEVICE_STACK_NEXT": "y",
+            "USBD_HID_SUPPORT": "y",
+            "UART_CONSOLE": "y",
+            "CONNECTION_OVER_HID": "y",
+        }).read_text()
+        assert "#define CONFIG_UDC_BUF_POOL_SIZE 4096" in udc_hid
         frontend = config("log-frontend", {"LOG_FRONTEND": "y"}).read_text()
         assert "CONFIG_LOG_SPEED" not in frontend
         assert "#define CONFIG_LOG_MAX_LEVEL 4" in frontend

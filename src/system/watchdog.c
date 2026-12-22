@@ -284,6 +284,8 @@ uint8_t watchdog_get_ota_gpregret(void)
 }
 
 /* sys_retained_init (APPLICATION 90) validates the watchdog state first. */
+BUILD_ASSERT(CONFIG_TASK_WDT_CHANNELS >= WDT_CHANNEL_COUNT,
+	     "CONFIG_TASK_WDT_CHANNELS must cover all WDT_CHANNEL_* slots");
 SYS_INIT(watchdog_sys_init, APPLICATION, 99);
 
 int watchdog_register_thread(wdt_channel_id_t channel, uint32_t timeout_ms)

@@ -119,22 +119,15 @@ config LED_THREAD_STACK_SIZE
         omitted kernel/context costs; reserve headroom rather than fitting
         that lower bound into 512 bytes. GPIO/PWM retain the smaller budget.
 
-config USB_INIT_THREAD_STACK_SIZE
-    int "USB init thread stack size"
-    default 512
-    help
-        Stack size of the USB init thread. It registers the descriptors and
-        initializes the USB stack. Without HID it also enables the device;
-        with HID the USB control thread owns the enable/disable lifecycle.
-
 config USB_CTRL_THREAD_STACK_SIZE
     int "USB control thread stack size"
     default 1024 if CONNECTION_OVER_HID
-    default 512
+    default 640
     help
-        Stack size of the USB control thread, which services CDC line state
-        changes and the DFU touch window. With HID enabled it also performs
-        USB controller enable/disable after the submitting thread is idle.
+        Stack size of the USB control thread, which initializes the USB stack
+        and services CDC line state changes and the DFU touch window. With HID
+        enabled it also performs USB controller enable/disable after the
+        submitting thread is idle.
         The HID default matches the previous system-workqueue reservation.
 
 endmenu
@@ -738,7 +731,8 @@ config SLIMEVR_USB_DEVICE_MAX_POWER
 
 # Keep USB-only settings conditional for boards using a UART bridge instead.
 configdefault UDC_BUF_POOL_SIZE
-    default 4096 if UDC_DRIVER
+    default 4096 if UDC_DRIVER && CONNECTION_OVER_HID
+    default 2048 if UDC_DRIVER
 
 choice USBD_LOG_LEVEL_CHOICE
     depends on USB_DEVICE_STACK_NEXT && LOG
@@ -763,6 +757,11 @@ configdefault LOG_SPEED
 configdefault LOG_MAX_LEVEL
     default 3 if SOC_NRF52833
     default 4
+
+# Absorb multi-line sensor debug bursts on larger SoCs while saving 4 KiB SRAM on nRF52833.
+configdefault LOG_BUFFER_SIZE
+    default 4096 if SOC_NRF52833
+    default 8192
 
 config CLOCK_USE_LFXO
     bool "Use external low-frequency crystal oscillator (LFXO)"
