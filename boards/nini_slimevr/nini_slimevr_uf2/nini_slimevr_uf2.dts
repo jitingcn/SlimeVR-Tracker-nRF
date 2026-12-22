@@ -57,8 +57,9 @@
 		};
 	};
 
-	/* IMU clock: P0.02 outputs 32768 Hz from PWM0 channel 0. The application
-	 * enables PWM0 only when the selected IMU needs an external clock. */
+	/* IMU clock: P0.02 outputs 32768 Hz from PWM0 channel 0 when the
+	 * firmware enables the sensor clock. The LSM6DSV variant removes this
+	 * clock output because that IMU uses its internal oscillator. */
 	pwm0_default: pwm0_default {
 		group1 {
 			psels = <NRF_PSEL(PWM_OUT0, 0, 2)>;

@@ -1,0 +1,16 @@
+// Copyright (c) 2024 Nordic Semiconductor ASA
+// SPDX-License-Identifier: Apache-2.0
+
+// LSM6DSV variant of nini_slimevr_uf2.
+//
+// The LSM6DSV uses its internal oscillator and does not need the P0.02
+// 32.768 kHz clock output. Remove the pwmclock node and disable PWM0; the
+// rest of the board configuration is unchanged.
+
+#include "nini_slimevr_uf2.dts"
+
+/delete-node/ &pwmclock;
+
+&pwm0 {
+	status = "disabled";
+};
