@@ -582,8 +582,7 @@ def main():
     tcal_direction += runtime[runtime.index("static tcal_temp_direction_t tcal_current_direction"):
                               runtime.index("static struct {", runtime.index("static tcal_temp_direction_t tcal_current_direction"))]
     state = mag[mag.index("static atomic_t mag_collecting;"):mag.index("static void magneto_update_dir_range")]
-    constants = "\n".join(line for line in mag.splitlines() if line.startswith(("#define CALIB_", "#define MIN_ORIENTATION_", "#define THRESHOLD_ACC", "#define SAMPLES_PER_")))
-    constants += "\n" + next(line for line in imu.splitlines() if line.startswith("#define CALIB_MIN_POSES_FOR_PARTIAL"))
+    constants = "\n".join(line for line in imu.splitlines() if line.startswith(("#define CALIB_", "#define MIN_ORIENTATION_", "#define THRESHOLD_ACC", "#define SAMPLES_PER_")))
     source = "\n\n".join((
         PRELUDE, tcal_constants, tcal_direction, IMU_LEAVES,
         state, constants, "typedef struct { float x,y,z; } Vector3;",
@@ -601,7 +600,7 @@ def main():
         function(mag,"manual_finish"), function(mag,"manual_cancelled"),
         function(mag,"sensor_calibrate_mag"),
         worker,
-        function(bias,"isAccRest"), function(mag,"sensor_calibration_collect_accel_poses"),
+        function(bias,"isAccRest"), function(imu,"sensor_calibration_collect_accel_poses"),
         function(imu,"imu_step"), function(imu,"imu_failed"), function(imu,"imu_cancelled"),
         function(runtime,"sensor_tcal_assess_quality"), function(imu,"sensor_calibrate_imu"),
         function(imu,"sensor_calibrate_accel"), TESTS,

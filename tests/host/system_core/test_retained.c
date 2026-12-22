@@ -87,6 +87,9 @@ static int clear_result;
 static int wom_timeout_delay_ms;
 #if CONFIG_SENSOR_USE_TCAL
 static int warm_tcal_armed, warm_tcal_receipt_count;
+static void sensor_tcal_lock(void) {}
+static void sensor_tcal_unlock(void) {}
+static void sensor_tcal_refresh_model(void) {}
 static void tcal_accum_request_reset(void) {}
 #endif
 static int warm_dirty_count;

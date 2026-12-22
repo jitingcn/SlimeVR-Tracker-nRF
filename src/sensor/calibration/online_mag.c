@@ -54,18 +54,18 @@ static struct {
 	uint32_t summary_time, norm_count;
 	float field, dip, candidate_field, reference_norm, reference_dip;
 	float norm_mean, norm_var, dir_bias, center[3], last_dir[3], last_raw[3];
+	float validation_norm, validation_dip;
+	int replacement_error;
+	struct led_token replacement_feedback;
+	struct online_mag_diagnostics diagnostics;
 	uint16_t recent_count, admitted_since_fit;
 	uint16_t operation, cancelled_operation, replacement_operation;
 	uint8_t cancel_reason;
 	uint8_t updates, phase;
 	bool enabled, suspended, fitter, started, replace_pending, ref_pending;
 	bool trusted, dip_known, trial, unchanged, candidate_dip_known;
-	float validation_norm, validation_dip;
 	bool validation_dip_known;
-	struct led_token replacement_feedback;
 	bool replacement_applied, replacement_stored;
-	int replacement_error;
-	struct online_mag_diagnostics diagnostics;
 } online;
 static int online_config_storage_error; /* Serialized by the storage transaction. */
 

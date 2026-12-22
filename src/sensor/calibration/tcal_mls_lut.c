@@ -28,10 +28,6 @@
 #include <string.h>
 #include <zephyr/kernel.h>
 
-#if CONFIG_CMSIS_DSP
-#include <arm_math.h>
-#endif
-
 #include "tcal_mls_lut.h"
 
 #if CONFIG_SENSOR_USE_TCAL
@@ -114,12 +110,12 @@ static struct {
 	float bias[MLS_LUT_SIZE][3];
 	uint32_t computed[(MLS_LUT_SIZE + 31) / 32];
 	uint32_t version;                   // Model generation represented by the LUT
-	bool valid;                         // LUT has at least priority zone computed
+	int16_t build_next_idx;             // Next index to compute in background build
+	int16_t priority_idx_min;           // Priority zone minimum index
+	int16_t priority_idx_max;           // Priority zone maximum index
+	int16_t computed_count;             // Number of entries computed so far
 	MlsLutBuildState build_state;       // Current build state
-	int build_next_idx;                 // Next index to compute in background build
-	int priority_idx_min;               // Priority zone minimum index
-	int priority_idx_max;               // Priority zone maximum index
-	int computed_count;                 // Number of entries computed so far
+	bool valid;                         // LUT has at least priority zone computed
 } mls_lut;
 
 static bool sensor_tcal_lut_compute_entry(int idx);
@@ -148,6 +144,13 @@ static struct {
 	.slots = {{0}},
 	.generation = 0
 };
+
+static struct {
+	float temp;
+	float bias[3];
+	uint32_t generation;
+	bool valid;
+} curve_last;
 
 /**
  * Select the best cache slot to use for a new entry at the given temperature.
@@ -188,6 +191,7 @@ void sensor_tcal_cache_invalidate(void)
 	for (int i = 0; i < MLS_CACHE_SLOTS; i++) {
 		mls_cache.slots[i].valid = false;
 	}
+	curve_last.valid = false;
 	// Invalidate LUT and stop any incremental build in progress
 	mls_lut.version = model_generation;
 	mls_lut.valid = false;
@@ -276,17 +280,10 @@ static int sensor_tcal_mls_lookup_locked(float temp, float bias_out[3])
 		return -1; // Should not reach here
 	}
 
-	// Collect points and compute weights
-	// Using simple structure to hold point data with weights
-	typedef struct {
-		float temp;
-		float bias[3];
-		float weight;
-	} WeightedPoint;
-
-	// Online top-k selection: maintain only the best MLS_MAX_POINTS by weight
-	// This avoids large stack allocations while scanning all buffer entries
-	WeightedPoint points[MLS_MAX_POINTS];
+	// Online top-k selection: keep slot indices and weights on stack while
+	// holding tcal_mutex so retained->tempCalPoints stays stable.
+	uint16_t point_idx[MLS_MAX_POINTS];
+	float point_w[MLS_MAX_POINTS];
 	int point_count = 0;
 
 	float bandwidth_sq = MLS_BANDWIDTH * MLS_BANDWIDTH;
@@ -310,37 +307,33 @@ static int sensor_tcal_mls_lookup_locked(float temp, float bias_out[3])
 			continue;
 		}
 
-
 		if (point_count < MLS_MAX_POINTS) {
-			// Still filling the selection buffer
-			points[point_count].temp = point_temp;
-			points[point_count].weight = weight;
-			memcpy(points[point_count].bias, retained->tempCalPoints[i].bias, sizeof(float) * 3);
+			point_idx[point_count] = (uint16_t)i;
+			point_w[point_count] = weight;
 			point_count++;
 
 			// Update minimum tracking when buffer is full
 			if (point_count == MLS_MAX_POINTS) {
-				min_selected_weight = points[0].weight;
+				min_selected_weight = point_w[0];
 				min_selected_idx = 0;
 				for (int j = 1; j < MLS_MAX_POINTS; j++) {
-					if (points[j].weight < min_selected_weight) {
-						min_selected_weight = points[j].weight;
+					if (point_w[j] < min_selected_weight) {
+						min_selected_weight = point_w[j];
 						min_selected_idx = j;
 					}
 				}
 			}
 		} else if (weight > min_selected_weight) {
 			// Replace the weakest point in our selection
-			points[min_selected_idx].temp = point_temp;
-			points[min_selected_idx].weight = weight;
-			memcpy(points[min_selected_idx].bias, retained->tempCalPoints[i].bias, sizeof(float) * 3);
+			point_idx[min_selected_idx] = (uint16_t)i;
+			point_w[min_selected_idx] = weight;
 
 			// Find new minimum
-			min_selected_weight = points[0].weight;
+			min_selected_weight = point_w[0];
 			min_selected_idx = 0;
 			for (int j = 1; j < MLS_MAX_POINTS; j++) {
-				if (points[j].weight < min_selected_weight) {
-					min_selected_weight = points[j].weight;
+				if (point_w[j] < min_selected_weight) {
+					min_selected_weight = point_w[j];
 					min_selected_idx = j;
 				}
 			}
@@ -380,7 +373,8 @@ static int sensor_tcal_mls_lookup_locked(float temp, float bias_out[3])
 
 	// If only one point has significant weight, just return it
 	if (point_count == 1) {
-		memcpy(bias_out, points[0].bias, sizeof(float) * 3);
+		uint16_t idx0 = point_idx[0];
+		memcpy(bias_out, retained->tempCalPoints[idx0].bias, sizeof(float) * 3);
 
 		// Cache the exact query result
 		int slot = sensor_tcal_cache_select_slot(temp);
@@ -390,8 +384,8 @@ static int sensor_tcal_mls_lookup_locked(float temp, float bias_out[3])
 
 		LOG_DBG(
 			"T-Cal MLS: Single significant point at %.2fC (w=%.3f)",
-			(double)points[0].temp,
-			(double)points[0].weight
+			(double)retained->tempCalPoints[idx0].temp,
+			(double)point_w[0]
 		);
 		return 0;
 	}
@@ -424,15 +418,16 @@ static int sensor_tcal_mls_lookup_locked(float temp, float bias_out[3])
 	double sum_wdtb[3] = {0.0, 0.0, 0.0};
 
 	for (int i = 0; i < point_count; i++) {
-		double w = (double)points[i].weight;
-		double dt = (double)(points[i].temp - temp);
+		uint16_t idx = point_idx[i];
+		double w = (double)point_w[i];
+		double dt = (double)(retained->tempCalPoints[idx].temp - temp);
 
 		sum_w += w;
 		sum_wdt += w * dt;
 		sum_wdt2 += w * dt * dt;
 
 		for (int axis = 0; axis < 3; axis++) {
-			double b = (double)points[i].bias[axis];
+			double b = (double)retained->tempCalPoints[idx].bias[axis];
 			sum_wb[axis] += w * b;
 			sum_wdtb[axis] += w * dt * b;
 		}
@@ -620,10 +615,15 @@ bool sensor_tcal_build_lut_continue(void)
 // =============================================================================
 // Canonical Grid Lookup
 // =============================================================================
-static int sensor_tcal_grid_lookup_locked(float temp, float bias_out[3])
+int sensor_tcal_grid_lookup_locked(float temp, float bias_out[3])
 {
 	if (!v_finite(&temp, 1) || mls_lut.version != model_generation) {
 		return -1;  // LUT not available
+	}
+
+	if (curve_last.valid && curve_last.generation == model_generation && curve_last.temp == temp) {
+		memcpy(bias_out, curve_last.bias, sizeof(curve_last.bias));
+		return 0;
 	}
 
 	/* Outside configured LUT range: clamp to nearest edge entry (no slope run-away). */
@@ -632,64 +632,57 @@ static int sensor_tcal_grid_lookup_locked(float temp, float bias_out[3])
 			return -1;
 		}
 		memcpy(bias_out, mls_lut.bias[0], sizeof(mls_lut.bias[0]));
-		return 0;
-	}
-	if (temp > MLS_LUT_TEMP_MAX) {
+	} else if (temp > MLS_LUT_TEMP_MAX) {
 		int hi = MLS_LUT_SIZE - 1;
 		if (!sensor_tcal_lut_compute_entry(hi)) {
 			return -1;
 		}
 		memcpy(bias_out, mls_lut.bias[hi], sizeof(mls_lut.bias[hi]));
-		return 0;
+	} else {
+		// Normal interpolation within range
+		float fidx = MLS_LUT_TEMP_TO_IDX(temp);
+
+		// Get integer indices for interpolation
+		int idx_lo = (int)fidx;
+		int idx_hi = idx_lo + 1;
+
+		// Clamp indices to valid range (handle edge cases)
+		if (idx_lo < 0) {
+			idx_lo = 0;
+			idx_hi = 1;
+		}
+		if (idx_hi >= MLS_LUT_SIZE) {
+			idx_hi = MLS_LUT_SIZE - 1;
+			idx_lo = MLS_LUT_SIZE - 2;
+		}
+		if (idx_lo < 0) {
+			idx_lo = 0;
+		}
+
+		if (!sensor_tcal_lut_compute_entry(idx_lo) || !sensor_tcal_lut_compute_entry(idx_hi)) {
+			return -1;
+		}
+
+		// Linear interpolation
+		float frac = fidx - (float)idx_lo;
+		if (frac < 0.0f) {
+			frac = 0.0f;
+		} else if (frac > 1.0f) {
+			frac = 1.0f;
+		}
+
+		const float *bias_lo = mls_lut.bias[idx_lo];
+		const float *bias_hi = mls_lut.bias[idx_hi];
+
+		for (int axis = 0; axis < 3; axis++) {
+			bias_out[axis] = bias_lo[axis] + frac * (bias_hi[axis] - bias_lo[axis]);
+		}
 	}
 
-	// Normal interpolation within range
-	float fidx = MLS_LUT_TEMP_TO_IDX(temp);
-
-	// Get integer indices for interpolation
-	int idx_lo = (int)fidx;
-	int idx_hi = idx_lo + 1;
-
-	// Clamp indices to valid range (handle edge cases)
-	if (idx_lo < 0) {
-		idx_lo = 0;
-		idx_hi = 1;
-	}
-	if (idx_hi >= MLS_LUT_SIZE) {
-		idx_hi = MLS_LUT_SIZE - 1;
-		idx_lo = MLS_LUT_SIZE - 2;
-	}
-	if (idx_lo < 0) {
-		idx_lo = 0;
-	}
-
-	if (!sensor_tcal_lut_compute_entry(idx_lo) || !sensor_tcal_lut_compute_entry(idx_hi)) {
-		return -1;
-	}
-
-	// Linear interpolation
-	float frac = fidx - (float)idx_lo;
-	if (frac < 0.0f) {
-		frac = 0.0f;
-	} else if (frac > 1.0f) {
-		frac = 1.0f;
-	}
-
-	const float *bias_lo = mls_lut.bias[idx_lo];
-	const float *bias_hi = mls_lut.bias[idx_hi];
-
-#if CONFIG_CMSIS_DSP
-	// bias_out = bias_lo + frac * (bias_hi - bias_lo)
-	float diff[3];
-	arm_sub_f32(bias_hi, bias_lo, diff, 3);
-	arm_scale_f32(diff, frac, diff, 3);
-	arm_add_f32(bias_lo, diff, bias_out, 3);
-#else
-	for (int axis = 0; axis < 3; axis++) {
-		bias_out[axis] = bias_lo[axis] + frac * (bias_hi[axis] - bias_lo[axis]);
-	}
-#endif
-
+	curve_last.temp = temp;
+	memcpy(curve_last.bias, bias_out, sizeof(curve_last.bias));
+	curve_last.generation = model_generation;
+	curve_last.valid = true;
 	return 0;
 }
 

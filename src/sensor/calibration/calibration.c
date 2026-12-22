@@ -33,10 +33,6 @@
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/reboot.h>
 
-#if CONFIG_CMSIS_DSP
-#include <arm_math.h>
-#endif
-
 #include "bias_collect.h"
 #include "cal_mag.h"
 #include "cal_sample.h"
@@ -240,7 +236,7 @@ static uint16_t sens_cal_revolutions;
 // #define DEBUG true
 
 #if DEBUG
-LOG_MODULE_REGISTER(calibration, LOG_LEVEL_DBG);
+LOG_MODULE_REGISTER(calibration, LOG_LEVEL_INF);
 #else
 LOG_MODULE_REGISTER(calibration, LOG_LEVEL_INF);
 #endif
@@ -274,11 +270,7 @@ bool sensor_calibration_process_gyro(float g[3], float dt, float reference_delta
 	bool offset_calculated = false;
 
 	const bool auto_cal = sensor_tcal_get_auto_calibration();
-	bool curve_ready = sensor_tcal_curve_apply_ready();
-	float temp = NAN;
-	if (auto_cal || curve_ready || IS_ENABLED(CONFIG_SENSOR_TCAL_HEATED)) {
-		temp = sensor_get_current_imu_temperature();
-	}
+	float temp = sensor_get_current_imu_temperature();
 
 #if CONFIG_SENSOR_TCAL_HEATED
 	if (!sensor_tcal_heated_feed(g, temp) && auto_cal) {
@@ -289,14 +281,10 @@ bool sensor_calibration_process_gyro(float g[3], float dt, float reference_delta
 	}
 
 	sensor_tcal_lock();
-	curve_ready = sensor_tcal_curve_apply_ready();
-	/* Mode may have changed while collecting the raw sample. */
-	if (curve_ready && !v_finite(&temp, 1)) {
-		temp = sensor_get_current_imu_temperature();
-	}
+	bool curve_ready = sensor_tcal_curve_apply_ready_locked();
 	/* A canonical curve is independent of incremental LUT availability. */
 	if (curve_ready) {
-		offset_calculated = sensor_tcal_curve_lookup(temp, calculated_offset) == 0;
+		offset_calculated = sensor_tcal_grid_lookup_locked(temp, calculated_offset) == 0;
 	}
 
 	if (!offset_calculated) {
@@ -304,22 +292,14 @@ bool sensor_calibration_process_gyro(float g[3], float dt, float reference_delta
 	}
 
 	if (offset_calculated && retained->bootCalState.doffset_valid) {
-#if CONFIG_CMSIS_DSP
-		arm_add_f32(calculated_offset, retained->bootCalState.doffset, calculated_offset, 3);
-#else
 		for (int axis = 0; axis < 3; axis++) {
 			calculated_offset[axis] += retained->bootCalState.doffset[axis];
 		}
-#endif
 	}
 
-#if CONFIG_CMSIS_DSP
-	arm_sub_f32(g, calculated_offset, g, 3);
-#else
 	for (int i = 0; i < 3; i++) {
 		g[i] -= calculated_offset[i];
 	}
-#endif
 
 	uint32_t generation = sensor_tcal_reference_generation();
 	bool reset = sensor_tcal_take_bias_reset();

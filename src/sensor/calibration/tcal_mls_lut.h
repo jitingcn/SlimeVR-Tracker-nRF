@@ -62,6 +62,7 @@ int sensor_tcal_mls_lookup(float temp, float bias_out[3]);
  * subsequent lookups reuse them. Finite temperatures outside the grid clamp
  * to its endpoint values.
  */
+int sensor_tcal_grid_lookup_locked(float temp, float bias_out[3]);
 int sensor_tcal_curve_lookup(float temp, float bias_out[3]);
 /* Schedule only; background filling runs in the calibration worker. */
 void sensor_tcal_build_lut_priority(float current_temp);

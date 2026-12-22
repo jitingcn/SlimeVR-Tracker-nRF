@@ -64,7 +64,6 @@ void vqf_get_mag_ref(float *norm, float *dip);
 // - mag_*_t: seconds
 // - mag_*_norm: same unit as magnetometer input (depends on driver calibration)
 typedef struct {
-    bool rest_detected;
     float rest_deviations[2];  // [gyr, acc]
     float bias[3];             // °/s
     float bias_sigma;          // °/s
@@ -73,7 +72,6 @@ typedef struct {
     float delta;               // degrees
 
     // Magnetic disturbance / reference
-    bool mag_dist_detected;
     float mag_ref_norm;
     float mag_ref_dip;         // degrees
 
@@ -104,6 +102,9 @@ typedef struct {
     float rest_last_duration_s;    // duration of the most recent rest period (seconds)
     float uptime_s;                // total uptime since init (seconds)
 
+    // Kalman filter state (P diagonal, internal units: (0.01rad/s)^2)
+    float biasP[3];                // P[0,0], P[1,1], P[2,2]
+
     // Recent rest events log (circular, most recent last)
     #define VQF_REST_EVENT_LOG_SIZE 5
     struct {
@@ -111,9 +112,8 @@ typedef struct {
         bool entered;   // true = entered rest, false = left rest
     } rest_events[VQF_REST_EVENT_LOG_SIZE];
     uint8_t rest_event_count;      // total events recorded (wraps at log size)
-
-    // Kalman filter state (P diagonal, internal units: (0.01rad/s)^2)
-    float biasP[3];                // P[0,0], P[1,1], P[2,2]
+    bool rest_detected;
+    bool mag_dist_detected;
 } vqf_debug_info_t;
 
 void vqf_get_debug_info(vqf_debug_info_t *info);

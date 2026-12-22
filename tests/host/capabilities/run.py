@@ -86,6 +86,7 @@ def restore_source():
 def pose_source():
     fixture = load_pose_fixture()
     mag = (SRC / "sensor/calibration/cal_mag.c").read_text()
+    imu = (SRC / "sensor/calibration/cal_imu.c").read_text()
     magneto = (SRC / "sensor/calibration/magneto.c").read_text()
     bias = (SRC / "sensor/calibration/bias_collect.c").read_text()
     util = (SRC / "util.c").read_text()
@@ -130,7 +131,7 @@ static int sensor_wait_accel(float out[3], int timeout) {
     prelude = ('#include "sensor/magneto/magneto1_4.h"\nstatic unsigned pose_index;\n'
                + prelude)
     state = mag[mag.index("static atomic_t mag_collecting;"):mag.index("static void magneto_update_dir_range")]
-    constants = "\n".join(line for line in mag.splitlines() if line.startswith((
+    constants = "\n".join(line for line in imu.splitlines() if line.startswith((
         "#define CALIB_", "#define MIN_ORIENTATION_", "#define THRESHOLD_ACC", "#define SAMPLES_PER_")))
     return "\n\n".join((
         prelude, '#include "sensor/magneto/magneto1_4.h"',
@@ -139,7 +140,7 @@ static int sensor_wait_accel(float out[3], int timeout) {
         constants, "typedef struct { float x,y,z; } Vector3;",
         function(util, "v_finite"), function(util, "v_diff_mag"), function(util, "v_epsilon"),
         function(mag, "magneto_reset"), function(bias, "isAccRest"),
-        function(mag, "sensor_calibration_collect_accel_poses"),
+        function(imu, "sensor_calibration_collect_accel_poses"),
     ))
 
 
@@ -163,7 +164,7 @@ def main():
                     sources = [str(HERE / f"test_{name}.c")]
                     if name == "poses":
                         sources = ["-I", str(HERE.parent / "magneto")] + sources
-                        sources += [str(SRC / "sensor/magneto/magneto1_4.c"), str(SRC / "sensor/magneto/mymathlib_matrix.c")]
+                        sources += [str(SRC / "sensor/magneto/magneto1_4.c")]
                     if name == "raw" and mag:
                         tcal = ["-DCONFIG_SENSOR_USE_TCAL=1", "-DCONFIG_SENSOR_POLY_TEMP_MIN=10",
                                 "-DCONFIG_SENSOR_POLY_TEMP_MAX=45", "-DCONFIG_SENSOR_POLY_STEPS_PER_DEGREE=2"]

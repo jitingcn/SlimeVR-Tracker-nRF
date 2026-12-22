@@ -23,18 +23,14 @@
 #ifndef SLIMENRF_CAL_MAG_H
 #define SLIMENRF_CAL_MAG_H
 
-/* Manual magnetometer hard/soft-iron calibration and accelerometer pose capture. */
+/* Manual magnetometer hard/soft-iron calibration. */
 
 void magneto_reset(void);
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 int sensor_calibrate_mag(void);
 #endif
 
-#if CONFIG_SENSOR_USE_ACCEL_CALIBRATION
-int sensor_calibration_collect_accel_poses(float a_inv[][3], int *captured_count_out);
-#endif
-
-/* Magneto ATA accumulator shared with cal_imu partial-save on accelerometer capture timeout. */
+/* Magneto ATA accumulator shared with cal_imu accelerometer calibration. */
 #include "mag_fit.h"
 extern double norm_sum;
 extern double sample_count;

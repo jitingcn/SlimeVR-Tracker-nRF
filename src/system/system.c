@@ -3,6 +3,7 @@
 #include "sensor/sensor.h"
 #include "sensor/calibration/calibration.h"
 #if CONFIG_SENSOR_USE_TCAL
+#include "sensor/calibration/tcal_mls_lut.h"
 #include "sensor/calibration/tcal_runtime.h"
 #endif
 #include "connection/connection.h"
@@ -1040,8 +1041,13 @@ int sys_clear(void)
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
 	sensor_calibration_sensitivity_clear_begin();
 #endif
+#if CONFIG_SENSOR_USE_TCAL
+	sensor_tcal_lock();
+#endif
 	retained_reset();
 #if CONFIG_SENSOR_USE_TCAL
+	sensor_tcal_refresh_model();
+	sensor_tcal_unlock();
 	tcal_accum_request_reset();
 #endif
 	nvs_init = false;

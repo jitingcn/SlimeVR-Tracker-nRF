@@ -94,6 +94,7 @@ uint32_t sensor_tcal_backup_input_generation(void);
 void sensor_tcal_backup_input_lost(void);
 /* Caller holds the T-Cal lock across point mutation and publication. */
 void sensor_tcal_refresh_model(void);
+bool sensor_tcal_curve_apply_ready_locked(void);
 uint32_t sensor_tcal_reference_generation(void);
 bool sensor_tcal_take_bias_reset(void);
 void sensor_tcal_clear_doffset(void);

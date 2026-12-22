@@ -44,14 +44,14 @@ enum calibration_write {
  * No wait for the sensor thread (calibration can temporarily suspend it). */
 static struct {
 	sensor_imu_calibration_t coefficients;
-	enum sensor_calibration_effect effect;
-	uint16_t operation_id;
-	enum calibration_write write;
-	bool persist;
 	struct led_token feedback;
-	bool partial;
 	int storage_error;
 	uint32_t generation;
+	enum sensor_calibration_effect effect;
+	enum calibration_write write;
+	uint16_t operation_id;
+	bool persist;
+	bool partial;
 } pending;
 /* Persistence can finish while the sensor is still applying fusion. Admission
  * historically reopens at that point; retain the old receipt independently so
@@ -527,13 +527,9 @@ void sensor_calibration_apply_accel(float a[3])
 
 void sensor_calibration_subtract_gyro_bias(float g[3])
 {
-#if CONFIG_CMSIS_DSP
-	arm_sub_f32(g, applied.gyro_bias, g, 3);
-#else
 	for (int i = 0; i < 3; i++) {
 		g[i] -= applied.gyro_bias[i];
 	}
-#endif
 }
 
 void sensor_calibration_gyro_bias(float out[3])

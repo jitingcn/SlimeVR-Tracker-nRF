@@ -55,6 +55,9 @@ static unsigned resumes;
 #define BUILD_TIMESTAMP 1234
 #define LOG_INF(...) ((void)0)
 #define printk(...) ((void)0)
+static void sensor_tcal_lock(void) {}
+static void sensor_tcal_unlock(void) {}
+static void sensor_tcal_refresh_model(void) {}
 static void tcal_accum_request_reset(void) {}
 static void retained_reset(void)
 {

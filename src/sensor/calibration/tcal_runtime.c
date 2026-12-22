@@ -215,37 +215,39 @@ void sensor_tcal_blend_point(const struct TempCalPoint *point, const float measu
 static struct {
 	double gyro_sum[3];
 	double temp_sum;
-	int sample_count;
-	int observed_count;
 	/* Gyro motion gate uses the range of short-window MEANS, not raw samples:
 	 * a large but stable zero-rate offset plus high-frequency noise (e.g.
 	 * >10 dps spread while stationary) must not abort accumulation. */
 	double gyro_win_sum[3];
 	double temp_win_sum;
+	int64_t start_time;
+#if CONFIG_SENSOR_TCAL_HEATED
+	int64_t pending_since;
+	int64_t last_sample_time;
+#endif
 	/* Only full ODR-sized blocks enter this provisional group. Column 3 is
 	 * their paired temperature mean; no raw FIFO or learned curve needed. */
 	float block_mean[TCAL_ACCUM_ROBUST_BLOCKS][4];
-	uint8_t block_count;
-	int gyro_win_count;
-	int gyro_win_samples;
-	bool gyro_win_tracked;
 	float min_g[3];
 	float max_g[3];
 	float min_a[3];
 	float max_a[3];
-	bool accel_tracking;
-	uint8_t accel_peek_div;
 	float temp_min;
 	float temp_max;
-	bool active;
-	int64_t start_time;
+	int sample_count;
+	int observed_count;
+	int gyro_win_count;
+	int gyro_win_samples;
 	uint32_t reset_generation;
 #if CONFIG_SENSOR_TCAL_HEATED
 	int slot;
 	int pending_slot;
-	int64_t pending_since;
-	int64_t last_sample_time;
 #endif
+	uint8_t block_count;
+	uint8_t accel_peek_div;
+	bool gyro_win_tracked;
+	bool accel_tracking;
+	bool active;
 } tcal_accum;
 
 /* A consumed reset must still invalidate an average blocked on storage.
@@ -276,10 +278,15 @@ void sensor_tcal_refresh_apply_cache(void)
 	sensor_tcal_unlock();
 }
 
+bool sensor_tcal_curve_apply_ready_locked(void)
+{
+	return tcal_curve_apply_ready;
+}
+
 bool sensor_tcal_curve_apply_ready(void)
 {
 	sensor_tcal_lock();
-	bool ready = tcal_curve_apply_ready;
+	bool ready = sensor_tcal_curve_apply_ready_locked();
 	sensor_tcal_unlock();
 	return ready;
 }
@@ -1819,6 +1826,13 @@ struct tcal_backup_packet {
 BUILD_ASSERT(sizeof(struct tcal_backup_packet) == 24 + TCAL_BUFFER_SIZE * 16);
 #define TCAL_BACKUP_TEXT_SIZE (4 * ((sizeof(struct tcal_backup_packet) + 2) / 3))
 #define TCAL_BACKUP_DATA_CHARS ((sizeof(struct tcal_backup_packet) * 8 + 5) / 6)
+#if defined(CONFIG_HEAP_MEM_POOL_SIZE)
+BUILD_ASSERT(
+	CONFIG_HEAP_MEM_POOL_SIZE >= sizeof(struct tcal_backup_packet) + 1280 &&
+	CONFIG_HEAP_MEM_POOL_SIZE >= TCAL_BACKUP_TEXT_SIZE + 128,
+	"CONFIG_HEAP_MEM_POOL_SIZE is too small for T-Cal backup and concurrent magneto calibration"
+);
+#endif
 static const char tcal_backup_alphabet[] =
 	"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 static struct {

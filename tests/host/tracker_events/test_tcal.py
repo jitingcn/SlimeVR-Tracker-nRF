@@ -266,11 +266,17 @@ void cal_event_end(uint16_t op, uint8_t outcome, uint8_t phase, uint8_t reason) 
 void tracker_events_notify(void) {}
 '''
 curve_source = (
+    '#define sensor_tcal_grid_lookup_locked tcal_production_grid_lookup_locked\n'
     '#define sensor_tcal_curve_lookup tcal_production_curve_lookup\n'
     f'#include "{(ROOT / "src/sensor/calibration/tcal_mls_lut.c").as_posix()}"\n'
     '#undef sensor_tcal_curve_lookup\n'
+    '#undef sensor_tcal_grid_lookup_locked\n'
     # Failure injection wraps the actual canonical implementation; no substitute
     # MLS/interpolation model can hide a firmware D/application disagreement.
+    'int sensor_tcal_grid_lookup_locked(float temp, float bias[3]) {\n'
+    '    if (lookup_error) return lookup_error;\n'
+    '    return tcal_production_grid_lookup_locked(temp, bias);\n'
+    '}\n'
     'int sensor_tcal_curve_lookup(float temp, float bias[3]) {\n'
     '    if (lookup_error) return lookup_error;\n'
     '    return tcal_production_curve_lookup(temp, bias);\n'
@@ -926,7 +932,8 @@ parts.extend(function(name) for name in (
     "sensor_tcal_mark_measured_bias",
     "sensor_tcal_reference_generation", "sensor_tcal_take_bias_reset",
     "sensor_tcal_clear_doffset", "sensor_tcal_refresh_apply_cache",
-    "sensor_tcal_refresh_model", "sensor_tcal_curve_apply_ready",
+    "sensor_tcal_refresh_model", "sensor_tcal_curve_apply_ready_locked",
+    "sensor_tcal_curve_apply_ready",
     "sensor_tcal_get_auto_calibration", "sensor_tcal_get_enabled", "sensor_tcal_set_enabled",
 ))
 parts.extend(function(name, calibration_functions) for name in (
