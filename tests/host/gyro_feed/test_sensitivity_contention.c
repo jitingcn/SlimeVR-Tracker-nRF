@@ -5,11 +5,15 @@
 #include <errno.h>
 #include <math.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include "util.h"
+typedef atomic_int atomic_t;
+static inline int atomic_get(const atomic_t *p) { return atomic_load(p); }
+static inline int atomic_inc(atomic_t *p) { return atomic_fetch_add(p, 1); }
 
 #define K_FOREVER (-1)
 #define K_NO_WAIT 0
@@ -119,7 +123,7 @@ static void check_imu_ready(void)
 {
     if (imu_loads == 0) {
         assert(sensitivity_cache_seeded);
-        assert(TEST_CACHE_GENERATION == sensitivity_generation);
+        assert(TEST_CACHE_GENERATION == (uint32_t)atomic_get(&sensitivity_generation));
         for (int axis = 0; axis < 3; axis++)
             assert(sensitivity_cache.scale[axis] == retained->gyroSensScale[axis]);
     }
@@ -153,7 +157,7 @@ static void exercise_contention(const float old_scale[3], const float new_scale[
 {
     struct writer_args args = {.reset = reset};
     pthread_t writer;
-    uint32_t old_generation = sensitivity_generation;
+    uint32_t old_generation = (uint32_t)atomic_get(&sensitivity_generation);
     uint32_t old_cache_generation = TEST_CACHE_GENERATION;
 
     assert(pthread_mutex_lock(&nvs_gate) == 0);
@@ -171,7 +175,7 @@ static void exercise_contention(const float old_scale[3], const float new_scale[
         assert(fabsf(retained->gyroSensScale[axis] - new_scale[axis]) < 1e-6f);
     for (int i = 0; i < 2; i++) {
         feed_and_check(old_scale);
-        assert(sensitivity_generation == old_generation);
+        assert((uint32_t)atomic_get(&sensitivity_generation) == old_generation);
         assert(TEST_CACHE_GENERATION == old_cache_generation);
     }
 
@@ -182,11 +186,11 @@ static void exercise_contention(const float old_scale[3], const float new_scale[
     assert(pthread_mutex_unlock(&nvs_gate) == 0);
     assert(pthread_join(writer, NULL) == 0);
     assert(args.result == write_error);
-    assert(sensitivity_generation == old_generation + 1);
+    assert((uint32_t)atomic_get(&sensitivity_generation) == old_generation + 1);
     assert(TEST_CACHE_GENERATION == old_cache_generation);
     if (!adopt) return;
     feed_and_check(new_scale);
-    assert(TEST_CACHE_GENERATION == sensitivity_generation);
+    assert(TEST_CACHE_GENERATION == (uint32_t)atomic_get(&sensitivity_generation));
     feed_and_check(new_scale);
 }
 int main(void)
@@ -214,7 +218,7 @@ int main(void)
      * A failed snapshot must not receipt even that already-committed epoch. */
     exercise_contention(unity, replacement, false, 0, false);
     uint32_t pending_cache_generation = TEST_CACHE_GENERATION;
-    assert(pending_cache_generation != sensitivity_generation);
+    assert(pending_cache_generation != (uint32_t)atomic_get(&sensitivity_generation));
     sensor_calibration_read(); /* A later read must not reseed the live owner. */
     assert(imu_loads == 2 && TEST_CACHE_GENERATION == pending_cache_generation);
     exercise_contention(unity, unity, true, 0, true);
@@ -222,13 +226,13 @@ int main(void)
 
     /* Later validation heals only the bad axis and publishes a new epoch
      * without touching the sensor-owned cache from the load caller. */
-    uint32_t before_heal = sensitivity_generation;
+    uint32_t before_heal = (uint32_t)atomic_get(&sensitivity_generation);
     uint32_t before_heal_cache = TEST_CACHE_GENERATION;
     unsigned before_heal_updates = retained_updates;
     retained->gyroSensScale[1] = NAN;
     sensor_calibration_read();
     assert(imu_loads == 3 && retained_updates == before_heal_updates + 1);
-    assert(sensitivity_generation == before_heal + 1);
+    assert((uint32_t)atomic_get(&sensitivity_generation) == before_heal + 1);
     assert(TEST_CACHE_GENERATION == before_heal_cache);
     float healed[3] = {replacement[0], 1.0f, replacement[2]};
     assert(!memcmp(retained->gyroSensScale, healed, sizeof(healed)));

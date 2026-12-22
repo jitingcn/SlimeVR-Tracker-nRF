@@ -22,6 +22,7 @@ def function(name, text=source):
 
 preamble = r'''
 #include <assert.h>
+#include <stdatomic.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -29,6 +30,9 @@ preamble = r'''
 #include <math.h>
 #include <string.h>
 #include <errno.h>
+typedef atomic_int atomic_t;
+static inline int atomic_get(const atomic_t *p) { return atomic_load(p); }
+static inline int atomic_inc(atomic_t *p) { return atomic_fetch_add(p, 1); }
 #define CONFIG_SENSOR_USE_SENS_CALIBRATION 1
 #define CONFIG_SENSOR_SENS_REV 1
 #define CONFIG_SENSOR_TCAL_HEATED 0
@@ -50,7 +54,7 @@ static struct {float gyroSensScale[3];} retained_data = {{1.0625f, 0.9375f, 1.03
 static typeof(retained_data) *const retained = &retained_data;
 static bool sensor_owner_active;
 static struct {unsigned depth;} sensitivity_lock;
-static uint32_t sensitivity_generation;
+static atomic_t sensitivity_generation;
 static uint16_t sensitivity_operation;
 struct led_token {unsigned session, request_id;};
 static struct led_token sensitivity_feedback;
@@ -189,7 +193,7 @@ static void sensitivity_lifecycle(int n, int *count) {
     for (unsigned mutation = 0; mutation < sizeof(mutations)/sizeof(*mutations); ++mutation) {
         float previous_scale[3];
         memcpy(previous_scale, retained->gyroSensScale, sizeof(previous_scale));
-        uint32_t generation = sensitivity_generation;
+        uint32_t generation = (uint32_t)atomic_get(&sensitivity_generation);
         unsigned feeds = feed_count;
         unsigned writes = storage_writes;
         if (mutations[mutation] == 0) {
@@ -206,7 +210,7 @@ static void sensitivity_lifecycle(int n, int *count) {
             sensor_calibration_sensitivity_clear_end();
             sys_warm_transaction_end(false);
         }
-        assert(sensitivity_generation == generation + 1);
+        assert((uint32_t)atomic_get(&sensitivity_generation) == generation + 1);
         assert(storage_writes == writes + (mutations[mutation] != 2));
         assert(storage_depth == 0);
         assert(feed_count == feeds && reset_count == 0);
@@ -407,6 +411,8 @@ static const struct {
 } imu = {fifo_process};
 static const typeof(imu) *sensor_imu = &imu;
 static void sensor_diagnostics_reset_frame(void) {}
+static void sensor_calibration_begin_gyro_frame(void) {}
+static void sensor_calibration_end_gyro_frame(void) {}
 static void sensor_diagnostics_on_decoded_gyro(float *g) {
     assert(!accel_only);
     assert(bad_only || zero_gyro_only || g[0] != 0);

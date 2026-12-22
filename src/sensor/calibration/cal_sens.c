@@ -27,6 +27,7 @@
 #include <errno.h>
 #include <math.h>
 #include <zephyr/kernel.h>
+#include <zephyr/sys/atomic.h>
 
 #include "cal_sample.h"
 #include "cal_sens.h"
@@ -40,7 +41,7 @@
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
 /* Serialize explicit replacements with the measurement's final application. */
 static K_MUTEX_DEFINE(sensitivity_lock);
-static uint32_t sensitivity_generation;
+static atomic_t sensitivity_generation;
 static uint16_t sensitivity_operation;
 static struct led_token sensitivity_feedback;
 
@@ -58,7 +59,7 @@ static void sensitivity_replace_locked(uint8_t reason)
 	sensor_calibration_result(sensitivity_feedback, LED_CANCELLED);
 	sensitivity_feedback = (struct led_token){0};
 	sensitivity_operation = 0;
-	sensitivity_generation++;
+	atomic_inc(&sensitivity_generation);
 }
 
 bool sensor_calibration_sensitivity_init(void)
@@ -78,7 +79,7 @@ bool sensor_calibration_sensitivity_init(void)
 		/* A later validation can heal retained state, but must not
 		 * mutate the cache after it belongs to the sensor owner. */
 		if (sensitivity_cache_seeded) {
-			sensitivity_generation++;
+			atomic_inc(&sensitivity_generation);
 		}
 		retained_update();
 	}
@@ -86,7 +87,7 @@ bool sensor_calibration_sensitivity_init(void)
 		for (int i = 0; i < 3; i++) {
 			sensitivity_cache.scale[i] = retained->gyroSensScale[i];
 		}
-		sensitivity_cache.generation = sensitivity_generation;
+		sensitivity_cache.generation = (uint32_t)atomic_get(&sensitivity_generation);
 		sensitivity_cache_seeded = true;
 	}
 	k_mutex_unlock(&sensitivity_lock);
@@ -98,12 +99,14 @@ void sensor_calibration_apply_sensitivity(float g[3], float delta[3])
 {
 	/* A writer may hold this mutex throughout NVS. Keep the last complete
 	 * sensor-owned snapshot on contention, including its observed epoch. */
-	if (k_mutex_lock(&sensitivity_lock, K_NO_WAIT) == 0) {
-		if (sensitivity_cache.generation != sensitivity_generation) {
+	if ((uint32_t)atomic_get(&sensitivity_generation) != sensitivity_cache.generation &&
+	    k_mutex_lock(&sensitivity_lock, K_NO_WAIT) == 0) {
+		uint32_t gen = (uint32_t)atomic_get(&sensitivity_generation);
+		if (sensitivity_cache.generation != gen) {
 			for (int i = 0; i < 3; i++) {
 				sensitivity_cache.scale[i] = retained->gyroSensScale[i];
 			}
-			sensitivity_cache.generation = sensitivity_generation;
+			sensitivity_cache.generation = gen;
 		}
 		k_mutex_unlock(&sensitivity_lock);
 	}
@@ -121,7 +124,7 @@ void sensor_calibration_sensitivity_clear_begin(void)
 
 void sensor_calibration_sensitivity_clear_end(void)
 {
-	sensitivity_generation++;
+	atomic_inc(&sensitivity_generation);
 	k_mutex_unlock(&sensitivity_lock);
 }
 
@@ -283,7 +286,7 @@ void sensor_calibrate_sens(uint8_t axis, uint16_t revolutions)
 	const struct led_token feedback = sensor_calibration_current_feedback();
 	const uint32_t collection_generation = sensor_calibration_current_generation();
 	k_mutex_lock(&sensitivity_lock, K_FOREVER);
-	const uint32_t generation = sensitivity_generation;
+	const uint32_t generation = (uint32_t)atomic_get(&sensitivity_generation);
 	sensitivity_operation = operation_id;
 	sensitivity_feedback = feedback;
 	k_mutex_unlock(&sensitivity_lock);
@@ -349,7 +352,7 @@ void sensor_calibrate_sens(uint8_t axis, uint16_t revolutions)
 
 	if (feedback.session) {
 		k_mutex_lock(&sensitivity_lock, K_FOREVER);
-		if (generation == sensitivity_generation && sensor_calibration_generation_valid(collection_generation)) {
+		if (generation == (uint32_t)atomic_get(&sensitivity_generation) && sensor_calibration_generation_valid(collection_generation)) {
 			sensor_calibration_result(feedback, LED_STAGE_ACK);
 		}
 		k_mutex_unlock(&sensitivity_lock);
@@ -495,7 +498,7 @@ void sensor_calibrate_sens(uint8_t axis, uint16_t revolutions)
 
 	sys_warm_transaction_begin();
 	k_mutex_lock(&sensitivity_lock, K_FOREVER);
-	if (generation != sensitivity_generation || !sensor_calibration_generation_valid(collection_generation)) {
+	if (generation != (uint32_t)atomic_get(&sensitivity_generation) || !sensor_calibration_generation_valid(collection_generation)) {
 		bool cancelled = !sensor_calibration_generation_valid(collection_generation);
 		k_mutex_unlock(&sensitivity_lock);
 		sys_warm_transaction_end(false);
@@ -507,7 +510,7 @@ void sensor_calibrate_sens(uint8_t axis, uint16_t revolutions)
 		return;
 	}
 	retained->gyroSensScale[axis] = scale;
-	sensitivity_generation++;
+	atomic_inc(&sensitivity_generation);
 	cal_event_end(operation_id, CAL_OUTCOME_SUCCESS, CAL_PHASE_APPLIED, CAL_REASON_NONE);
 	sensitivity_operation = 0;
 	sensitivity_feedback = (struct led_token){0};

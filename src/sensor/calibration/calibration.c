@@ -245,6 +245,9 @@ LOG_MODULE_REGISTER(calibration, LOG_LEVEL_INF);
 static float last_gyro_tcal_offset[3] = {0.0f, 0.0f, 0.0f};
 static uint32_t last_gyro_reference_generation;
 static bool last_gyro_reference_valid;
+static bool gyro_tcal_frame_scope;
+static bool gyro_tcal_frame_cached;
+static bool tcal_resting = true;
 #endif
 
 static void calibration_thread(void);
@@ -269,7 +272,7 @@ bool sensor_calibration_process_gyro(float g[3], float dt, float reference_delta
 	float calculated_offset[3];
 	bool offset_calculated = false;
 
-	const bool auto_cal = sensor_tcal_get_auto_calibration();
+	const bool auto_cal = tcal_resting && sensor_tcal_get_auto_calibration();
 	float temp = sensor_get_current_imu_temperature();
 
 #if CONFIG_SENSOR_TCAL_HEATED
@@ -278,6 +281,13 @@ bool sensor_calibration_process_gyro(float g[3], float dt, float reference_delta
 	if (auto_cal) {
 #endif
 		sensor_tcal_feed_continuous_sample(g, temp);
+	}
+
+	if (gyro_tcal_frame_scope && gyro_tcal_frame_cached) {
+		for (int i = 0; i < 3; i++) {
+			g[i] -= last_gyro_tcal_offset[i];
+		}
+		return false;
 	}
 
 	sensor_tcal_lock();
@@ -311,6 +321,7 @@ bool sensor_calibration_process_gyro(float g[3], float dt, float reference_delta
 	last_gyro_reference_generation = generation;
 	last_gyro_reference_valid = true;
 	memcpy(last_gyro_tcal_offset, calculated_offset, sizeof(last_gyro_tcal_offset));
+	gyro_tcal_frame_cached = gyro_tcal_frame_scope;
 	sensor_tcal_feedback_applied(generation, offset_calculated && retained->bootCalState.doffset_valid);
 	sensor_tcal_unlock();
 	return reset;
@@ -320,11 +331,37 @@ bool sensor_calibration_process_gyro(float g[3], float dt, float reference_delta
 #endif
 }
 
+void sensor_calibration_begin_gyro_frame(void)
+{
+#if CONFIG_SENSOR_USE_TCAL
+	gyro_tcal_frame_scope = true;
+	gyro_tcal_frame_cached = false;
+#endif
+}
+
+void sensor_calibration_end_gyro_frame(void)
+{
+#if CONFIG_SENSOR_USE_TCAL
+	gyro_tcal_frame_scope = false;
+	gyro_tcal_frame_cached = false;
+#endif
+}
+
+void sensor_calibration_set_tcal_resting(bool resting)
+{
+#if CONFIG_SENSOR_USE_TCAL
+	tcal_resting = resting;
+#else
+	ARG_UNUSED(resting);
+#endif
+}
+
 void sensor_calibration_reset_gyro_reference(void)
 {
 #if CONFIG_SENSOR_USE_TCAL
 	sensor_tcal_lock();
 	last_gyro_reference_valid = false;
+	gyro_tcal_frame_cached = false;
 	sensor_tcal_unlock();
 #endif
 }

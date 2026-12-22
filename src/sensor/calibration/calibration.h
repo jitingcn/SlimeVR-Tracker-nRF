@@ -57,6 +57,9 @@ void sensor_calibration_process_accel(float a[3]);
  * dequeue/delivery time. Delta is old minus new firmware offset (unscaled dps).
  * Return true for a new measured calibration, which resets residual bias. */
 bool sensor_calibration_process_gyro(float g[3], float dt, float reference_delta[3]);
+void sensor_calibration_begin_gyro_frame(void);
+void sensor_calibration_end_gyro_frame(void);
+void sensor_calibration_set_tcal_resting(bool resting);
 void sensor_calibration_reset_gyro_reference(void);
 bool sensor_calibration_gyro_reference_pending(void);
 #if CONFIG_SENSOR_USE_MAGNETOMETER

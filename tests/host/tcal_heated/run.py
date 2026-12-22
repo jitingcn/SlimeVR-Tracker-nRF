@@ -17,10 +17,18 @@ ROOT = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2])).resolve()
 GLOBALS = r'''
 #pragma once
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <zephyr/kernel.h>
+typedef atomic_int atomic_t;
+typedef int atomic_val_t;
+#define ATOMIC_INIT(val) (val)
+static inline int atomic_set(atomic_t *p, int v) { return atomic_exchange(p, v); }
+static inline int atomic_clear(atomic_t *p) { return atomic_exchange(p, 0); }
+static inline int atomic_get(const atomic_t *p) { return atomic_load(p); }
+static inline int atomic_inc(atomic_t *p) { return atomic_fetch_add(p, 1); }
 #define CONFIG_SENSOR_TCAL_HEATED 1
 #define CONFIG_SENSOR_USE_TCAL 1
 #define CONFIG_SENSOR_USE_ACCEL_CALIBRATION 1
@@ -184,12 +192,7 @@ def accumulator_source():
         "sensor_tcal_feed_continuous_sample", "sensor_tcal_get_auto_calibration",
         "sensor_tcal_set_auto_calibration"))
     return "\n".join((
-        '#include <assert.h>\n#include <stdatomic.h>',
-        "typedef atomic_int atomic_t;\ntypedef int atomic_val_t;",
-        "static inline int atomic_set(atomic_t *p, int v) { return atomic_exchange(p, v); }",
-        "static inline int atomic_clear(atomic_t *p) { return atomic_exchange(p, 0); }",
-        "static inline int atomic_get(const atomic_t *p) { return atomic_load(p); }",
-        "static inline int atomic_inc(atomic_t *p) { return atomic_fetch_add(p, 1); }",
+        '#include <assert.h>',
         "static atomic_t tcal_auto_calibration_enabled;\nvoid sys_cancel_WOM(void);",
         constants, direction_state, state.group(), reset_state,
         aliases, functions, unaliases,
@@ -206,6 +209,7 @@ def build_harness(work, main_source=None, fast_math=False, feedforward=0, timeou
     work.mkdir(parents=True, exist_ok=True)
     adapters = {
         "globals.h": GLOBALS,
+        "zephyr/sys/atomic.h": "#pragma once\n",
         "sensor/sensor.h": SENSOR,
         "system/system.h": SYSTEM,
         "system/power.h": "#pragma once\n#include <stdbool.h>\nbool heater_external_power_present(void);\nbool heater_power_ready(void);\n",

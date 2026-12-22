@@ -45,7 +45,7 @@ FIXTURE = r'''
 #define MAIN_GYRO_SENS_ID 1
 #define WDT_CHANNEL_CALIBRATION 0
 static int sensitivity_lock;
-static uint32_t sensitivity_generation;
+static atomic_t sensitivity_generation;
 static uint16_t sensitivity_operation;
 static struct led_token sensitivity_feedback;
 static struct {
@@ -173,7 +173,7 @@ static void run_worker(int mode,bool finish_in_write) {
     warm_begin=warm_end=0;
     unsigned previous_writes=writes, previous_success=successes;
     unsigned previous_cancel=cancellations, previous_updates=retained_updates;
-    uint32_t previous_generation=sensitivity_generation;
+    uint32_t previous_generation=(uint32_t)atomic_get(&sensitivity_generation);
     assert(sensor_request_calibration_sens(0,1)==0);
     uint16_t operation=sensor_calibration_current_operation();
     sensor_calibrate_sens(sens_cal_axis, sens_cal_revolutions);
@@ -189,7 +189,7 @@ static void run_worker(int mode,bool finish_in_write) {
     }
     /* Manual set/reset replaces once even if the stale worker subsequently
      * reaches validation; an automatic commit also advances the generation. */
-    assert(sensitivity_generation==previous_generation+1);
+    assert((uint32_t)atomic_get(&sensitivity_generation)==previous_generation+1);
     assert(requested_calibration==(finish_in_write ? 0 : CAL_REQUEST_GYRO_SENS));
     /* The guarded final write runs inside a warm transaction. */
     assert(warm_begin >= 1 && warm_end >= 1);
@@ -207,11 +207,11 @@ static void run_worker(int mode,bool finish_in_write) {
 static void rejected_replacement(void) {
     float previous[3]; memcpy(previous,data.gyroSensScale,sizeof(previous));
     unsigned previous_writes=writes;
-    uint32_t previous_generation=sensitivity_generation;
+    uint32_t previous_generation=(uint32_t)atomic_get(&sensitivity_generation);
     assert(sensor_calibration_set_sensitivity(degrees)==-EBUSY);
     assert(sensor_calibration_reset_sensitivity()==-EBUSY);
     assert(writes==previous_writes && !memcmp(previous,data.gyroSensScale,sizeof(previous)));
-    assert(sensitivity_generation==previous_generation);
+    assert((uint32_t)atomic_get(&sensitivity_generation)==previous_generation);
 }
 static void stale_epoch_does_not_overwrite_scales(void) {
     now_ms=0; phase=0; spin_samples=0; replacement=0; gyro_sequence=0;
@@ -220,7 +220,7 @@ static void stale_epoch_does_not_overwrite_scales(void) {
     float before[3]; memcpy(before,data.gyroSensScale,sizeof(before));
     unsigned previous_writes=writes, previous_updates=retained_updates;
     unsigned previous_success=successes, previous_cancel=cancellations;
-    uint32_t previous_generation=sensitivity_generation;
+    uint32_t previous_generation=(uint32_t)atomic_get(&sensitivity_generation);
     memset(led_results,0,sizeof(led_results));
     warm_begin=warm_end=0;
     assert(sensor_request_calibration_sens(0,1)==0);
@@ -232,7 +232,7 @@ static void stale_epoch_does_not_overwrite_scales(void) {
     assert(successes==previous_success && cancellations==previous_cancel+1);
     assert(cancelled_operation==operation && cancel_reason==CAL_REASON_RESET);
     assert(led_results[LED_SUCCESS]==0 && warm_begin==warm_end);
-    assert(sensitivity_generation==previous_generation);
+    assert((uint32_t)atomic_get(&sensitivity_generation)==previous_generation);
     assert(sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER)==0);
 }
 static void manual_rejects_invalid_without_mutation(void) {
@@ -242,7 +242,7 @@ static void manual_rejects_invalid_without_mutation(void) {
     };
     float before[3]; memcpy(before,data.gyroSensScale,sizeof(before));
     unsigned prior_writes=writes, prior_begin=warm_begin, prior_end=warm_end;
-    uint32_t prior_generation=sensitivity_generation;
+    uint32_t prior_generation=(uint32_t)atomic_get(&sensitivity_generation);
     assert(sensor_calibration_set_sensitivity(NULL)==-EINVAL);
     for (unsigned axis=0;axis<3;axis++) {
         for (unsigned i=0;i<sizeof(bad)/sizeof(*bad);i++) {
@@ -251,7 +251,7 @@ static void manual_rejects_invalid_without_mutation(void) {
             assert(sensor_calibration_set_sensitivity(values)==-EINVAL);
             assert(!memcmp(before,data.gyroSensScale,sizeof(before)));
             assert(writes==prior_writes && warm_begin==prior_begin && warm_end==prior_end);
-            assert(sensitivity_generation==prior_generation);
+            assert((uint32_t)atomic_get(&sensitivity_generation)==prior_generation);
         }
     }
     assert(sensor_calibration_sensitivity_valid(0.9f));
@@ -306,7 +306,7 @@ static float run_axis_stream(unsigned batch, bool accepted_fit, unsigned axis, u
     replay_mode=true; replay_index=0; delivery_batch=batch;
     now_ms=0; phase=0; replacement=0; spin_samples=0; delivered_hash=2166136261U;
     unsigned prior_writes=writes, prior_success=successes, prior_failure=failures;
-    uint32_t prior_generation=sensitivity_generation;
+    uint32_t prior_generation=(uint32_t)atomic_get(&sensitivity_generation);
     float before[3]; memcpy(before,data.gyroSensScale,sizeof(before));
     assert(sensor_request_calibration_sens(axis,turns)==0);
     sensor_calibrate_sens(sens_cal_axis, sens_cal_revolutions);
@@ -318,7 +318,7 @@ static float run_axis_stream(unsigned batch, bool accepted_fit, unsigned axis, u
         assert(writes==prior_writes && successes==prior_success && failures==prior_failure+1);
         assert(!memcmp(before,data.gyroSensScale,sizeof(before)));
     }
-    assert(sensitivity_generation==prior_generation+(accepted_fit ? 1U : 0U));
+    assert((uint32_t)atomic_get(&sensitivity_generation)==prior_generation+(accepted_fit ? 1U : 0U));
     assert(sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER)==0);
     replay_mode=false;
     return data.gyroSensScale[axis];

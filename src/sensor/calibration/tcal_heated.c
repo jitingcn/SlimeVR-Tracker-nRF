@@ -16,6 +16,7 @@
 #include <errno.h>
 #include <math.h>
 #include <string.h>
+#include <zephyr/sys/atomic.h>
 
 LOG_MODULE_REGISTER(tcal_heated, LOG_LEVEL_INF);
 
@@ -74,6 +75,7 @@ static struct {
 } heat;
 static struct TempCalPoint stage[TCAL_BUFFER_SIZE];
 static uint32_t owner_epoch;
+static atomic_t heat_feed_active = ATOMIC_INIT(0);
 
 static enum tcal_heated_stop_reason check_locked(struct sensor_temperature_observation *observation);
 
@@ -161,6 +163,7 @@ static int finish_after_off_locked(enum tcal_heated_stop_reason reason, int err)
 		tcal_accum_request_reset();
 		heat.duty = 0;
 		heat.epoch++;
+		atomic_set(&heat_feed_active, 1);
 		/* A failed off is NOT permission for another sensor/calibration owner.
 		 * Keep exclusivity until a later explicit off succeeds (or reboot). */
 		if (!err) {
@@ -258,6 +261,7 @@ void sensor_tcal_heated_clear_begin(void)
 	heat.resetting = true;
 	heat.ready = false;
 	tcal_accum_request_reset();
+	atomic_set(&heat_feed_active, 1);
 	if (heat.warm_pending) {
 		heat_feedback_finish_locked(LED_CANCELLED);
 	}
@@ -421,6 +425,7 @@ int sensor_tcal_heated_start(float target_temp)
 			heat.epoch++;
 		}
 		heat.state = HEAT_RESERVED;
+		atomic_set(&heat_feed_active, 1);
 		heat.reason = TCAL_HEATED_STOP_NONE;
 		heat.applied = false;
 		heat.sampling = false;
@@ -515,11 +520,16 @@ bool sensor_tcal_heated_start_window(float temp)
 
 bool sensor_tcal_heated_feed(const float g[3], float temp)
 {
+	if (!atomic_get(&heat_feed_active)) {
+		return false;
+	}
 	sensor_tcal_heated_lock();
 	sync_owner_locked();
 	bool busy = sensor_tcal_heated_busy_locked();
 	if (heat.state == HEAT_RUNNING && heat.sampling) {
 		sensor_tcal_heated_accum_feed(g, temp);
+	} else if (!busy && owner_epoch == heat.epoch) {
+		atomic_clear(&heat_feed_active);
 	}
 	sensor_tcal_heated_unlock();
 	return busy;
@@ -543,9 +553,15 @@ static void heated_clamp_rise_integral_locked(float filtered_c)
 
 void sensor_tcal_heated_check_safety(void)
 {
+	if (!atomic_get(&heat_feed_active)) {
+		return;
+	}
 	sensor_tcal_heated_lock();
 	sync_owner_locked();
 	if (heat.state != HEAT_RUNNING && heat.state != HEAT_FINALIZING) {
+		if (!sensor_tcal_heated_busy_locked() && owner_epoch == heat.epoch) {
+			atomic_clear(&heat_feed_active);
+		}
 		sensor_tcal_heated_unlock();
 		return;
 	}
@@ -566,11 +582,17 @@ void sensor_tcal_heated_check_safety(void)
 
 void sensor_tcal_heated_update_state(enum sensor_rest_state rest)
 {
+	if (!atomic_get(&heat_feed_active)) {
+		return;
+	}
 	bool rest_held = rest != SENSOR_REST_INACTIVE;
 	bool rest_granted = rest == SENSOR_REST_OBSERVED;
 	sensor_tcal_heated_lock();
 	sync_owner_locked();
 	if (heat.state != HEAT_RUNNING && heat.state != HEAT_FINALIZING) {
+		if (!sensor_tcal_heated_busy_locked() && owner_epoch == heat.epoch) {
+			atomic_clear(&heat_feed_active);
+		}
 		sensor_tcal_heated_unlock();
 		return;
 	}
@@ -792,6 +814,7 @@ void sensor_tcal_heated_finalize(void)
 			}
 			heat.state = HEAT_FINISHED;
 			heat.epoch++;
+			atomic_set(&heat_feed_active, 1);
 			sensor_calibration_heated_release_locked();
 		}
 	}
