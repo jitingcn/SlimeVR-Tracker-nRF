@@ -80,6 +80,7 @@ static struct { unsigned USBREGSTATUS; } power_registers;
 #define NRF_POWER (&power_registers)
 static int power_wake_sem;
 static bool plugged, power_init;
+static int power_init_event;
 static int64_t clock_ms, attempts_at[128];
 static unsigned attempts, voltage_updates, soc_updates, shutdowns, watchdogs, waits;
 static bool input_charging, input_charged, input_pmic, input_dock, status_plugged;
@@ -189,7 +190,17 @@ static void nrf_gpio_cfg_sense_set(int pin, int sense)
 static void nrf_gpio_cfg_input(int pin, int pull) {}
 bool vbus_read(void);
 bool vin_read(void);
-static void k_usleep(int us) { assert(power_init); }
+static uint32_t k_event_wait(int *event, uint32_t mask, bool reset, int timeout)
+{
+    (void)event; (void)reset; (void)timeout;
+    assert(power_init);
+    return mask;
+}
+static void k_event_post(int *event, uint32_t mask)
+{
+    (void)event; (void)mask;
+}
+static void k_usleep(int us) { (void)us; assert(power_init); }
 static int sys_user_shutdown(void) { ++boot_shutdowns; return 0; }
 #if PLUG_EXISTS
 static struct gpio_fixture charger_plug = {

@@ -118,11 +118,11 @@ static void packet_device_addr(uint8_t *report) // associate id and tracker addr
 static uint32_t dropped_reports = 0;
 static uint16_t max_dropped_reports = 0;
 
-int64_t last_registration_sent = 0;
+static int64_t last_registration_sent = 0;
 
 #define REGISTRATION_INTERVAL 100
 
-static void send_report(void)
+static bool send_report(void)
 {
 	int64_t now = k_uptime_get();
 	k_mutex_lock(&hid_submit_lock, K_FOREVER);
@@ -131,7 +131,7 @@ static void send_report(void)
 	if (!hid_configured || !hid_ready || hid_report_inflight) {
 		k_spin_unlock(&hid_state_lock, key);
 		k_mutex_unlock(&hid_submit_lock);
-		return;
+		return false;
 	}
 
 	uint32_t cons = (uint32_t)atomic_get(&hid_cons);
@@ -141,7 +141,7 @@ static void send_report(void)
 	if (pending == 0 && now - REGISTRATION_INTERVAL < last_registration_sent) {
 		k_spin_unlock(&hid_state_lock, key);
 		k_mutex_unlock(&hid_submit_lock);
-		return;
+		return false;
 	}
 
 	for (uint32_t i = 0; i < PACKETS_PER_USB_REPORT; i++) {
@@ -157,14 +157,16 @@ static void send_report(void)
 	/* Drop anything beyond one USB frame; publish consume before submit. */
 	if (pending > PACKETS_PER_USB_REPORT) {
 		dropped_reports += pending - PACKETS_PER_USB_REPORT;
-		if (dropped_reports > max_dropped_reports) {
-			max_dropped_reports = dropped_reports;
+		uint16_t clamped = (uint16_t)MIN(dropped_reports, (uint32_t)UINT16_MAX);
+		if (clamped > max_dropped_reports) {
+			max_dropped_reports = clamped;
 		}
 	}
 	atomic_set(&hid_cons, (atomic_val_t)prod);
 	hid_report_inflight = true;
 	k_spin_unlock(&hid_state_lock, key);
 
+	bool retry_soon = false;
 	int ret = hid_device_submit_report(hdev, USB_REPORT_SIZE_BYTES, submit_stage);
 	if (ret != 0) {
 		/* A failed submission does not transfer buffer ownership. */
@@ -172,20 +174,23 @@ static void send_report(void)
 		hid_report_inflight = false;
 		/* Registration fillers do not represent dropped queued packets. */
 		dropped_reports += MIN(pending, PACKETS_PER_USB_REPORT);
-		if (dropped_reports > max_dropped_reports) {
-			max_dropped_reports = dropped_reports;
+		uint16_t clamped = (uint16_t)MIN(dropped_reports, (uint32_t)UINT16_MAX);
+		if (clamped > max_dropped_reports) {
+			max_dropped_reports = clamped;
 		}
 		k_spin_unlock(&hid_state_lock, key);
 		if (ret != -EACCES) {
 			LOG_ERR("Failed to submit report: %d", ret);
 		}
+		retry_soon = true;
 	} else {
 		last_registration_sent = k_uptime_get();
 	}
 	k_mutex_unlock(&hid_submit_lock);
+	return retry_soon;
 }
 
-int64_t last_dropped_report_log = 0;
+static int64_t last_dropped_report_log = 0;
 
 #define DROPPED_REPORT_LOG_INTERVAL 5000
 
@@ -204,18 +209,28 @@ static void hid_thread(void *p1, void *p2, void *p3)
 			continue;
 		}
 
-		send_report();
+		bool retry_soon = send_report();
+		int64_t now = k_uptime_get();
 
-		if (k_uptime_get() - DROPPED_REPORT_LOG_INTERVAL > last_dropped_report_log) {
+		if (now - DROPPED_REPORT_LOG_INTERVAL > last_dropped_report_log) {
 			if (dropped_reports) {
 				LOG_INF("Dropped reports: %u (max: %u)", dropped_reports, max_dropped_reports);
 			}
 			dropped_reports = 0;
 			max_dropped_reports = 0;
-			last_dropped_report_log = k_uptime_get();
+			last_dropped_report_log = now;
 		}
 
-		(void)k_sem_take(&hid_wake, K_MSEC(1));
+		k_timeout_t wait;
+		if (retry_soon) {
+			wait = K_MSEC(1);
+		} else {
+			int64_t reg_due = last_registration_sent + REGISTRATION_INTERVAL;
+			int64_t log_due = last_dropped_report_log + DROPPED_REPORT_LOG_INTERVAL + 1;
+			int64_t deadline = reg_due < log_due ? reg_due : log_due;
+			wait = deadline <= now ? K_MSEC(1) : K_TIMEOUT_ABS_MS(deadline);
+		}
+		(void)k_sem_take(&hid_wake, wait);
 	}
 }
 

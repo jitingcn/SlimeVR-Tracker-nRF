@@ -49,6 +49,7 @@ enum sys_regulator {
 
 static bool plugged = false;
 static bool power_init = false;
+static K_EVENT_DEFINE(power_init_event);
 
 LOG_MODULE_REGISTER(power, LOG_LEVEL_INF);
 
@@ -852,9 +853,10 @@ static int sys_power_state_request(enum sys_power_request id)
 
 bool vin_read(void)
 {
-	while (!power_init)
-		k_usleep(1); // wait for first battery read
-	return plugged;
+	if (!__atomic_load_n(&power_init, __ATOMIC_ACQUIRE)) {
+		k_event_wait(&power_init_event, 1U, false, K_FOREVER);
+	}
+	return __atomic_load_n(&plugged, __ATOMIC_ACQUIRE);
 }
 
 bool vbus_read(void)
@@ -1085,11 +1087,13 @@ static void power_thread(void)
 		bool abnormal_reading = battery_mV < 100 || battery_mV > 6000;
 		bool battery_available = battery_mV > 1500 && !abnormal_reading; // Keep working without the battery connected, otherwise it is obviously too dead to boot system
 		// Separate detection of vin
-		if (!plugged && battery_mV > 4300 && !abnormal_reading)
-			plugged = true;
-		else if ((plugged && battery_mV <= 4250) || abnormal_reading)
-			plugged = false;
-		bool raw_device_plugged = charging || charged || plugged || usb_plugged || charger_plugged;
+		bool next_plugged = __atomic_load_n(&plugged, __ATOMIC_RELAXED);
+		if (!next_plugged && battery_mV > 4300 && !abnormal_reading)
+			next_plugged = true;
+		else if ((next_plugged && battery_mV <= 4250) || abnormal_reading)
+			next_plugged = false;
+		__atomic_store_n(&plugged, next_plugged, __ATOMIC_RELEASE);
+		bool raw_device_plugged = charging || charged || next_plugged || usb_plugged || charger_plugged;
 #if CONFIG_SENSOR_TCAL_HEATED
 		raw_device_plugged = raw_device_plugged || heater_external_power_present();
 #endif
@@ -1115,7 +1119,8 @@ static void power_thread(void)
 				set_status(SYS_STATUS_SYSTEM_ERROR, true);
 			}
 			set_regulator(SYS_REGULATOR_DCDC); // Switch to DCDC
-			power_init = true;
+			__atomic_store_n(&power_init, true, __ATOMIC_RELEASE);
+			k_event_post(&power_init_event, 1U);
 		}
 
 		if ((battery_discharged && !device_plugged) || docked) // TODO: docked may or may not also mean device_plugged due to charging

@@ -8,14 +8,14 @@ from c_extract import extract_block
 
 
 def function(source, name):
-    pattern = rf"^(?:static\s+)?(?:inline\s+)?(?:int|void|bool)\s+{re.escape(name)}\s*\([^;{{]*\)\s*\{{"
+    pattern = rf"^(?:static\s+)?(?:__noinline\s+)?(?:inline\s+)?(?:int|void|bool)\s+{re.escape(name)}\s*\([^;{{]*\)\s*\{{"
     return extract_block(source, pattern)
 
 
 hid = (tracker / "src/hid.c").read_text()
 usb = (tracker / "src/usb.c").read_text()
 parts = [hid[hid.index("struct tracker_report {"):hid.index("LOG_MODULE_REGISTER(hid_event")],
-         hid[hid.index("static uint32_t dropped_reports"):hid.index("static void send_report")]]
+         hid[hid.index("static uint32_t dropped_reports"):hid.index("static bool send_report")]]
 parts.append(function((tracker / "src/system/system.c").read_text(), "sys_get_bootloader_info"))
 parts += [function(hid, name) for name in ("hid_set_configured", "hid_wait_for_idle",
           "packet_device_addr", "send_report", "input_report_done_cb", "iface_ready_cb",
@@ -25,7 +25,7 @@ parts += [function(hid, name) for name in ("hid_set_configured", "hid_wait_for_i
 parts = [usb[usb.index("static int64_t usb_start_time_ms;"):usb.index("LOG_MODULE_REGISTER(usb")]]
 parts += [function(usb, name) for name in ("usb_serial_stop_locked", "usb_configure_locked", "usb_configure",
           "usb_enable_device", "usb_hid_vbus_changed", "usb_hid_service_device", "status_cb",
-          "usb_init_thread")]
+          "usb_init_once")]
 (output / "usb_lifecycle.inc").write_text("\n\n".join(parts) + "\n")
 
 parts = []

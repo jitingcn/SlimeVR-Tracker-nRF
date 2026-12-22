@@ -30,6 +30,14 @@ struct retained_data {
 	 */
 	uint32_t build_timestamp;
 
+	/* Battery statistics.  Tracking for discharge curve only begins
+	 * after ~3% discharged.  If battery_pptt has changed significantly
+	 * compared to min_battery_pptt since the last update,
+	 * the statistics are cleared and may be saved to NVS.
+	 */
+	int16_t max_battery_pptt;
+	int16_t min_battery_pptt;
+
 	/* The uptime from the current session the last time the
 	 * retained data was updated.
 	 */
@@ -40,14 +48,6 @@ struct retained_data {
 	 */
 	uint64_t uptime_sum;
 
-	/* Battery statistics.  Tracking for discharge curve only begins
-	 * after ~3% discharged.  If battery_pptt has changed significantly
-	 * compared to min_battery_pptt since the last update,
-	 * the statistics are cleared and may be saved to NVS.
-	 */
-	int16_t max_battery_pptt;
-	int16_t min_battery_pptt;
-
 	/* Battery uptime from last retained update */
 	uint64_t battery_uptime_latest;
 
@@ -55,32 +55,30 @@ struct retained_data {
 	uint64_t battery_runtime_sum;
 
 	/* Interval start; UINT64_MAX runtime means the crossing was missed. */
-	int16_t battery_pptt_saved;
 	uint64_t battery_runtime_saved;
 	/* Completed 5% runtime awaiting an NVS retry. */
 	uint64_t battery_interval_pending_runtime;
 
+	int16_t battery_pptt_saved;
 	/* Calibrated discharge curve */
 	int16_t battery_pptt_curve[18];
 
-	uint8_t reboot_counter;
-	uint8_t paired_addr[8];
+	uint16_t imu_addr;
+	uint16_t mag_addr;
 
 	float gyroBias[3];
 	float magBAinv[4][3];
 	float accBAinv[4][3];
 	float gyroSensScale[3]; // Gyro sensitivity
 
-
+	uint8_t reboot_counter;
+	uint8_t paired_addr[8];
 	uint8_t fusion_id; // fusion_data_stored
 #if CONFIG_SENSOR_USE_VQF
 	uint8_t fusion_data[904];
 #else
 	uint8_t fusion_data[840]; // Other fusion implementations
 #endif
-
-	uint16_t imu_addr;
-	uint16_t mag_addr;
 
 	uint8_t imu_reg;
 	uint8_t mag_reg;
@@ -102,7 +100,6 @@ struct retained_data {
 	} onlineMagState;
 
 #if CONFIG_SENSOR_USE_TCAL
-	bool tcal_enabled; // Temperature calibration compensation enabled
 	float gyroTemp;
 
 	#define TCAL_BUFFER_SIZE                                                                                               \
@@ -118,12 +115,13 @@ struct retained_data {
 
 	// Boot calibration state (runtime only, persists in WoM but resets on full reboot)
 	struct {
+		float doffset[3];          // Calculated D_offset (runtime only)
 		bool enabled;              // Feature enabled
 		bool completed;            // Completed for this boot
 		uint8_t attempt_count;     // Number of attempts
-		float doffset[3];          // Calculated D_offset (runtime only)
 		bool doffset_valid;        // D_offset is valid
 	} bootCalState;
+	bool tcal_enabled; // Temperature calibration compensation enabled
 #endif
 
 	/* CRC used to validate the retained data.  This must be

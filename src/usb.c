@@ -35,7 +35,7 @@ static bool usb_hid_enable_failed;
 
 LOG_MODULE_REGISTER(usb, LOG_LEVEL_INF);
 
-static void usb_init_thread(void);
+static __noinline void usb_init_once(void);
 struct usb_ctrl_service_state;
 static void usb_ctrl_thread(void *p1, void *p2, void *p3);
 static void usb_ctrl_service_step(
@@ -44,17 +44,6 @@ static void usb_ctrl_service_step(
 	struct usb_ctrl_service_state *state
 );
 K_THREAD_DEFINE(usb_ctrl_thread_id, CONFIG_USB_CTRL_THREAD_STACK_SIZE, usb_ctrl_thread, NULL, NULL, NULL, CONSOLE_THREAD_PRIORITY, 0, 0);
-K_THREAD_DEFINE(
-	usb_init_thread_id,
-	CONFIG_USB_INIT_THREAD_STACK_SIZE,
-	usb_init_thread,
-	NULL,
-	NULL,
-	NULL,
-	USB_INIT_THREAD_PRIORITY,
-	0,
-	500
-); // Wait before enabling USB
 
 #define SLIMEVR_USB_STRING_MANUFACTURER_IDX 1U
 #define SLIMEVR_USB_STRING_PRODUCT_IDX 2U
@@ -455,7 +444,7 @@ static void status_cb(struct usbd_context *const ctx, const struct usbd_msg *con
 	}
 }
 
-static void usb_init_thread(void)
+static __noinline void usb_init_once(void)
 {
 	int ret;
 	usb_start_time_ms = k_uptime_get();
@@ -606,6 +595,9 @@ static void usb_ctrl_thread(void *p1, void *p2, void *p3)
 	const struct log_backend *const backend = log_backend_get_by_name("log_backend_uart");
 	const struct device *const dev_console = DEVICE_DT_GET(DT_CHOSEN(zephyr_console));
 	struct usb_ctrl_service_state state = {0};
+
+	k_msleep(500); // Wait before enabling USB
+	usb_init_once();
 
 	while (1) {
 		uint32_t epoch;

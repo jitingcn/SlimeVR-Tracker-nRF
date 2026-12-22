@@ -541,7 +541,7 @@ ZTEST(hid_lifecycle, test_initial_vbus_event_wins_over_later_sample)
 	atomic_set(&enable_calls, 0); atomic_set(&disable_calls, 0); action_count = 0;
 	setup_error = 0; setup_event = USBD_MSG_VBUS_READY;
 	can_detect_vbus = true; physical_vbus = false;
-	usb_init_thread();
+	usb_init_once();
 	zassert_true(usb_hid_initialized);
 	zassert_true(usb_hid_vbus_wanted);
 	usb_hid_service_device();
@@ -553,7 +553,7 @@ ZTEST(hid_lifecycle, test_initial_vbus_event_wins_over_later_sample)
 	usb_hid_enabled = false; controller_enabled = false; stack_enabled = false;
 	atomic_set(&enable_calls, 0); atomic_set(&disable_calls, 0); action_count = 0;
 	setup_event = USBD_MSG_VBUS_REMOVED; physical_vbus = true;
-	usb_init_thread();
+	usb_init_once();
 	zassert_false(usb_hid_vbus_wanted);
 	usb_hid_service_device();
 	zassert_equal(atomic_get(&disable_calls), 1);
@@ -565,7 +565,7 @@ ZTEST(hid_lifecycle, test_initial_vbus_event_wins_over_later_sample)
 	usb_hid_initialized = false; usb_hid_enabled = false; controller_enabled = false; stack_enabled = false;
 	atomic_set(&enable_calls, 0); action_count = 0;
 	setup_error = -ENODEV; setup_event = -1;
-	usb_init_thread();
+	usb_init_once();
 	usb_hid_service_device();
 	zassert_false(usb_hid_initialized);
 	zassert_equal(atomic_get(&enable_calls), 0);
