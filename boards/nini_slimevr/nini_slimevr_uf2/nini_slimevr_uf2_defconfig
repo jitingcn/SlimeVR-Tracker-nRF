@@ -1,0 +1,34 @@
+# Copyright (c) 2024 Nordic Semiconductor ASA
+# SPDX-License-Identifier: Apache-2.0
+
+CONFIG_ARM_MPU=y
+CONFIG_HW_STACK_PROTECTION=y
+
+CONFIG_SLIMEVR_USB_DEVICE_MANUFACTURER="SlimeVR"
+CONFIG_SLIMEVR_USB_DEVICE_PRODUCT="NiNi_Unicorn & MINGYUE Smol SlimeVR Tracker"
+
+CONFIG_BATTERY_USE_REG_BUCK_MAPPING=y
+CONFIG_SENSOR_ROTATION_0=y
+
+# ODR: 100 Hz accelerometer is the upstream default. The gyro remains at
+# 400 Hz, which the ICM45686 ODR table supports, and the magnetometer runs at
+# 100 Hz (the QMC5883P normal-mode operating point).
+CONFIG_SENSOR_ACCEL_ODR=100
+CONFIG_SENSOR_GYRO_ODR=400
+CONFIG_SENSOR_MAG_ODR=100
+
+# Sensor driver whitelist. This board uses the ICM-45688 (ICM45686 driver)
+# and the QMC5883P. LSM6DSV, QMC5883L and MMC5983MA are kept for compatible
+# hardware revisions. Restricting the driver set keeps the image within the
+# 436 KiB nRF52833 application slot.
+CONFIG_SENSOR_IMU_DRIVERS_MINIMAL=y
+CONFIG_SENSOR_MAG_DRIVERS_MINIMAL=y
+CONFIG_SENSOR_DRV_ICM45686=y
+CONFIG_SENSOR_DRV_LSM6DSV=y
+CONFIG_SENSOR_DRV_QMC5883L=y
+CONFIG_SENSOR_DRV_QMC5883P=y
+CONFIG_SENSOR_DRV_MMC5983MA=y
+
+# Generate UF2 for the Adafruit nRF52 bootloader.
+CONFIG_BUILD_OUTPUT_UF2=y
+CONFIG_BUILD_OUTPUT_UF2_FAMILY_ID="0x621e937a"
