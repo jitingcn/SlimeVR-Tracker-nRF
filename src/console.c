@@ -717,8 +717,7 @@ int console_serial_start(void)
 #endif
 	printk("*** " CONFIG_SLIMEVR_USB_DEVICE_MANUFACTURER " " CONFIG_SLIMEVR_USB_DEVICE_PRODUCT " ***\n");
 	printk(FW_STRING);
-	printk("Repo: %s | Branch: %s\n", FW_GIT_REPO_URL, FW_GIT_BRANCH);
-	printk("Type 'help' to show available commands.\n");
+	printk("Repo: %s | Branch: %s\nType 'help' for commands.\n", FW_GIT_REPO_URL, FW_GIT_BRANCH);
 	return 0;
 #else
 	return 0;
@@ -808,13 +807,15 @@ static bool console_reset_confirm(enum console_reset_target target)
 #if USB_CONSOLE_IS_CDC || UART_CONSOLE_EXISTS
 	k_spin_unlock(&console_input.lock, key);
 #endif
-	if (!confirmed && target == CONSOLE_RESET_BAT) {
-		printk("Reset clears battery calibration. Repeat 'reset bat' within 10 seconds to confirm; "
-		       "any other submitted line cancels.\n");
-		led_request_event(LED_OWNER_POWER, led_request_id(), led_event_id(), LED_INPUT_ACK);
-	} else if (!confirmed) {
-		printk("Reset clears pairing, sensor calibration, and battery calibration. "
-		       "Repeat 'reset all' within 10 seconds to confirm; any other submitted line cancels.\n");
+	if (!confirmed) {
+		bool bat = target == CONSOLE_RESET_BAT;
+		printk("Clears %s. Repeat 'reset %s' within 10 seconds to confirm; "
+		       "any other submitted line cancels.\n",
+		       bat ? "battery cal" : "all settings",
+		       bat ? "bat" : "all");
+		if (bat) {
+			led_request_event(LED_OWNER_POWER, led_request_id(), led_event_id(), LED_INPUT_ACK);
+		}
 	}
 	return confirmed;
 }
@@ -825,11 +826,8 @@ static void print_board(void)
 	printk(CONFIG_SLIMEVR_USB_DEVICE_MANUFACTURER " " CONFIG_SLIMEVR_USB_DEVICE_PRODUCT "\n");
 #endif
 	printk(FW_STRING);
-	printk("Repo: %s | Branch: %s\n", FW_GIT_REPO_URL, FW_GIT_BRANCH);
-
-	printk("\nBoard: " CONFIG_BOARD "\n");
-	printk("SOC: " CONFIG_SOC "\n");
-	printk("Target: " CONFIG_BOARD_TARGET "\n");
+	printk("Repo: %s | Branch: %s\n\nBoard: " CONFIG_BOARD "\nSOC: " CONFIG_SOC "\nTarget: " CONFIG_BOARD_TARGET "\n",
+	       FW_GIT_REPO_URL, FW_GIT_BRANCH);
 	sys_print_bootloader();
 }
 
@@ -848,14 +846,11 @@ static void print_sens_calibration_info(void)
 	float deg_z = (1.0f - (1.0f / scale_z)) * (360.0f * CONFIG_SENSOR_SENS_REV);
 
 	printk(
-		"Gyroscope sensitivity (degrees diff over %u rev): %.3f %.3f %.3f\n",
+		"Gyro sens diff (%u rev): %.3f %.3f %.3f\nGyro sens scale: %.5f %.5f %.5f\n",
 		(int)CONFIG_SENSOR_SENS_REV,
 		(double)deg_x,
 		(double)deg_y,
-		(double)deg_z
-	);
-	printk(
-		"Gyroscope sensitivity scale: %.5f %.5f %.5f\n",
+		(double)deg_z,
 		(double)scale_x,
 		(double)scale_y,
 		(double)scale_z
@@ -927,9 +922,9 @@ static void print_mag_calibration_status(void)
 {
 	struct online_mag_diagnostics status;
 	sensor_calibration_online_mag_diagnostics(&status);
-	printk("Online mag debug: %s (runtime only)\n", sensor_calibration_get_online_mag_debug() ? "on" : "off");
 	printk(
-		"Calibration: %s (live, norm_cv=%.3f)\n",
+		"Online mag debug: %s (runtime)\nCalibration: %s (norm_cv=%.3f)\n",
+		sensor_calibration_get_online_mag_debug() ? "on" : "off",
 		status.trial ? "trial" : (status.has_model ? "active" : "none"),
 		(double)sensor_calibration_get_mag_quality()
 	);
@@ -941,18 +936,18 @@ static void print_mag_calibration_status(void)
 	int samples = sensor_calibration_online_mag_status(&dir_bias);
 	static const char *const phases[] = {
 		[TRAINING] = "collecting",
-		[FREEZE_REQUESTED] = "freeze-requested",
+		[FREEZE_REQUESTED] = "freeze-req",
 		[FROZEN] = "fitting",
-		[VALIDATION_READY] = "validation-ready",
+		[VALIDATION_READY] = "val-ready",
 		[VALIDATING] = "validating",
 		[PROBATION] = "probation",
-		[CONFIRMATION_READY] = "confirmation-ready",
+		[CONFIRMATION_READY] = "confirm-ready",
 	};
 	static const char *const outcomes[] = {
 		[ONLINE_MAG_NONE] = "pending",
 		[ONLINE_MAG_UNCHANGED] = "unchanged",
-		[ONLINE_MAG_ENVIRONMENT] = "environment-reference",
-		[ONLINE_MAG_UPDATED] = "calibration-updated",
+		[ONLINE_MAG_ENVIRONMENT] = "env-ref",
+		[ONLINE_MAG_UPDATED] = "updated",
 		[ONLINE_MAG_REJECTED] = "rejected",
 	};
 	static const char *const rejections[] = {
@@ -968,19 +963,22 @@ static void print_mag_calibration_status(void)
 		[ONLINE_MAG_REJECT_OVERFLOW] = "overflow",
 		[ONLINE_MAG_REJECT_NO_BENEFIT] = "no-benefit",
 	};
-	printk("Online: enabled, %d training samples, dir_bias=%.2f\n", samples, (double)dir_bias);
 	printk(
-		"  Phase: %s; last result: %s; rejection: %s; fit_errno=%d\n",
+		"Online: enabled, %d samples, dir_bias=%.2f\n"
+		"  Phase: %s; result: %s; reject: %s; err=%d; gate: %s\n",
+		samples,
+		(double)dir_bias,
 		status.phase < ARRAY_SIZE(phases) ? phases[status.phase] : "unknown",
 		status.outcome < ARRAY_SIZE(outcomes) ? outcomes[status.outcome] : "unknown",
 		status.rejection < ARRAY_SIZE(rejections) ? rejections[status.rejection] : "unknown",
-		status.fit_errno
+		status.fit_errno,
+		status.last_gate < ARRAY_SIZE(rejections) ? rejections[status.last_gate] : "unknown"
 	);
-	printk("  Last gate: %s\n", status.last_gate < ARRAY_SIZE(rejections) ? rejections[status.last_gate] : "unknown");
 	if (status.score_valid) {
 		printk(
-			"  Evidence (%s, %u ms): radial samples=%u cells=%u; gravity samples=%u cells=%u; old_rms=%.4f "
-			"new_rms=%.4f\n",
+			"  Ev (%s, %u ms): rad=%u/%uc grav=%u/%uc rms=%.4f->%.4f\n"
+			"  Poles: r=0x%02x g=0x%02x worst=%.4f max=%.4f\n"
+			"  Dip: %.2f->%.2f d=%.2f deg\n",
 			status.score_phase < ARRAY_SIZE(phases) ? phases[status.score_phase] : "unknown",
 			(unsigned)status.phase_age_ms,
 			status.radial_count,
@@ -988,24 +986,18 @@ static void print_mag_calibration_status(void)
 			status.dip_count,
 			status.dip_cells,
 			(double)status.old_rms,
-			(double)status.new_rms
-		);
-		printk(
-			"  Poles: radial=0x%02x gravity=0x%02x (all=0x3f); worst_cell_rms=%.4f max_error=%.4f\n",
+			(double)status.new_rms,
 			status.radial_poles,
 			status.dip_poles,
 			(double)status.worst_cell_rms,
-			(double)status.max_radial_error
-		);
-		printk(
-			"  Dip: old_sd=%.2f deg new_sd=%.2f deg window_delta=%.2f deg\n",
+			(double)status.max_radial_error,
 			(double)(status.old_dip_sd * 57.2957795f),
 			(double)(status.new_dip_sd * 57.2957795f),
 			(double)(status.dip_delta * 57.2957795f)
 		);
 	} else {
 		printk(
-			"  Evidence: no scored holdout; holdout_age=%u ms triggering_error=%.4f\n",
+			"  Ev: no holdout; age=%u ms err=%.4f\n",
 			(unsigned)status.phase_age_ms,
 			(double)status.max_radial_error
 		);
@@ -1030,13 +1022,10 @@ static void print_sensor_summary(void)
 	float current_gyro_offset[3];
 	sensor_calibration_get_last_gyro_offset(current_gyro_offset);
 	printk(
-		"T-Cal: flag=%s apply=%s points=%u\n",
+		"T-Cal: %s apply=%s pts=%u\nT-Cal bias: %.5f %.5f %.5f @ %.2f C\n",
 		sensor_tcal_get_enabled() ? "on" : "off",
 		sensor_tcal_get_apply_mode_name(),
-		retained->tempCalState.count
-	);
-	printk(
-		"Gyroscope bias tcal (real-time): %.5f %.5f %.5f at %.2f C\n",
+		retained->tempCalState.count,
 		(double)current_gyro_offset[0],
 		(double)current_gyro_offset[1],
 		(double)current_gyro_offset[2],
@@ -1067,41 +1056,38 @@ static void print_sensor_detail(void)
 	float mag_hz = sensor_get_mag_odr();
 	float mag_feed_hz = sensor_get_mag_feed_hz();
 	float work_time_ms = sensor_get_processing_work_time_ms();
-	printk("\nRates:\n");
-	printk("  Gyro ODR:    %.2f Hz\n", (double)sensor_get_gyro_odr());
-	printk("  Accel ODR:   %.2f Hz\n", (double)sensor_get_accel_odr());
-	if (mag_hz > 0.0f) {
-		printk("  Mag ODR:     %.2f Hz\n", (double)mag_hz);
-	} else {
-		printk("  Mag ODR:     n/a\n");
-	}
-	if (mag_feed_hz > 0.0f) {
-		printk("  Mag feed:    ~%.1f Hz\n", (double)mag_feed_hz);
-	} else if (mag_hz > 0.0f && sensor_get_mag_enabled()) {
-		printk("  Mag feed:    measuring...\n");
-	}
-	printk("  Fusion rate: %.2f Hz\n", (double)sensor_get_fusion_rate());
-#if CONFIG_SENSOR_GYRO_OVERSAMPLING > 1 || CONFIG_SENSOR_ACCEL_OVERSAMPLING > 1
 	printk(
-		"  Oversample:  gyro %dx, accel %dx\n",
-		CONFIG_SENSOR_GYRO_OVERSAMPLING,
-		CONFIG_SENSOR_ACCEL_OVERSAMPLING
+		"\nRates: gyro %.2f Hz | accel %.2f Hz | fusion %.2f Hz\n",
+		(double)sensor_get_gyro_odr(),
+		(double)sensor_get_accel_odr(),
+		(double)sensor_get_fusion_rate()
 	);
+	if (mag_hz > 0.0f) {
+		printk("Mag ODR: %.2f Hz", (double)mag_hz);
+		if (mag_feed_hz > 0.0f) {
+			printk(" (feed ~%.1f Hz)", (double)mag_feed_hz);
+		} else if (sensor_get_mag_enabled()) {
+			printk(" (measuring)");
+		}
+		printk("\n");
+	} else {
+		printk("Mag ODR: n/a\n");
+	}
+#if CONFIG_SENSOR_GYRO_OVERSAMPLING > 1 || CONFIG_SENSOR_ACCEL_OVERSAMPLING > 1
+	printk("Oversample: gyro %dx, accel %dx\n", CONFIG_SENSOR_GYRO_OVERSAMPLING, CONFIG_SENSOR_ACCEL_OVERSAMPLING);
 #endif
 	if (work_time_ms > 0.0f) {
-		printk("  Work time:   ~%.1f ms/loop\n", (double)work_time_ms);
-	} else {
-		printk("  Work time:   n/a\n");
+		printk("Work: ~%.1f ms/loop\n", (double)work_time_ms);
 	}
 	printk(
-		"  Test mode:   %s (target=%u, effective=%u TPS)\n",
-		test_mode_get() ? "enabled" : "disabled",
+		"Test mode: %s (target=%u, eff=%u TPS)\n",
+		test_mode_get() ? "on" : "off",
 		test_mode_get_target_tps(),
 		test_mode_effective_tps()
 	);
 
 #if CONFIG_SENSOR_USE_ACCEL_CALIBRATION
-	printk("\nAccelerometer matrix:\n");
+	printk("\nAccel matrix:\n");
 	for (int i = 0; i < 3; i++) {
 		printk(
 			"%.5f %.5f %.5f %.5f\n",
@@ -1111,21 +1097,18 @@ static void print_sensor_detail(void)
 			(double)calibration.accel_matrix[3][i]
 		);
 	}
-
-	printk("\nAccel calibration:\n");
 	printk(
-		"  Offset: [%.5f, %.5f, %.5f]\n",
+		"Accel off: [%.5f, %.5f, %.5f] scale: [%.5f, %.5f, %.5f]\n",
 		(double)calibration.accel_matrix[0][0],
 		(double)calibration.accel_matrix[0][1],
-		(double)calibration.accel_matrix[0][2]
+		(double)calibration.accel_matrix[0][2],
+		(double)calibration.accel_matrix[1][0],
+		(double)calibration.accel_matrix[2][1],
+		(double)calibration.accel_matrix[3][2]
 	);
-	float diag_x = calibration.accel_matrix[1][0];
-	float diag_y = calibration.accel_matrix[2][1];
-	float diag_z = calibration.accel_matrix[3][2];
-	printk("  Scale: [%.5f, %.5f, %.5f]\n", (double)diag_x, (double)diag_y, (double)diag_z);
 #endif
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-	printk("Magnetometer matrix (stored):\n");
+	printk("Mag matrix (stored):\n");
 	for (int i = 0; i < 3; i++) {
 		printk(
 			"%.5f %.5f %.5f %.5f\n",
@@ -1339,156 +1322,116 @@ static void print_meow(void)
 
 static void print_button_help(void)
 {
-	printk("Button Functions (current build):\n");
+	static const char button_help[] =
+		"Buttons:\n"
 #if CONSOLE_BUTTON_EXISTS
-	printk("  Short press (1x):          Reboot (blocked in test mode)\n");
+		" 1x: reboot\n"
 #if CONFIG_USER_EXTRA_ACTIONS
-	printk("  Quick press (2x):          Calibrate sensor ZRO\n");
-	printk("  Quick press (3x):          Reset active pairing\n");
+		" 2x: ZRO cal | 3x: clear pair\n"
 #if DFU_EXISTS
 #if defined(CONFIG_BOARD_STYRIA_MINI_UF2)
-	printk("  Quick press (6x/7x):       Enter DFU bootloader\n");
+		" 6x/7x: DFU\n"
 #else
-	printk("  Quick press (4x/5x):       Enter DFU bootloader\n");
+		" 4x/5x: DFU\n"
 #endif
 #if ADAFRUIT_BOOTLOADER
-	printk("  Quick press (8x/9x):       Enter OTA DFU (BLE) if flashed SD (softdevice) firmware\n");
+		" 8x/9x: BLE OTA DFU (SD)\n"
 #else
-	printk("  Quick press (8x/9x):       Enter DFU bootloader\n");
+		" 8x/9x: DFU\n"
 #endif
 #endif
 #if USER_SHUTDOWN_ENABLED
-	printk("  Hold (~1s):                Power off; keep holding ~5s to cancel\n");
+		" Hold 1s: power off (5s: cancel)\n"
 #else
-	printk("  Hold (~1s):                Reboot; keep holding ~5s to cancel\n");
+		" Hold 1s: reboot (5s: cancel)\n"
 #endif
 #else
 #if USER_SHUTDOWN_ENABLED
-	printk("  Hold (~1s):                Power off; keep holding ~5s to reset pairing\n");
+		" Hold 1s: power off (5s: clear pair)\n"
 #else
-	printk("  Hold (~1s):                Reboot; keep holding ~5s to reset pairing\n");
+		" Hold 1s: reboot (5s: clear pair)\n"
 #endif
 #endif
 #if USB_CONSOLE_IS_CDC && DFU_EXISTS
-	printk("  Hold while USB connects:   Enter DFU bootloader\n");
+		" Hold on USB plug: DFU\n"
 #endif
-	printk("  During OTA:                Button actions are blocked\n");
 #else
-	printk("  No sw0 button is defined for this board\n");
+		" No sw0 button\n"
 #endif
+		;
+	printk("%s", button_help);
 #if CONFIG_SENSOR_TCAL_HEATED && DT_NODE_HAS_PROP(DT_ALIAS(heater_button), gpios)
-	printk("  Heater button hold (3s):   Start heated T-Cal at %d C (release first)\n",
-	       CONFIG_SENSOR_TCAL_HEATED_DEFAULT_TARGET_C);
-	printk("                            Ignored during OTA or an active heated session\n");
+	printk(" Heater hold 3s: heated T-Cal (%d C)\n", CONFIG_SENSOR_TCAL_HEATED_DEFAULT_TARGET_C);
 #endif
-	printk("\n");
 }
 
 static void print_help(void)
 {
-	printk("\n=== Available Commands ===\n\n");
-	printk("Device Information:\n");
-	printk("  info                       Get device information\n");
+	static const char help_text[] =
+		"\nCommands:\n"
+		"Info: info | "
 #if CONFIG_CUSTOMER_INFO
-	printk("  customer                   Get manufacturing provenance details\n");
+		"customer | "
 #endif
-	printk("  sensor                     Get sensor rates and calibration detail\n");
-	printk("  uptime                     Get device uptime\n");
-	printk("  battery                    Get battery information\n");
-	printk("\n");
-	printk("Sensor Management:\n");
-	printk("  scan                       Restart sensor scan\n");
-	printk("  calibrate                  Calibrate sensor ZRO\n");
+		"sensor | uptime | battery | nvs"
+#if CONFIG_THREAD_ANALYZER
+		" | stack"
+#endif
+		"\n"
+		"Sensor: scan | calibrate"
 #if CONFIG_SENSOR_USE_ACCEL_CALIBRATION
-	printk("  calibrate acc              Calibrate accelerometer (18 orientations)\n");
-	printk("  6-side                     Alias for calibrate acc\n");
+		" [acc] (6-side)"
 #endif
+		"\n"
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-	printk("  mag                        Show magnetometer status\n");
-	printk("  mag on|off                 Enable/disable magnetometer\n");
-	printk("  mag auto on|off     Enable/disable online magnetometer calibration\n");
-	printk("  mag debug on|off           Toggle online calibration logs (runtime only)\n");
-	printk("  mag clear                  Clear magnetometer calibration\n");
-	printk("  mag cal                    Start magnetometer calibration\n");
+		" mag [on|off|auto <on|off>|debug <on|off>|clear|cal]\n"
 #endif
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
-	printk("  sens <x>,<y>,<z>           Set gyro sensitivity (deg diff over %u rev)\n", (int)CONFIG_SENSOR_SENS_REV);
-	printk("  sens auto <x|y|z> [rev]    Auto-calibrate gyro sensitivity by spinning (default %u rev)\n", SENS_CAL_DEFAULT_REVOLUTIONS);
-	printk("  sens reset                 Reset gyro sensitivity calibration\n");
+		" sens <x,y,z|auto <x|y|z> [rev]|reset>\n"
 #endif
 #if CONFIG_SENSOR_USE_TCAL
-	// Update the help string to show the new command set
-	printk("  tcal <on|off|status|dump|test temp|remove index|auto on|auto off> Temperature calibration\n");
-	printk("  tcal export                         One-line lossless temperature backup\n");
-	printk("  tcal import                         Wait for ready, paste backup; Ctrl-C cancels\n");
+		" tcal <on|off|status|clear|dump|test|remove|check|auto|boot|export|import"
 #if CONFIG_SENSOR_TCAL_HEATED
-	printk("  tcal heat <start [temp]|stop|status> Closed-loop heated calibration\n");
+		"|heat"
 #endif
+		">\n"
 #endif
-	printk("\n");
-	printk("Connection:\n");
-	printk("  set <address>              Manually set receiver\n");
-	printk("  pair                       Enter pairing mode\n");
-	printk("  clear                      Clear pairing data\n");
-	printk("  tdma <on|off>              Enable/disable TDMA scheduling\n");
+		"Link: set <addr> | pair | clear | tdma [on|off] | "
 #if CONFIG_CONNECTION_RELAY
-	printk("  relay                      Link supervision and relay head status\n");
+		"relay | "
 #endif
-	printk("  radio <on|off>             Stop/restart ESB radio (diagnostic A/B for IMU noise)\n");
-	printk("\n");
-	printk("  channel <0-100>            Set RF channel (saved to NVS)\n");
-	printk("    Example: channel 25       Set RF channel to 25\n");
-	printk("  clearchannel               Clear RF channel (use default)\n");
-	printk("\n");
-	printk("System:\n");
-	printk("  wom timeout [minutes]      Query/set normal WOM timeout (1-35791 min; 0=default)\n");
-	printk("                             Low-activity wake timeout stays unchanged\n");
-	printk("  wom enter                  Request wake-on-motion sleep after >=5 s warning\n");
-	printk("  shutdown                   Power off the device\n");
-	printk("  reboot                     Soft reset the device\n");
+		"radio <on|off> | channel <0-100> | clearchannel\n"
+		"System: wom <enter|timeout [min]> | shutdown | reboot"
 #if DFU_EXISTS
-	printk("  dfu                        Enter DFU bootloader\n");
+		" | dfu"
 #if ADAFRUIT_BOOTLOADER
-	printk("  dfu ota                    Enter OTA DFU (BLE)\n");
+		" [ota]"
 #endif
 #endif
-	printk("\n");
-	printk("Other:\n");
-	printk("  ping                       Flash LED (same as remote PING command)\n");
-	printk("  meow                       Meow!\n");
-	printk("  nvs                        Show NVS usage statistics\n");
-#if CONFIG_THREAD_ANALYZER
-	printk("  stack                      Print thread and ISR stack high-water usage\n");
-#endif
-	printk("  help                       Show this help message\n");
-	printk(
-		"  debug [duration]           Start sensor debug mode at FIFO rate (1-%us, default 1s)\n",
-		SENSOR_DEBUG_MAX_DURATION_SEC
-	);
+		"\n"
+		"Other: ping [stats] | test [on|off] | debug [sec] | meow | help"
 #if CONFIG_VQF_BENCH
-	printk("  vqfbench [iterations]      Benchmark VQF update paths (default 1000)\n");
+		" | vqfbench [n]"
 #endif
 #if CONFIG_LED_DEBUG
-	printk("  led                        Local LED appearance diagnostics (see 'led help')\n");
+		" | led"
 #endif
-	printk("\n");
-	printk("Debug Commands:\n");
-	printk("  reset zro                  Reset ZRO calibration\n");
+		"\n"
+		"Reset: reset <zro"
 #if CONFIG_SENSOR_USE_ACCEL_CALIBRATION
-	printk("  reset acc                  Reset accelerometer calibration\n");
+		"|acc"
 #endif
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
-	printk("  reset sens                 Reset gyro sensitivity calibration\n");
+		"|sens"
 #endif
 #if CONFIG_SENSOR_USE_TCAL
-	printk("  reset tcal                 Reset temperature calibration\n");
+		"|tcal"
 #endif
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-	printk("  reset mag                  Reset magnetometer calibration\n");
+		"|mag"
 #endif
-	printk("  reset bat                  Reset battery tracker\n");
-	printk("  reset all                  Clear all settings\n");
-	printk("\n");
+		"|bat|fusion|all>\n\n";
+	printk("%s", help_text);
 	print_button_help();
 }
 
@@ -1522,10 +1465,9 @@ static void cmd_sens_set(float x, float y, float z)
 	const float degrees[3] = {x, y, z};
 	int err = sensor_calibration_set_sensitivity(degrees);
 	if (err) {
-		printk("Error: Sensitivity update failed: %d (RAM may already be updated).\n", err);
+		printk("Sens update failed: %d (RAM may change)\n", err);
 	} else {
-		printk("Gyro sensitivity difference set to: %.3f, %.3f, %.3f\n",
-			(double)x, (double)y, (double)z);
+		printk("Sens set: %.3f, %.3f, %.3f\n", (double)x, (double)y, (double)z);
 	}
 }
 
@@ -1533,9 +1475,9 @@ static void cmd_sens_reset(void)
 {
 	int err = sensor_calibration_reset_sensitivity();
 	if (err) {
-		printk("Error: Sensitivity reset failed: %d (RAM may already be updated).\n", err);
+		printk("Sens reset failed: %d (RAM may change)\n", err);
 	} else {
-		printk("Gyro sensitivity reset.\n");
+		printk("Sens reset\n");
 	}
 }
 
@@ -1543,7 +1485,7 @@ static void cmd_sens_auto(const char *axis_str, const char *rev_str)
 {
 	// Axis is a single character; the command parser has already lowercased it.
 	if (axis_str == NULL || axis_str[0] == '\0' || axis_str[1] != '\0') {
-		printk("Error: Specify a single axis. Use: 'sens auto <x|y|z> [revolutions]'.\n");
+		printk("Usage: sens auto <x|y|z> [rev]\n");
 		console_reject();
 		return;
 	}
@@ -1560,7 +1502,7 @@ static void cmd_sens_auto(const char *axis_str, const char *rev_str)
 		axis = 2;
 		break;
 	default:
-		printk("Error: Invalid axis '%s'. Use x, y, or z.\n", axis_str);
+		printk("Invalid axis '%s' (x/y/z)\n", axis_str);
 		console_reject();
 		return;
 	}
@@ -1569,7 +1511,7 @@ static void cmd_sens_auto(const char *axis_str, const char *rev_str)
 	if (rev_str != NULL) {
 		long value;
 		if (!parse_long_bounded(rev_str, 1, SENS_CAL_MAX_REVOLUTIONS, &value)) {
-			printk("Error: Invalid revolutions '%s'. Use 1 to %u.\n", rev_str, SENS_CAL_MAX_REVOLUTIONS);
+			printk("Invalid rev '%s' (1-%u)\n", rev_str, SENS_CAL_MAX_REVOLUTIONS);
 			console_reject();
 			return;
 		}
@@ -1578,13 +1520,12 @@ static void cmd_sens_auto(const char *axis_str, const char *rev_str)
 
 	int err = sensor_request_calibration_sens(axis, revolutions);
 	if (err) {
-		printk("Error: Calibration request rejected: %d.\n", err);
+		printk("Cal rejected: %d\n", err);
 		return;
 	}
 	char axis_char = "XYZ"[axis];
-	printk("Gyro sensitivity auto-calibration started on %c axis (%u rev).\n", axis_char, revolutions);
-	printk("  1. Hold the tracker still while the LED is steady.\n");
-	printk("  2. When it pulses, spin %u full turns about the %c axis, then stop.\n", revolutions, axis_char);
+	printk("Sens auto %c (%u rev): hold still on steady LED, then spin %u turns on pulse and stop.\n",
+	       axis_char, revolutions, revolutions);
 }
 #endif
 
@@ -1592,7 +1533,7 @@ static void cmd_reset_zro(void)
 {
 	int err = sensor_calibration_reset_imu();
 	if (err) {
-		printk("Error: IMU calibration reset rejected: %d.\n", err);
+		printk("IMU reset rejected: %d\n", err);
 	}
 }
 
@@ -1601,7 +1542,7 @@ static void cmd_reset_acc(void)
 {
 	int err = sensor_calibration_reset_accel();
 	if (err) {
-		printk("Error: Accelerometer calibration reset rejected: %d.\n", err);
+		printk("Accel reset rejected: %d\n", err);
 	}
 }
 #endif
@@ -1627,18 +1568,17 @@ static void cmd_reset_bat(void)
 
 static void cmd_fusion_reset(void)
 {
-	printk("Resetting fusion (invalidating quaternion).\n");
 	int err = sensor_request_fusion_reset(true);
 	if (err) {
-		printk("Fusion reset rejected: %d.\n", err);
+		printk("Fusion reset rejected: %d\n", err);
 	} else {
-		printk("Fusion reset requested.\n");
+		printk("Fusion reset requested\n");
 	}
 }
 
 static void cmd_ping_start(void)
 {
-	printk("Ping received! Flashing LED.\n");
+	printk("Ping!\n");
 	led_identify();
 }
 
@@ -1646,9 +1586,9 @@ static void cmd_shutdown(void)
 {
 	int err = sys_command_shutdown();
 	if (err < 0) {
-		printk("Shutdown request rejected: %d\n", err);
+		printk("Shutdown rejected: %d\n", err);
 	} else {
-		printk("Shutdown request accepted.\n");
+		printk("Shutting down\n");
 	}
 }
 
@@ -1727,7 +1667,7 @@ static void console_cmd_reboot(size_t argc, char **argv)
 	ARG_UNUSED(argv);
 	int err = sys_user_reboot();
 	if (err) {
-		printk("Error: Reboot request rejected: %d.\n", err);
+		printk("Reboot rejected: %d\n", err);
 	}
 }
 
@@ -1744,7 +1684,7 @@ static void console_cmd_scan(size_t argc, char **argv)
 	ARG_UNUSED(argv);
 	int err = sensor_request_scan(true, true);
 	if (err) {
-		printk("Error: Sensor scan failed: %d.\n", err);
+		printk("Scan failed: %d\n", err);
 	}
 }
 
@@ -1753,7 +1693,7 @@ static void console_calibrate_acc(void)
 #if CONFIG_SENSOR_USE_ACCEL_CALIBRATION
 	sensor_request_calibration_accel();
 #else
-	printk("Accelerometer calibration is disabled in this firmware.\n");
+	printk("Accel cal unavailable\n");
 	console_reject();
 #endif
 }
@@ -1780,7 +1720,7 @@ static void console_cmd_sens(size_t argc, char **argv)
 	// check if this is the auto-calibration subcommand
 	if (strcmp(arg, "auto") == 0) {
 		if (argc > 4) {
-			printk("Error: Too many arguments. Use: 'sens auto <x|y|z> [revolutions]'.\n");
+			printk("Usage: sens auto <x|y|z> [rev]\n");
 			console_reject();
 		} else {
 			cmd_sens_auto(arg2, arg3);
@@ -1799,8 +1739,7 @@ static void console_cmd_sens(size_t argc, char **argv)
 		if (parse_float_triplet(arg, values)) {
 			cmd_sens_set(values[0], values[1], values[2]);
 		} else {
-			printk("Error: Invalid format. Use: 'sens <x>,<y>,<z>', 'sens auto <x|y|z> [rev]', or 'sens reset'.\n");
-			printk("Example: sens 10.5,-2.1,15.0\n");
+			printk("Usage: sens <x,y,z|auto <x|y|z> [rev]|reset>\n");
 			console_reject();
 		}
 	}
@@ -1812,7 +1751,7 @@ static void console_cmd_sens(size_t argc, char **argv)
 static void console_cmd_tcal_heat(size_t argc, char **argv)
 {
 	if (argc < 3 || argc > 4) {
-		printk("Error: Use: tcal heat <start [temp]|stop|status>\n");
+		printk("Usage: tcal heat <start [temp]|stop|status>\n");
 		console_reject();
 		return;
 	}
@@ -1824,7 +1763,7 @@ static void console_cmd_tcal_heat(size_t argc, char **argv)
 			errno = 0;
 			target = strtof(argv[3], &end);
 			if (end == argv[3] || *end != '\0' || errno == ERANGE || !v_finite(&target, 1)) {
-				printk("Error: Heated T-Cal target must be a finite temperature in C\n");
+				printk("Invalid target temp\n");
 				console_reject();
 				return;
 			}
@@ -1836,25 +1775,12 @@ static void console_cmd_tcal_heat(size_t argc, char **argv)
 		sensor_tcal_heated_report();
 		return;
 	} else {
-		printk("Error: Use: tcal heat <start [temp]|stop|status>\n");
+		printk("Usage: tcal heat <start [temp]|stop|status>\n");
 		console_reject();
 		return;
 	}
 	if (err) {
-		const char *reason;
-		switch (err) {
-		case -EBUSY: reason = "calibration or maintenance already owns the sensor"; break;
-		case -EAGAIN: reason = "sensor or fresh temperature not ready"; break;
-		case -ENOTSUP: reason = "required sensor or heater capability unavailable"; break;
-		case -ESHUTDOWN: reason = "sensor or power lifecycle admission closed"; break;
-		case -ENODEV: reason = "heater or external power unavailable"; break;
-		case -ENODATA: reason = "required sensor observations unavailable"; break;
-		case -EINVAL:
-		case -ERANGE: reason = "target temperature outside permitted range"; break;
-		case -EALREADY: reason = "session already completed or inactive"; break;
-		default: reason = "heater/session operation failed; inspect status"; break;
-		}
-		printk("Error: Heated T-Cal %s: %s (%d)\n", argv[2], reason, err);
+		printk("Heated T-Cal %s failed (%d)\n", argv[2], err);
 	}
 	/* A successful reservation is not a completed calibration or NVS save. */
 	sensor_tcal_heated_report();
@@ -1885,21 +1811,21 @@ static void console_cmd_tcal(size_t argc, char **argv)
 	if (strcmp(subcmd, "on") == 0) {
 		sensor_tcal_set_enabled(true);
 		if (sensor_tcal_get_enabled()) {
-			printk("T-Cal compensation enabled\n");
+			printk("T-Cal enabled\n");
 		}
 	} else if (strcmp(subcmd, "off") == 0) {
 		sensor_tcal_set_enabled(false);
 		if (!sensor_tcal_get_enabled()) {
-			printk("T-Cal compensation disabled (using static gyro bias)\n");
+			printk("T-Cal disabled\n");
 		}
 	} else if (strcmp(subcmd, "status") == 0) {
 		sensor_tcal_status();
 		printk(
-			"T-Cal compensation: %s | apply=%s\n",
-			sensor_tcal_get_enabled() ? "enabled" : "disabled",
-			sensor_tcal_get_apply_mode_name()
+			"T-Cal: %s | apply=%s | auto=%s\n",
+			sensor_tcal_get_enabled() ? "on" : "off",
+			sensor_tcal_get_apply_mode_name(),
+			sensor_tcal_get_auto_calibration() ? "on" : "off"
 		);
-		printk("Auto-calibration: %s\n", sensor_tcal_get_auto_calibration() ? "enabled" : "disabled");
 	} else if (strcmp(subcmd, "clear") == 0) {
 		cmd_reset_tcal();
 	} else if (strcmp(subcmd, "auto") == 0) {
@@ -1907,34 +1833,31 @@ static void console_cmd_tcal(size_t argc, char **argv)
 		if (strcmp(auto_arg, "on") == 0) {
 			sensor_tcal_set_auto_calibration(true);
 			if (sensor_tcal_get_auto_calibration()) {
-				printk("T-Cal auto-calibration enabled. Device will auto-calibrate when resting.\n");
-				printk("Note: Sleep timeout will be prevented during auto-calibration mode.\n");
+				printk("T-Cal auto on (sleep inhibited)\n");
 			}
 		} else if (strcmp(auto_arg, "off") == 0) {
 			sensor_tcal_set_auto_calibration(false);
 			if (!sensor_tcal_get_auto_calibration()) {
-				printk("T-Cal auto-calibration disabled.\n");
+				printk("T-Cal auto off\n");
 			}
 		} else {
-			printk("Error: Invalid argument '%s'. Use: tcal auto <on|off>\n", auto_arg);
+			printk("Usage: tcal auto <on|off>\n");
 			console_reject();
 		}
 	} else if (strcmp(subcmd, "dump") == 0) {
 		if (retained->tempCalState.count == 0) {
-			printk("No temperature calibration points have been collected.\n");
+			printk("No T-Cal points\n");
 			return;
 		}
 
-		printk("Dumping %u collected temperature calibration points:\n", retained->tempCalState.count);
-		printk("--------------------------------------------------\n");
-		printk("Index | Temp (C) | Bias X   | Bias Y   | Bias Z   |\n");
-		printk("--------------------------------------------------\n");
+		printk("T-Cal dump (%u pts):\nIdx  | Temp(C)  | Bias X   | Bias Y   | Bias Z\n",
+		       retained->tempCalState.count);
 
 		uint16_t points_printed = 0;
 		for (int i = 0; i < TCAL_BUFFER_SIZE; i++) {
 			if (retained->tempCalPoints[i].temp != 0.0f) {
 				printk(
-					" %-4d | %-8.2f | %-8.5f | %-8.5f | %-8.5f\n",
+					"%-4d | %-8.2f | %-8.5f | %-8.5f | %-8.5f\n",
 					i,
 					(double)retained->tempCalPoints[i].temp,
 					(double)retained->tempCalPoints[i].bias[0],
@@ -1948,35 +1871,31 @@ static void console_cmd_tcal(size_t argc, char **argv)
 				k_msleep(20);
 			}
 		}
-		printk("--------------------------------------------------\n");
-		printk("End of dump. Total points printed: %u\n", points_printed);
+		printk("Total: %u\n", points_printed);
 	} else if (strcmp(subcmd, "remove") == 0) {
 		char *idx_str = arg2;
 		char *endptr = NULL;
 		errno = 0;
 		long index = strtol(idx_str, &endptr, 10);
-
-		if (endptr == NULL || endptr == idx_str || errno == ERANGE || index < INT_MIN || index > INT_MAX) {
-			printk("Error: Invalid index '%s'. Please provide a number.\n", idx_str);
-			console_reject();
-		} else {
+		if (endptr != NULL) {
 			while (*endptr != '\0' && isspace((unsigned char)*endptr)) {
 				endptr++;
 			}
+		}
 
-			if (*endptr != '\0') {
-				printk("Error: Invalid characters after index '%s'.\n", idx_str);
-				console_reject();
-			} else {
-				sensor_tcal_remove_point((int)index);
-			}
+		if (endptr == NULL || endptr == idx_str || *endptr != '\0' || errno == ERANGE ||
+		    index < INT_MIN || index > INT_MAX) {
+			printk("Invalid index '%s'\n", idx_str);
+			console_reject();
+		} else {
+			sensor_tcal_remove_point((int)index);
 		}
 	} else if (strcmp(subcmd, "test") == 0) {
 		char *temp_str = arg2;
 		if (temp_str == NULL) {
 			float current_temp = sensor_get_current_imu_temperature();
 			if (!isfinite(current_temp)) {
-				printk("Error: Cannot read current temperature. Please specify temperature: tcal test <temp>\n");
+				printk("Temp unavailable; use: tcal test <temp>\n");
 			} else {
 				sensor_tcal_test_methods(current_temp);
 			}
@@ -1986,8 +1905,7 @@ static void console_cmd_tcal(size_t argc, char **argv)
 			float test_temp = strtof(temp_str, &endptr);
 
 			if (endptr == temp_str || *endptr != '\0' || errno == ERANGE || !isfinite(test_temp)) {
-				printk("Error: Invalid temperature '%s'. Use: tcal test <temp>\n", temp_str);
-				printk("Example: tcal test 25.5\n");
+				printk("Invalid temp '%s'\n", temp_str);
 			} else {
 				sensor_tcal_test_methods(test_temp);
 			}
@@ -1995,52 +1913,47 @@ static void console_cmd_tcal(size_t argc, char **argv)
 	} else if (strcmp(subcmd, "check") == 0) {
 		float current_temp = sensor_get_current_imu_temperature();
 		if (isnan(current_temp)) {
-			printk("Error: Cannot read current temperature.\n");
+			printk("Temp unavailable\n");
 		} else {
 			float closest_temp, distance_c;
 			bool needs_cal = sensor_tcal_needs_nearby_point(current_temp, &closest_temp, &distance_c);
-			printk("Current temperature: %.2fC\n", (double)current_temp);
+			printk("Temp: %.2fC\n", (double)current_temp);
 			if (!isnan(closest_temp)) {
-				printk("Closest calibration point: %.2fC (distance: %.2fC)\n",
-					(double)closest_temp, (double)distance_c);
 				float sampling_interval = 1.0f / CONFIG_SENSOR_POLY_STEPS_PER_DEGREE;
-				printk("Configured sampling interval: %.2fC\n", (double)sampling_interval);
-				if (needs_cal) {
-					printk("Status: NEEDS calibration (distance > interval, auto-cal may trigger)\n");
-				} else {
-					printk("Status: Calibration sufficient (within sampling interval)\n");
-				}
+				printk("Closest: %.2fC (d=%.2fC, step=%.2fC) -> %s\n",
+				       (double)closest_temp, (double)distance_c, (double)sampling_interval,
+				       needs_cal ? "needs cal" : "ok");
 			} else {
-				printk("Status: No calibration data available (auto-cal will trigger)\n");
+				printk("No T-Cal points\n");
 			}
 		}
 	} else if (strcmp(subcmd, "boot") == 0) {
 		char *boot_arg = arg2;
 		if (boot_arg == NULL) {
-			printk("Boot Calibration Status:\n");
-			printk("  Enabled: %s\n", retained->bootCalState.enabled ? "yes" : "no");
-			printk("  Completed: %s\n", retained->bootCalState.completed ? "yes" : "no");
-			printk("  Attempts: %u\n", retained->bootCalState.attempt_count);
-			printk("  D_offset valid: %s\n", retained->bootCalState.doffset_valid ? "yes" : "no");
+			printk("Boot cal: en=%s done=%s att=%u doff=%s\n",
+			       retained->bootCalState.enabled ? "yes" : "no",
+			       retained->bootCalState.completed ? "yes" : "no",
+			       retained->bootCalState.attempt_count,
+			       retained->bootCalState.doffset_valid ? "yes" : "no");
 			if (retained->bootCalState.doffset_valid) {
 				printk("  D_offset: [%.5f, %.5f, %.5f] dps\n",
-					(double)retained->bootCalState.doffset[0],
-					(double)retained->bootCalState.doffset[1],
-					(double)retained->bootCalState.doffset[2]);
+				       (double)retained->bootCalState.doffset[0],
+				       (double)retained->bootCalState.doffset[1],
+				       (double)retained->bootCalState.doffset[2]);
 			}
-			printk("\nUsage: tcal boot <on|off>\n");
+			printk("Usage: tcal boot <on|off>\n");
 		} else if (strcmp(boot_arg, "on") == 0) {
 			sensor_boot_cal_set_enabled(true);
-			printk("Boot calibration enabled. Will calibrate on next boot.\n");
+			printk("Boot cal on\n");
 		} else if (strcmp(boot_arg, "off") == 0) {
 			sensor_boot_cal_set_enabled(false);
-			printk("Boot calibration disabled.\n");
+			printk("Boot cal off\n");
 		} else {
-			printk("Error: Invalid argument '%s'. Use: tcal boot <on|off>\n", boot_arg);
+			printk("Usage: tcal boot <on|off>\n");
 			console_reject();
 		}
 	} else {
-		printk("Error: Invalid argument '%s'. Use: <status|clear|dump|test temp|remove index|check|auto on|auto off|boot on|boot off>\n", subcmd);
+		printk("Usage: tcal <on|off|status|clear|dump|test|remove|check|auto|boot|export|import>\n");
 		console_reject();
 	}
 }
@@ -2050,7 +1963,7 @@ static void console_cmd_calibrate_acc_alias(size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
-	printk("'6-side' is an alias; try 'calibrate acc' next time.\n");
+	printk("Alias for 'calibrate acc'\n");
 	console_calibrate_acc();
 }
 
@@ -2069,9 +1982,9 @@ static void console_cmd_mag(size_t argc, char **argv)
 
 	if (arg == NULL) {
 		// No argument: show status
-		printk("Magnetometer: %s\n", sensor_get_mag_enabled() ? "enabled" : "disabled");
-		printk("Hardware: %s\n", sensor_get_sensor_mag_name());
-		printk("Magnetometer matrix (stored):\n");
+		printk("Magnetometer: %s\nHardware: %s\nMag matrix (stored):\n",
+		       sensor_get_mag_enabled() ? "enabled" : "disabled",
+		       sensor_get_sensor_mag_name());
 		for (int i = 0; i < 3; i++) {
 			printk(
 				"%.5f %.5f %.5f %.5f\n",
@@ -2087,9 +2000,9 @@ static void console_cmd_mag(size_t argc, char **argv)
 		if (strcmp(subcmd, "on") == 0 || strcmp(subcmd, "off") == 0) {
 			int err = sensor_set_mag_enabled(strcmp(subcmd, "on") == 0);
 			if (err) {
-				printk("Magnetometer setting failed (%d)\n", err);
+				printk("Mag setting failed (%d)\n", err);
 			} else {
-				printk("Magnetometer setting: %s\n", subcmd);
+				printk("Mag: %s\n", subcmd);
 			}
 		} else if (strcmp(subcmd, "auto") == 0 || strcmp(subcmd, "online") == 0) {
 			bool enabled = strcmp(arg2, "on") == 0;
@@ -2097,9 +2010,9 @@ static void console_cmd_mag(size_t argc, char **argv)
 				int err = sensor_calibration_set_online_mag_enabled(enabled);
 				const char *state = enabled ? "enabled" : "disabled";
 				if (err) {
-					printk("Online magnetometer calibration %s in RAM, not saved (%d)\n", state, err);
+					printk("Online mag %s in RAM, not saved (%d)\n", state, err);
 				} else {
-					printk("Online magnetometer calibration %s (saved)\n", state);
+					printk("Online mag %s (saved)\n", state);
 				}
 			} else {
 				printk("Usage: mag %s <on|off>\n", subcmd);
@@ -2111,24 +2024,22 @@ static void console_cmd_mag(size_t argc, char **argv)
 				console_reject();
 			} else {
 				sensor_calibration_set_online_mag_debug(strcmp(arg2, "on") == 0);
-				printk(
-					"Online mag debug: %s (runtime only)\n",
-					sensor_calibration_get_online_mag_debug() ? "on" : "off"
-				);
+				printk("Online mag debug: %s (runtime)\n",
+				       sensor_calibration_get_online_mag_debug() ? "on" : "off");
 			}
 		} else if (strcmp(subcmd, "clear") == 0) {
 			int err = sensor_calibration_clear_mag(NULL, true, true);
 			if (err) {
-				printk("Error: Magnetometer calibration clear rejected (%d)\n", err);
+				printk("Mag clear rejected (%d)\n", err);
 			} else {
-				printk("Magnetometer calibration cleared\n");
+				printk("Mag cal cleared\n");
 			}
 		} else if (strcmp(subcmd, "cal") == 0 || strcmp(subcmd, "calibrate") == 0) {
 			int err = sensor_request_calibration_mag();
 			if (err) {
-				printk("Error: Magnetometer calibration request rejected (%d)\n", err);
+				printk("Mag cal rejected (%d)\n", err);
 			} else {
-				printk("Magnetometer calibration requested\n");
+				printk("Mag cal requested\n");
 			}
 		} else {
 			printk("Usage: mag [on|off|clear|cal|auto <on|off>|debug <on|off>]\n");
@@ -2175,16 +2086,15 @@ static void console_cmd_wom(size_t argc, char **argv)
 		}
 		int err = sys_request_WOM_now();
 		if (err) {
-			printk("WOM entry rejected: %d.\n", err);
+			printk("WOM rejected: %d\n", err);
 			console_reject();
 		} else {
-			printk("WOM entry accepted; at least 5 s warning before sleep "
-			       "(pending repeats keep the original deadline; safety checks still apply).\n");
+			printk("WOM requested (>=5s warning)\n");
 		}
 		return;
 	}
 	if (strcmp(argv[1], "timeout") != 0) {
-		printk("Usage: wom enter | wom timeout [minutes: 1-35791; 0=firmware default]\n");
+		printk("Usage: wom <enter|timeout [0|1-35791]>\n");
 		console_reject();
 		return;
 	}
@@ -2192,40 +2102,38 @@ static void console_cmd_wom(size_t argc, char **argv)
 		uint16_t minutes = wom_timeout_get_minutes();
 		if (!minutes) {
 #if CONFIG_USE_ACTIVE_TIMEOUT && CONFIG_SLEEP_ON_ACTIVE_TIMEOUT && CONFIG_USE_IMU_WAKE_UP
-			printk("Normal WOM timeout: %lld ms; legacy default is not representable "
-			       "as 1-35791 whole minutes. Set a valid minute value to enable minute queries.\n",
+			printk("WOM timeout: %lld ms (not representable in minutes)\n",
 			       (long long)wom_timeout_get_delay_ms());
 #else
-			printk("Normal WOM timeout is unavailable in this build.\n");
+			printk("WOM timeout unavailable\n");
 #endif
 		} else {
-			printk("Normal WOM timeout: %u minutes (low-activity wake timeout unchanged)\n", minutes);
+			printk("WOM timeout: %u min\n", minutes);
 		}
 		return;
 	}
+	bool digits_ok = argv[2][0] != '\0';
 	for (const char *p = argv[2]; *p; p++) {
 		if (*p < '0' || *p > '9') {
-			printk("Invalid minutes. Expected 1-35791, or 0 to restore the firmware default.\n");
-			console_reject();
-			return;
+			digits_ok = false;
+			break;
 		}
 	}
 	long minutes;
-	if (!parse_long_bounded(argv[2], 0, WOM_TIMEOUT_MAX_MINUTES, &minutes)) {
-		printk("Invalid minutes. Expected 1-35791, or 0 to restore the firmware default.\n");
+	if (!digits_ok || !parse_long_bounded(argv[2], 0, WOM_TIMEOUT_MAX_MINUTES, &minutes)) {
+		printk("Invalid minutes (0 or 1-35791)\n");
 		console_reject();
 		return;
 	}
 	int err = wom_timeout_set_minutes((uint16_t)minutes);
 	if (err) {
-		printk("Normal WOM timeout update failed: %d; setting unchanged.\n", err);
+		printk("WOM timeout failed: %d (setting unchanged)\n", err);
 		console_reject();
 	} else if (minutes == 0) {
-		printk("Normal WOM timeout restored to firmware default: %lld ms "
-		       "(low-activity wake timeout unchanged)\n",
+		printk("WOM timeout restored to firmware default: %lld ms\n",
 		       (long long)wom_timeout_get_delay_ms());
 	} else {
-		printk("Normal WOM timeout saved: %ld minutes (low-activity wake timeout unchanged)\n", minutes);
+		printk("WOM timeout saved: %ld min\n", minutes);
 	}
 }
 
@@ -2234,15 +2142,14 @@ static void console_cmd_channel(size_t argc, char **argv)
 	ARG_UNUSED(argc);
 	long channel;
 	if (!parse_long_bounded(argv[1], 0, 100, &channel)) {
-		printk("Invalid channel. Must be a number between 0 and 100.\n");
+		printk("Invalid channel (0-100)\n");
 		console_reject();
 	} else {
 		int err = channel_control_set((int)channel);
 		if (err) {
-			printk("Error: Channel update failed: %d (RAM/radio may already be updated).\n", err);
+			printk("Channel update failed: %d (RAM/RF may change)\n", err);
 		} else {
-			printk("RF channel saved to NVS: %d\n", (int)channel);
-			printk("ESB reinitialized with channel %d\n", (int)channel);
+			printk("RF channel: %d (saved)\n", (int)channel);
 		}
 	}
 }
@@ -2251,12 +2158,11 @@ static void console_cmd_clearchannel(size_t argc, char **argv)
 {
 	ARG_UNUSED(argc);
 	ARG_UNUSED(argv);
-	printk("Clearing RF channel setting (restore default)\n");
 	int err = channel_control_reset();
 	if (err) {
-		printk("Error: Channel reset failed: %d (RAM/radio may already be updated).\n", err);
+		printk("Channel reset failed: %d (RAM/RF may change)\n", err);
 	} else {
-		printk("ESB reinitialized with default channel\n");
+		printk("RF channel reset to default\n");
 	}
 }
 
@@ -2268,18 +2174,18 @@ static void console_cmd_radio(size_t argc, char **argv)
 	if (strcmp(arg, "off") == 0) {
 		int err = esb_user_set_enabled(false);
 		if (err) {
-			printk("Error: ESB disable failed: %d\n", err);
+			printk("ESB disable failed: %d\n", err);
 		} else {
-			printk("ESB radio disabled; sensor loop keeps running (diagnostic only)\n");
+			printk("ESB disabled\n");
 		}
 	} else if (strcmp(arg, "on") == 0) {
 		if (esb_user_set_enabled(true)) {
-			printk("Error: ESB reinitialize failed\n");
+			printk("ESB enable failed\n");
 		} else {
-			printk("ESB radio reinitialized\n");
+			printk("ESB enabled\n");
 		}
 	} else {
-		printk("Invalid radio argument: %s (use on/off)\n", arg);
+		printk("Usage: radio <on|off>\n");
 		console_reject();
 	}
 }
@@ -2294,22 +2200,16 @@ static void console_cmd_dfu(size_t argc, char **argv)
 	// Subcommands:
 	//   dfu      -> UF2 DFU (USB MSC/CDC)
 	//   dfu ota  -> OTA DFU (BLE)
-	char *mode = arg;
-
-	if (mode && strcmp(mode, "ota") == 0) {
+	if (arg && strcmp(arg, "ota") == 0) {
 		ota = true;
-		printk("Entering OTA DFU (BLE)...\n");
-	} else if (mode == NULL) {
-		printk("Entering UF2 DFU...\n");
-	} else {
-		printk("Error: Unknown DFU mode '%s'. Use: dfu [ota]\n", mode);
+	} else if (arg != NULL) {
+		printk("Unknown dfu argument: %s\n", arg);
 		console_reject();
 		return;
 	}
-
 #else
 	if (arg != NULL) {
-		printk("Error: This bootloader does not support a DFU mode argument\n");
+		printk("Unknown dfu argument: %s\n", arg);
 		console_reject();
 		return;
 	}
@@ -2431,7 +2331,7 @@ static void console_cmd_reset(size_t argc, char **argv)
 	else if (strcmp(arg, "mag") == 0) {
 		int err = sensor_calibration_clear_mag(NULL, true, true);
 		if (err) {
-			printk("Error: Magnetometer calibration reset rejected (%d)\n", err);
+			printk("Mag reset rejected (%d)\n", err);
 		}
 	}
 #endif
@@ -2594,18 +2494,18 @@ static const struct console_cmd console_cmds[] = {
 	{"calibrate", console_cmd_calibrate, CONSOLE_MUTATION, 1, 2, "Usage: calibrate [acc]\n"},
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
 	{"sens", console_cmd_sens, CONSOLE_MUTATION, 2, 7,
-		"Error: Missing arguments. Use 'sens <x>,<y>,<z>', 'sens auto <x|y|z> [rev]', or 'sens reset'.\n"},
+		"Usage: sens <x,y,z|auto <x|y|z> [rev]|reset>\n"},
 #else
 	{"sens", console_cmd_unavailable, CONSOLE_MUTATION, 1, 7, NULL},
 #endif
 #if CONFIG_SENSOR_USE_TCAL
 	{"tcal", console_cmd_tcal, CONSOLE_MIXED, 2, 7,
-		"Error: Missing argument. Use: tcal <on|off|status|clear|dump|test temp|remove index|check|auto on|auto off|boot [on|off]>\n"},
+		"Usage: tcal <on|off|status|clear|dump|test|remove|check|auto|boot|export|import>\n"},
 #else
 	{"tcal", console_cmd_unavailable, CONSOLE_MIXED, 1, 7, NULL},
 #endif
 	{"6-side", console_cmd_calibrate_acc_alias, CONSOLE_MUTATION, 1, 1,
-		"Usage: calibrate acc (or 6-side without arguments)\n"},
+		"Usage: calibrate acc\n"},
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	{"mag", console_cmd_mag, CONSOLE_MIXED, 1, 3, NULL},
 #else
@@ -2691,8 +2591,7 @@ static void console_thread(void)
 	}
 #elif !USB_CONSOLE_IS_CDC
 	printk(FW_STRING);
-	printk("Repo: %s | Branch: %s\n", FW_GIT_REPO_URL, FW_GIT_BRANCH);
-	printk("Type 'help' to show available commands.\n");
+	printk("Repo: %s | Branch: %s\nType 'help' for commands.\n", FW_GIT_REPO_URL, FW_GIT_BRANCH);
 #endif
 #if CONFIG_LED_DEBUG && !USB_CONSOLE_IS_CDC && !UART_CONSOLE_EXISTS
 	led_debug_session_start(console_led_session);
@@ -2735,7 +2634,7 @@ static void console_thread(void)
 			sensor_tcal_backup_input_lost();
 #endif
 			console_reset_cancel();
-			printk("Input line too long; command discarded.\n");
+			printk("Input line too long\n");
 			continue;
 		}
 #if CONFIG_SENSOR_USE_TCAL
