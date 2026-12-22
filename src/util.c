@@ -25,10 +25,6 @@
 #include <string.h>
 #include <zephyr/kernel.h>
 
-#if CONFIG_CMSIS_DSP
-#include <arm_math.h>
-#endif
-
 #include "util.h"
 
 bool v_finite(const float *v, size_t n)
@@ -45,26 +41,15 @@ bool v_finite(const float *v, size_t n)
 
 void q_normalize(const float *q, float *out)
 {
-#if CONFIG_CMSIS_DSP
-	float mag_sq;
-	arm_dot_prod_f32(q, q, 4, &mag_sq);
-	if (mag_sq == 0) {
-		return;
-	}
-	float mag;
-	arm_sqrt_f32(mag_sq, &mag);
-	float inv_mag = 1.0f / mag;
-	arm_scale_f32(q, inv_mag, out, 4);
-#else
 	float mag = sqrtf(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
-	if (mag == 0) {
+	if (mag == 0.0f) {
 		return;
 	}
-	out[0] = q[0] / mag;
-	out[1] = q[1] / mag;
-	out[2] = q[2] / mag;
-	out[3] = q[3] / mag;
-#endif
+	float inv_mag = 1.0f / mag;
+	out[0] = q[0] * inv_mag;
+	out[1] = q[1] * inv_mag;
+	out[2] = q[2] * inv_mag;
+	out[3] = q[3] * inv_mag;
 }
 
 void q_multiply(const float* x, const float* y, float* out) {
@@ -81,123 +66,104 @@ void q_conj(const float* q, float* out) {
 	out[3] = -q[3];
 }
 
-void v_rotate(const float* v, const float* q, float* out)  // TODO: not the most optimal
+void v_rotate(const float *v, const float *q, float *out)
 {
-	float p[4] = {0, v[0], v[1], v[2]};
-	float conj[4];
-	float temp[4];
-	q_conj(q, conj);
-	q_multiply(q, p, temp);
-	q_multiply(temp, conj, p);
-	out[0] = p[1];
-	out[1] = p[2];
-	out[2] = p[3];
+	float vx = v[0], vy = v[1], vz = v[2];
+	float qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+	float s = qw * qw - (qx * qx + qy * qy + qz * qz);
+	float two_dot = 2.0f * (qx * vx + qy * vy + qz * vz);
+	float two_w = 2.0f * qw;
+	float cx = qy * vz - qz * vy;
+	float cy = qz * vx - qx * vz;
+	float cz = qx * vy - qy * vx;
+	out[0] = s * vx + two_dot * qx + two_w * cx;
+	out[1] = s * vy + two_dot * qy + two_w * cy;
+	out[2] = s * vz + two_dot * qz + two_w * cz;
 }
 
-float v_diff_mag(const float* a, const float* b) {
-#if CONFIG_CMSIS_DSP
-	float diff[3];
-	arm_sub_f32(a, b, diff, 3);
-	float mag_sq;
-	arm_dot_prod_f32(diff, diff, 3, &mag_sq);
-	float mag;
-	arm_sqrt_f32(mag_sq, &mag);
-	return mag;
-#else
+float v_diff_mag(const float *a, const float *b)
+{
 	float x = a[0] - b[0];
 	float y = a[1] - b[1];
 	float z = a[2] - b[2];
 	return sqrtf(x * x + y * y + z * z);
-#endif
 }
 
 bool q_epsilon(const float *x, const float *y, float eps)
 {
-#if CONFIG_CMSIS_DSP
-	float s;
-	arm_dot_prod_f32(x, y, 4, &s);
-	s = fabsf(s);
-#else
-	float s = fabsf(x[0]*y[0] + x[1]*y[1] + x[2]*y[2] + x[3]*y[3]);
-#endif
-	if (s > 1)
-		return true;
-	return (2 * acosf(s)) < eps;
+	if (!v_finite(x, 4) || !v_finite(y, 4) || !v_finite(&eps, 1) || !(eps > 0.0f)) {
+		return false;
+	}
+	float d = x[0] * y[0] + x[1] * y[1] + x[2] * y[2] + x[3] * y[3];
+	float u0 = x[0] * y[1] - x[1] * y[0] - x[2] * y[3] + x[3] * y[2];
+	float u1 = x[0] * y[2] + x[1] * y[3] - x[2] * y[0] - x[3] * y[1];
+	float u2 = x[0] * y[3] - x[1] * y[2] + x[2] * y[1] - x[3] * y[0];
+	float u_sq = u0 * u0 + u1 * u1 + u2 * u2;
+	float d_sq = d * d;
+	if (!v_finite(&d_sq, 1) || !v_finite(&u_sq, 1)) {
+		return false;
+	}
+	const float pi = (float)M_PI;
+	if (d_sq == 0.0f && u_sq == 0.0f) {
+		return eps > pi;
+	}
+	if (eps >= pi) {
+		return eps > pi || d_sq > 0.0f;
+	}
+	float half = 0.5f * eps;
+	if (half <= 0.05f) {
+		float h2 = half * half;
+		float t = half * (1.0f + h2 * ((1.0f / 3.0f) + h2 * (2.0f / 15.0f)));
+		return u_sq < d_sq * (t * t);
+	}
+	float s = sinf(half);
+	float c = cosf(half);
+	return u_sq * (c * c) < d_sq * (s * s);
 }
 
-bool v_epsilon(const float* a, const float* b, float eps) {
-#if CONFIG_CMSIS_DSP
-	float diff[3];
-	arm_sub_f32(a, b, diff, 3);
-	float mag_sq;
-	arm_dot_prod_f32(diff, diff, 3, &mag_sq);
-	float mag;
-	arm_sqrt_f32(mag_sq, &mag);
-	return mag < eps;
-#else
+bool v_epsilon(const float *a, const float *b, float eps)
+{
 	float x = a[0] - b[0];
 	float y = a[1] - b[1];
 	float z = a[2] - b[2];
 	return sqrtf(x * x + y * y + z * z) < eps;
-#endif
 }
 
-float v_avg(const float* a) { return (a[0] + a[1] + a[2]) / 3; }
+float v_avg(const float *a) { return (a[0] + a[1] + a[2]) / 3; }
 
 // TODO: does this need to be moved?
-void apply_BAinv(float xyz[3], float BAinv[4][3]) {
-#if CONFIG_CMSIS_DSP
-	float temp[3];
-	arm_sub_f32(xyz, BAinv[0], temp, 3);
-	// Matrix-vector multiply: result = BAinv[1:3] * temp
-	// BAinv[1], BAinv[2], BAinv[3] are the rows of the 3x3 matrix
-	arm_dot_prod_f32(BAinv[1], temp, 3, &xyz[0]);
-	arm_dot_prod_f32(BAinv[2], temp, 3, &xyz[1]);
-	arm_dot_prod_f32(BAinv[3], temp, 3, &xyz[2]);
-#else
-	float temp[3];
-	for (int i = 0; i < 3; i++) {
-		temp[i] = xyz[i] - BAinv[0][i];
-	}
-	xyz[0] = BAinv[1][0] * temp[0] + BAinv[1][1] * temp[1] + BAinv[1][2] * temp[2];
-	xyz[1] = BAinv[2][0] * temp[0] + BAinv[2][1] * temp[1] + BAinv[2][2] * temp[2];
-	xyz[2] = BAinv[3][0] * temp[0] + BAinv[3][1] * temp[1] + BAinv[3][2] * temp[2];
-#endif
+void apply_BAinv(float xyz[3], float BAinv[4][3])
+{
+	float t0 = xyz[0] - BAinv[0][0];
+	float t1 = xyz[1] - BAinv[0][1];
+	float t2 = xyz[2] - BAinv[0][2];
+	xyz[0] = BAinv[1][0] * t0 + BAinv[1][1] * t1 + BAinv[1][2] * t2;
+	xyz[1] = BAinv[2][0] * t0 + BAinv[2][1] * t1 + BAinv[2][2] * t2;
+	xyz[2] = BAinv[3][0] * t0 + BAinv[3][1] * t1 + BAinv[3][2] * t2;
 }
 
 // using xiofusion FusionAhrsGetLinearAcceleration as reference
 void a_to_lin_a(const float *q, const float *a, float *lin_a)
 {
-	float vec_gravity[3] = {0};
-	vec_gravity[0] = 2.0f * (q[1] * q[3] - q[0] * q[2]);
-	vec_gravity[1] = 2.0f * (q[2] * q[3] + q[0] * q[1]);
-	vec_gravity[2] = 2.0f * (q[0] * q[0] - 0.5f + q[3] * q[3]);
+	float gx = 2.0f * (q[1] * q[3] - q[0] * q[2]);
+	float gy = 2.0f * (q[2] * q[3] + q[0] * q[1]);
+	float gz = 2.0f * (q[0] * q[0] - 0.5f + q[3] * q[3]);
 
-#if CONFIG_CMSIS_DSP
-	float temp[3];
-	arm_sub_f32(a, vec_gravity, temp, 3);
-	arm_scale_f32(temp, CONST_EARTH_GRAVITY, lin_a, 3);
-#else
-	for (int i = 0; i < 3; i++)
-		lin_a[i] = (a[i] - vec_gravity[i]) * CONST_EARTH_GRAVITY; // vector to m/s^2
-#endif
+	lin_a[0] = (a[0] - gx) * CONST_EARTH_GRAVITY; // vector to m/s^2
+	lin_a[1] = (a[1] - gy) * CONST_EARTH_GRAVITY;
+	lin_a[2] = (a[2] - gz) * CONST_EARTH_GRAVITY;
 }
 
 // http://marc-b-reynolds.github.io/quaternions/2017/05/02/QuatQuantPart1.html#fnref:pos:3
 // https://github.com/Marc-B-Reynolds/Stand-alone-junk/blob/559bd78893a3a95cdee1845834c632141b945a45/src/Posts/quatquant0.c#L898
-void q_fem(const float* q, float* out) {
+void q_fem(const float *q, float *out)
+{
 	float w = fabsf(q[0]);
-	float a = 1 - w * w;
-#if CONFIG_CMSIS_DSP
-	float sqrt_a;
-	arm_sqrt_f32(a + EPS, &sqrt_a);
-	float inv_sqrt_a = 1.0f / sqrt_a;
-#else
-	float inv_sqrt_a = 1 / sqrtf(a + EPS);  // inversesqrt
-#endif
+	float a = 1.0f - w * w;
+	float inv_sqrt_a = 1.0f / sqrtf(a + EPS);
 	float k = a * inv_sqrt_a;
-	float atan_term = (2 / M_PI) * atanf(k / w);
-	float sign_w = (q[0] == 0) ? 1 : copysignf(1, q[0]);
+	float atan_term = (2.0f / M_PI) * atanf(k / w);
+	float sign_w = (q[0] == 0.0f) ? 1.0f : copysignf(1.0f, q[0]);
 	float s = atan_term * inv_sqrt_a * sign_w;
 	out[0] = s * q[1];
 	out[1] = s * q[2];

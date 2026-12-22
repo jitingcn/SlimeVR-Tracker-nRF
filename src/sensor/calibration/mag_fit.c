@@ -35,7 +35,16 @@ static bool eigen(double *a, unsigned n, mag_fit_poll_fn poll, void *ctx, double
 					continue;
 				}
 				double tau = (a[q * n + q] - a[p * n + p]) / (2 * apq);
-				double t = copysign(1.0, tau) / (fabs(tau) + hypot(1, tau));
+				double at = fabs(tau);
+				double t;
+				if (at > 1e150) {
+					t = 0.5 / tau;
+				} else if (at > 1.0) {
+					double r = 1.0 / at;
+					t = copysign(1.0, tau) / (at * (1.0 + sqrt(1.0 + r * r)));
+				} else {
+					t = copysign(1.0, tau) / (at + sqrt(1.0 + at * at));
+				}
 				double c = 1 / sqrt(1 + t * t), s = t * c;
 				a[p * n + p] -= t * apq;
 				a[q * n + q] += t * apq;

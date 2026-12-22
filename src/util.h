@@ -53,10 +53,6 @@
 #define TO_FIXED_11(x) ((int16_t)SATURATE_INT16((x) * (1 << 11)))
 #define TO_FIXED_10(x) ((int16_t)SATURATE_INT16((x) * (1 << 10)))
 #define TO_FIXED_7(x) ((int16_t)SATURATE_INT16((x) * (1 << 7)))
-#define FIXED_15_TO_DOUBLE(x) (((double)(x)) / (1 << 15))
-#define FIXED_11_TO_DOUBLE(x) (((double)(x)) / (1 << 11))
-#define FIXED_10_TO_DOUBLE(x) (((double)(x)) / (1 << 10))
-#define FIXED_7_TO_DOUBLE(x) (((double)(x)) / (1 << 7))
 #define ABS(x) (x < 0 ? -x : x)
 
 #define CONST_EARTH_GRAVITY 9.80665f
@@ -69,9 +65,7 @@ float v_avg(const float* a);
 float v_diff_mag(const float* a, const float* b);
 bool q_epsilon(const float* x, const float* y, float eps);
 bool v_epsilon(const float* a, const float* b, float eps);
-/* True if all n floats are finite. NaN/±inf = all-ones exponent bits. Unlike
- * v_epsilon(), whose CMSIS arm_sqrt_f32() turns NaN into 0 (in-range), this
- * rejects NaN and ±inf on every target. */
+/* True if all n floats are finite (rejects NaN and ±inf). */
 bool v_finite(const float *v, size_t n);
 
 // TODO: does this need to be moved?

@@ -3,12 +3,20 @@
 #include <float.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "magneto1_4.h"
-#include "mymathlib_matrix.h"
+
+static int wrap_cholesky_factor(double *A, int n);
+static int wrap_sym_jacobi(double *A, double *V, int n, int max_sweeps);
+#define MAGNETO_CHOLESKY_FACTOR wrap_cholesky_factor
+#define MAGNETO_SYM_JACOBI wrap_sym_jacobi
+#include "magneto1_4.c"
+#undef MAGNETO_CHOLESKY_FACTOR
+#undef MAGNETO_SYM_JACOBI
 
 struct samples {
 	double ata[100];
@@ -21,9 +29,9 @@ struct samples {
 
 static bool allocation_failure;
 static unsigned outstanding_allocations;
-static unsigned qr_calls, hessenberg_calls, decomposition_calls, inverse_calls;
-static unsigned fail_qr_at, fail_hessenberg_at, fail_decomposition_at, fail_inverse_at;
-static unsigned complex_qr_at, negative_qr_at, zero_vectors_at, nonfinite_qr_at;
+static unsigned jacobi_calls, cholesky_calls;
+static unsigned fail_jacobi_at, fail_cholesky_at;
+static unsigned negative_jacobi_at, zero_vectors_at, nonfinite_jacobi_at;
 static bool nested_solve;
 
 void *k_malloc(size_t size)
@@ -48,14 +56,7 @@ void k_free(void *ptr)
 
 static int solve(float output[4][3], struct samples *samples)
 {
-#if TEST_LEGACY
-	/* Allows the same valid-data probe to run against preserved void-API sources.
-	 * Failure cases deliberately fail the new observable contract in this mode. */
-	magneto_current_calibration(output, samples->ata, samples->norm_sum, samples->count);
-	return 0;
-#else
 	return magneto_current_calibration(output, samples->ata, samples->norm_sum, samples->count);
-#endif
 }
 
 static void sample_point(const struct samples *samples, unsigned i, double point[3])
@@ -96,11 +97,41 @@ static void make_samples(struct samples *samples, unsigned variant)
 	assert(accumulated_count == samples->count);
 }
 
-static void check_calibration(const float output[4][3], const struct samples *samples)
+static void make_noisy_samples(struct samples *samples, double noise_amp)
+{
+	memset(samples, 0, sizeof(*samples));
+	samples->radius = 0.85;
+	samples->bias[0] = 0.25;
+	samples->bias[1] = -0.18;
+	samples->bias[2] = 0.12;
+	double transform[3][3] = {
+		{1.35, 0.12, -0.07},
+		{0.12, 0.75, 0.09},
+		{-0.07, 0.09, 1.05},
+	};
+	memcpy(samples->transform, transform, sizeof(transform));
+	unsigned count = 320;
+	double accumulated_count = 0;
+	samples->count = count;
+	uint32_t rng = 0x51a7c321u;
+	for (unsigned i = 0; i < count; i++) {
+		double point[3];
+		sample_point(samples, i, point);
+		for (int axis = 0; axis < 3; axis++) {
+			rng = rng * 1664525u + 1013904223u;
+			double u = ((double)(rng >> 8) / (double)(1u << 24)) * 2.0 - 1.0;
+			point[axis] += noise_amp * u;
+		}
+		magneto_sample(point[0], point[1], point[2], samples->ata, &samples->norm_sum, &accumulated_count);
+	}
+	assert(accumulated_count == samples->count);
+}
+
+static void check_calibration(const float output[4][3], const struct samples *samples, double tol)
 {
 	double expected_norm = samples->norm_sum / samples->count;
 	for (int i = 0; i < 3; i++) {
-		assert(fabs(output[0][i] - samples->bias[i]) < 2e-5);
+		assert(fabs(output[0][i] - samples->bias[i]) < tol);
 	}
 	for (unsigned i = 0; i < (unsigned)samples->count; i++) {
 		double point[3], calibrated[3] = {0};
@@ -113,89 +144,55 @@ static void check_calibration(const float output[4][3], const struct samples *sa
 		double norm = sqrt(calibrated[0] * calibrated[0] + calibrated[1] * calibrated[1]
 						   + calibrated[2] * calibrated[2]);
 		assert(isfinite(norm));
-		assert(fabs(norm - expected_norm) < expected_norm * 2e-5);
+		assert(fabs(norm - expected_norm) < expected_norm * tol);
 	}
 }
 
-int __real_QR_Hessenberg_Matrix(double *, double *, double[], double[], int, int);
-int __wrap_QR_Hessenberg_Matrix(double *H, double *S, double real[], double imag[], int n, int iterations)
+static int wrap_sym_jacobi(double *A, double *V, int n, int max_sweeps)
 {
-	unsigned call = ++qr_calls;
+	unsigned call = ++jacobi_calls;
 	if (nested_solve) {
 		nested_solve = false;
 		struct samples samples;
 		float output[4][3];
 		make_samples(&samples, 4);
 		assert(solve(output, &samples) == 0);
-		check_calibration(output, &samples);
+		check_calibration(output, &samples, 2e-5);
 	}
-	if (call == fail_qr_at) {
-		/* Exercise the real QR helper's nonconvergence return without relying
-		 * on machine-dependent convergence of a specially chosen dataset. */
-		return __real_QR_Hessenberg_Matrix(H, S, real, imag, n, 0);
+	if (call == fail_jacobi_at) {
+		return magneto_sym_jacobi(A, V, n, 0);
 	}
-	int err = __real_QR_Hessenberg_Matrix(H, S, real, imag, n, iterations);
+	int err = magneto_sym_jacobi(A, V, n, max_sweeps);
 	if (err == 0) {
-		if (call == complex_qr_at) {
+		if (call == negative_jacobi_at) {
 			for (int i = 0; i < n; i++) {
-				imag[i] = 1.0;
+				A[i * n + i] = -1.0;
 			}
 		}
-		if (call == negative_qr_at) {
-			real[0] = -1.0;
-		}
 		if (call == zero_vectors_at) {
-			memset(S, 0, (size_t)n * n * sizeof(*S));
+			memset(V, 0, (size_t)n * (size_t)n * sizeof(*V));
 		}
-		if (call == nonfinite_qr_at) {
-			real[0] = NAN;
+		if (call == nonfinite_jacobi_at) {
+			A[0] = NAN;
 		}
 	}
 	return err;
 }
 
-#if TEST_LEGACY
-int __real_Hessenberg_Form_Elementary(double *, double *, int);
-int __wrap_Hessenberg_Form_Elementary(double *A, double *S, int n)
-#else
-int __real_Hessenberg_Form_Elementary(double *, double *, int, int[]);
-int __wrap_Hessenberg_Form_Elementary(double *A, double *S, int n, int perm[])
-#endif
+static int wrap_cholesky_factor(double *A, int n)
 {
-	if (++hessenberg_calls == fail_hessenberg_at) {
+	if (++cholesky_calls == fail_cholesky_at) {
 		return -1;
 	}
-#if TEST_LEGACY
-	return __real_Hessenberg_Form_Elementary(A, S, n);
-#else
-	return __real_Hessenberg_Form_Elementary(A, S, n, perm);
-#endif
-}
-
-int __real_Choleski_LU_Decomposition(double *, int);
-int __wrap_Choleski_LU_Decomposition(double *A, int n)
-{
-	if (++decomposition_calls == fail_decomposition_at) {
-		return -1;
-	}
-	return __real_Choleski_LU_Decomposition(A, n);
-}
-
-int __real_Choleski_LU_Inverse(double *, int);
-int __wrap_Choleski_LU_Inverse(double *A, int n)
-{
-	if (++inverse_calls == fail_inverse_at) {
-		return -1;
-	}
-	return __real_Choleski_LU_Inverse(A, n);
+	return magneto_cholesky_factor(A, n);
 }
 
 static void reset_faults(void)
 {
 	assert(outstanding_allocations == 0);
-	qr_calls = hessenberg_calls = decomposition_calls = inverse_calls = 0;
-	fail_qr_at = fail_hessenberg_at = fail_decomposition_at = fail_inverse_at = 0;
-	complex_qr_at = negative_qr_at = zero_vectors_at = nonfinite_qr_at = 0;
+	jacobi_calls = cholesky_calls = 0;
+	fail_jacobi_at = fail_cholesky_at = 0;
+	negative_jacobi_at = zero_vectors_at = nonfinite_jacobi_at = 0;
 	allocation_failure = nested_solve = false;
 }
 
@@ -227,7 +224,7 @@ static void test_valid(bool dump)
 		make_samples(&samples, variant);
 		memcpy(saved_ata, samples.ata, sizeof(saved_ata));
 		assert(solve(output, &samples) == 0);
-		check_calibration(output, &samples);
+		check_calibration(output, &samples, 2e-5);
 		assert(memcmp(samples.ata, saved_ata, sizeof(saved_ata)) == 0);
 		assert(outstanding_allocations == 0);
 		if (dump) {
@@ -236,6 +233,73 @@ static void test_valid(bool dump)
 					printf("%a\n", (double)output[row][col]);
 				}
 			}
+		}
+	}
+}
+
+static void test_edge_cases(void)
+{
+	/* Exact sphere (repeated eigenvalues in Q = I). */
+	{
+		reset_faults();
+		struct samples samples;
+		memset(&samples, 0, sizeof(samples));
+		samples.radius = 0.5;
+		samples.bias[0] = 0.1;
+		samples.bias[1] = -0.2;
+		samples.bias[2] = 0.3;
+		samples.transform[0][0] = samples.transform[1][1] = samples.transform[2][2] = 1.0;
+		samples.count = 256;
+		double acc = 0;
+		for (unsigned i = 0; i < 256; i++) {
+			double pt[3];
+			sample_point(&samples, i, pt);
+			magneto_sample(pt[0], pt[1], pt[2], samples.ata, &samples.norm_sum, &acc);
+		}
+		float output[4][3];
+		assert(solve(output, &samples) == 0);
+		check_calibration(output, &samples, 2e-5);
+	}
+
+	/* High hard-iron offset (|bias| >> radius). */
+	{
+		reset_faults();
+		struct samples samples;
+		memset(&samples, 0, sizeof(samples));
+		samples.radius = 0.45;
+		samples.bias[0] = 18.0;
+		samples.bias[1] = -24.0;
+		samples.bias[2] = 15.0;
+		double t[3][3] = {
+			{1.15, 0.05, -0.03},
+			{0.05, 0.85, 0.04},
+			{-0.03, 0.04, 1.05},
+		};
+		memcpy(samples.transform, t, sizeof(t));
+		samples.count = 300;
+		double acc = 0;
+		for (unsigned i = 0; i < 300; i++) {
+			double pt[3];
+			sample_point(&samples, i, pt);
+			magneto_sample(pt[0], pt[1], pt[2], samples.ata, &samples.norm_sum, &acc);
+		}
+		float output[4][3];
+		assert(solve(output, &samples) == 0);
+		check_calibration(output, &samples, 2e-4);
+	}
+
+	/* Near-rank-5 boundary (tiny noise) and full-rank-6 noisy ellipsoid. */
+	{
+		const double noises[2] = {1e-5, 2e-3};
+		const double tols[2] = {2e-4, 2e-2};
+		for (int k = 0; k < 2; k++) {
+			reset_faults();
+			struct samples samples;
+			float output[4][3];
+			make_noisy_samples(&samples, noises[k]);
+			assert(solve(output, &samples) == 0);
+			assert(jacobi_calls == 3);
+			check_calibration(output, &samples, tols[k]);
 		}
 	}
 }
@@ -297,40 +361,55 @@ static void test_allocation(void)
 	allocation_failure = false;
 	float output[4][3];
 	assert(solve(output, &samples) == 0);
-	check_calibration(output, &samples);
+	check_calibration(output, &samples, 2e-5);
 	assert(outstanding_allocations == 0);
 }
 
 static void test_helpers(void)
 {
-	struct samples samples;
-	make_samples(&samples, 0);
-	for (unsigned stage = 1; stage <= 2; stage++) {
+	/* Exercise all 3 Jacobi stages and both Cholesky stages on rank-6 noisy data. */
+	struct samples noisy;
+	make_noisy_samples(&noisy, 2e-3);
+	for (unsigned stage = 1; stage <= 3; stage++) {
 		reset_faults();
-		fail_qr_at = stage;
-		expect_failure(&samples, -EAGAIN);
+		fail_jacobi_at = stage;
+		expect_failure(&noisy, -EAGAIN);
 		reset_faults();
-		fail_hessenberg_at = stage;
-		expect_failure(&samples, -EDOM);
-		reset_faults();
-		fail_decomposition_at = stage;
-		expect_failure(&samples, -EDOM);
-		reset_faults();
-		fail_inverse_at = stage;
-		expect_failure(&samples, -EDOM);
-		reset_faults();
-		complex_qr_at = stage;
-		expect_failure(&samples, -EDOM);
+		negative_jacobi_at = stage;
+		expect_failure(&noisy, -EDOM);
 		reset_faults();
 		zero_vectors_at = stage;
-		expect_failure(&samples, -EDOM);
+		expect_failure(&noisy, -EDOM);
 		reset_faults();
-		nonfinite_qr_at = stage;
-		expect_failure(&samples, -EDOM);
+		nonfinite_jacobi_at = stage;
+		expect_failure(&noisy, -EDOM);
 	}
-	reset_faults();
-	negative_qr_at = 2;
-	expect_failure(&samples, -EDOM);
+	for (unsigned stage = 1; stage <= 2; stage++) {
+		reset_faults();
+		fail_cholesky_at = stage;
+		expect_failure(&noisy, -EDOM);
+	}
+
+	/* Exercise rank-5 exact path (2 Jacobi stages, 2 Cholesky stages). */
+	struct samples exact;
+	make_samples(&exact, 0);
+	for (unsigned stage = 1; stage <= 2; stage++) {
+		reset_faults();
+		fail_jacobi_at = stage;
+		expect_failure(&exact, -EAGAIN);
+		reset_faults();
+		negative_jacobi_at = stage;
+		expect_failure(&exact, -EDOM);
+		reset_faults();
+		zero_vectors_at = stage;
+		expect_failure(&exact, -EDOM);
+		reset_faults();
+		nonfinite_jacobi_at = stage;
+		expect_failure(&exact, -EDOM);
+		reset_faults();
+		fail_cholesky_at = stage;
+		expect_failure(&exact, -EDOM);
+	}
 }
 
 static void test_reentrant(void)
@@ -341,7 +420,7 @@ static void test_reentrant(void)
 	make_samples(&samples, 0);
 	nested_solve = true;
 	assert(solve(output, &samples) == 0);
-	check_calibration(output, &samples);
+	check_calibration(output, &samples, 2e-5);
 	assert(outstanding_allocations == 0);
 }
 
@@ -354,6 +433,7 @@ int main(int argc, char **argv)
 	const char *selected = argc == 2 ? argv[1] : "all";
 	bool all = strcmp(selected, "all") == 0;
 	if (all || strcmp(selected, "valid") == 0) test_valid(false);
+	if (all || strcmp(selected, "edges") == 0) test_edge_cases();
 	if (all || strcmp(selected, "invalid") == 0) test_invalid();
 	if (all || strcmp(selected, "singular") == 0) test_singular();
 	if (all || strcmp(selected, "allocation") == 0) test_allocation();
