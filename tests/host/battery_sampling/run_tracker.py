@@ -47,7 +47,12 @@ with tempfile.TemporaryDirectory(prefix="battery-tracker-") as directory:
                      "rebound_transient", "rebound_persistent", "rebound_charge",
                      "noisy_discharge_buck", "runtime_transient_anomaly",
                      "runtime_sustained_charge", "runtime_sustained_drop", "low_soc_rebound_parity",
-                     "curve", "curve_failure", "reset", "reset_failure", "migration", "insufficient", "gaps", "console"):
+                     "top_interval_extrapolation", "top_curve_bounds",
+                     "curve", "curve_failure", "reset", "reset_failure", "migration", "insufficient", "gaps",
+                     "legacy_curve_top", "legacy_curve_no_history", "interval_read_failure",
+                     "runtime_global_rate", "runtime_remainder_minmax", "runtime_full_coverage",
+                     "runtime_sparse_curve", "runtime_read_recovery", "charging_runtime_zero",
+                     "idle_gate", "anomaly_sample_gap", "console"):
         subprocess.run([str(binary), scenario], check=True)
     snapshot = subprocess.check_output([str(binary), "wom_sleep"])
     for scenario in ("wom_small", "wom_rebound", "wom_mild_persistent", "wom_persistent", "wom_rapid"):

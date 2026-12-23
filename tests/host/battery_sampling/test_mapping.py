@@ -26,9 +26,33 @@ prefix = r'''
 #include <stdio.h>
 #include "system/battery.h"
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
+#ifndef USE_PMIC_CHARGER
+#define USE_PMIC_CHARGER 0
+#endif
+#ifndef TEST_HAS_POWER_GPIO
+#define TEST_HAS_POWER_GPIO 1
+#endif
+#ifdef TEST_SAMPLE_DELAY_US
+#define DT_PROP_OR(node, prop, default_value) (TEST_SAMPLE_DELAY_US)
+#define EXPECTED_WAIT_US TEST_SAMPLE_DELAY_US
+#else
 #define DT_PROP_OR(node, prop, default_value) (default_value)
+#define EXPECTED_WAIT_US 200
+#endif
+#define EXPECT_WAITS (!USE_PMIC_CHARGER && TEST_HAS_POWER_GPIO)
 #define LOG_ERR(...) ((void)0)
 #define LOG_DBG(...) ((void)0)
+#if !USE_PMIC_CHARGER
+#if TEST_HAS_POWER_GPIO
+static int divider_power_port;
+#define DIVIDER_POWER_PORT (&divider_power_port)
+#else
+#define DIVIDER_POWER_PORT NULL
+#endif
+static const struct { struct { void *port; } power_gpios; } divider_config = {
+    .power_gpios = { DIVIDER_POWER_PORT },
+};
+#endif
 static int measurement, enable_error;
 static unsigned enables, disables, samples, waits;
 int battery_measure_enable(bool enabled) {
@@ -37,7 +61,9 @@ int battery_measure_enable(bool enabled) {
     return 0;
 }
 int battery_sample(void) { samples++; return measurement; }
-static void k_usleep(int usec) { assert(usec == 200); waits++; }
+#if !USE_PMIC_CHARGER
+static void k_usleep(int usec) { assert(usec == EXPECTED_WAIT_US); waits++; }
+#endif
 '''
 suffix = r'''
 int main(void) {
@@ -57,7 +83,7 @@ int main(void) {
     measurement = 3650; assert(read_batt_mV(&mv) == 3000 && mv == 3650);
     measurement = 4150; assert(read_batt_mV(&mv) == 10000 && mv == 4150);
 #endif
-    assert(enables == samples && samples == disables && samples == waits);
+    assert(enables == samples && samples == disables && waits == (EXPECT_WAITS ? samples : 0));
     unsigned previous_samples = samples, previous_disables = disables;
     enable_error = -EBUSY;
     mv = 42;
@@ -77,18 +103,23 @@ with tempfile.TemporaryDirectory(prefix="battery-mapping-") as directory:
     temp = Path(directory)
     source = temp / "test.c"
     source.write_text(prefix + production + suffix)
+    buck = "CONFIG_BATTERY_USE_REG_BUCK_MAPPING=1"
     variants = (
-        ("no-mapping", "CONFIG_BATTERY_NO_MAPPING", False),
-        ("ldo", "CONFIG_BATTERY_USE_REG_LDO_MAPPING", False),
-        ("buck", "CONFIG_BATTERY_USE_REG_BUCK_MAPPING", False),
-        ("missing-choice", "TEST_FALLBACK", True),
+        ("no-mapping", ["CONFIG_BATTERY_NO_MAPPING=1"], False),
+        ("ldo", ["CONFIG_BATTERY_USE_REG_LDO_MAPPING=1"], False),
+        ("buck", [buck], False),
+        ("buck-custom-delay", [buck, "TEST_SAMPLE_DELAY_US=1000"], False),
+        ("buck-no-gpio", [buck, "TEST_HAS_POWER_GPIO=0"], False),
+        ("buck-pmic", [buck, "USE_PMIC_CHARGER=1"], False),
+        ("missing-choice", ["TEST_FALLBACK=1"], True),
     )
-    for name, definition, allow_warning in variants:
+    for name, definitions, allow_warning in variants:
         binary = temp / name
         warning_flags = ["-Wno-error=cpp"] if allow_warning else []
         result = subprocess.run(shlex.split(os.environ.get("CC", "cc")) + warning_flags + [
             "-std=c11", "-Wall", "-Wextra", "-Werror",
-            "-fsanitize=undefined", "-fno-sanitize-recover=all", f"-D{definition}=1",
+            "-fsanitize=undefined", "-fno-sanitize-recover=all",
+            *(f"-D{definition}" for definition in definitions),
             "-I", str(ROOT / "src"), str(source), "-o", str(binary),
         ], text=True, capture_output=True)
         assert result.returncode == 0, result.stderr

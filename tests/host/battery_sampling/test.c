@@ -1055,8 +1055,19 @@ int main(int argc, char **argv)
         irq_unlock(key);
         tick(1000);
         assert(power_battery_runtime_us() == second * 1000);
+        /* Plug and unplug publish on the debounced edge, not on the 1 s cadence. */
+        NRF_POWER->USBREGSTATUS = POWER_USBREGSTATUS_VBUSDETECT_Msk;
+        tick(1100);
+        assert(power_battery_runtime_us() == second * 1000);
+        tick(1600);
+        assert(power_battery_device_plugged() && power_battery_runtime_us() == 0);
+        NRF_POWER->USBREGSTATUS = 0;
+        tick(1700);
+        assert(power_battery_runtime_us() == 0);
+        tick(2200);
+        assert(!power_battery_device_plugged() && power_battery_runtime_us() == second * 1000);
         input_mv = 1000;
-        tick(1500);
+        tick(2700);
         assert(power_battery_runtime_us() == 0);
     } else if (!strcmp(scenario, "filter")) {
         int fill = 5;

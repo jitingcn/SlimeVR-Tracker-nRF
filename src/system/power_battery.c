@@ -267,10 +267,11 @@ void power_battery_publish_runtime(bool battery_available, int64_t now_ms)
 {
 	// Match the normal RUNTIME packet cadence, not the ADC sampling rate.
 	static int64_t next_publish_ms;
-	if (battery_available && now_ms < next_publish_ms)
+	bool publish_runtime = battery_available && !device_plugged;
+	if (publish_runtime && now_ms < next_publish_ms)
 		return;
-	next_publish_ms = battery_available ? now_ms + 1000 : now_ms;
-	uint64_t runtime_us = battery_available
+	next_publish_ms = publish_runtime ? now_ms + 1000 : now_ms;
+	uint64_t runtime_us = publish_runtime
 		? k_ticks_to_us_floor64(sys_get_battery_remaining_time_estimate()) : 0;
 	k_spinlock_key_t key = k_spin_lock(&runtime_lock);
 	remaining_runtime_us = runtime_us;

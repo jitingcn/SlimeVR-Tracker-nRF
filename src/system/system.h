@@ -25,7 +25,7 @@
 #define MAIN_ACC_6_BIAS_ID 7
 
 #define BATT_STATS_LAST_RUN_ID 8
-#define BATT_STATS_INTERVAL_0 9 // ID 9 to 28 (20 intervals)
+#define BATT_STATS_INTERVAL_0 9 // ID 9 to 27 (19 stored intervals 0..18; ID 28 reserved)
 #define BATT_STATS_CURVE_ID 29
 
 #define MAIN_SENSOR_DATA_ID 30 // Reserved legacy BMI270 data in NVS; do not reuse.
