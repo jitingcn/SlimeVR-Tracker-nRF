@@ -1,29 +1,41 @@
 // Copyright (c) 2024 Nordic Semiconductor ASA
 // SPDX-License-Identifier: Apache-2.0
 
+// nRF52833 QDAA SlimeVR tracker board.
+//
+// Hardware:
+// - Three common-cathode LEDs driven by P0.09 (red), P0.10 (green) and
+//   P0.20 (blue), all active high.
+// - P0.18 is routed to nRESET and exposed through UICR instead of GPIO.
+// - A 32.768 kHz crystal is fitted; CLOCK_USE_LFXO selects it by default.
+// - A QMC5883P magnetometer is connected at I2C address 0x2C. Its node below
+//   remains a generic I2C device for runtime discovery.
+//
+// The zephyr,user LED descriptor is consumed by src/system/led_hw.c:
+// tri-discrete with three PWM channels ordered red, green, blue. The
+// pwm-leds and gpio-leds nodes and aliases below document the same wiring.
+
 /dts-v1/;
 #include <nordic/nrf52833_qdaa.dtsi>
 #include <zephyr/dt-bindings/gpio/gpio.h>
 #include <zephyr/dt-bindings/gpio/nordic-nrf-gpio.h>
 #include <zephyr/dt-bindings/pinctrl/nrf-pinctrl.h>
 
-//move to dtsi?
-
 
 &pinctrl {
 	spi3_default: spi3_default {
 		group1 {
 			psels = <NRF_PSEL(SPIM_MISO, 0, 28)>,
-					<NRF_PSEL(SPIM_MOSI, 0, 29)>,
-					<NRF_PSEL(SPIM_SCK, 0, 30)>;
+				<NRF_PSEL(SPIM_MOSI, 0, 29)>,
+				<NRF_PSEL(SPIM_SCK, 0, 30)>;
 		};
 	};
 
 	spi3_sleep: spi3_sleep {
 		group1 {
 			psels = <NRF_PSEL(SPIM_MISO, 0, 28)>,
-					<NRF_PSEL(SPIM_MOSI, 0, 29)>,
-					<NRF_PSEL(SPIM_SCK, 0, 30)>;
+				<NRF_PSEL(SPIM_MOSI, 0, 29)>,
+				<NRF_PSEL(SPIM_SCK, 0, 30)>;
 			low-power-enable;
 		};
 	};
@@ -31,20 +43,23 @@
 	i2c0_default: i2c0_default {
 		group1 {
 			psels = <NRF_PSEL(TWIM_SDA, 0, 17)>,
-					<NRF_PSEL(TWIM_SCL, 0, 15)>;
-					bias-disable;
+				<NRF_PSEL(TWIM_SCL, 0, 15)>;
+			bias-disable;
 		};
 	};
 
 	i2c0_sleep: i2c0_sleep {
 		group1 {
 			psels = <NRF_PSEL(TWIM_SDA, 0, 17)>,
-					<NRF_PSEL(TWIM_SCL, 0, 15)>;
+				<NRF_PSEL(TWIM_SCL, 0, 15)>;
 			bias-disable;
 			low-power-enable;
 		};
 	};
 
+	/* IMU clock: P0.02 outputs 32768 Hz from PWM0 channel 0 when the
+	 * firmware enables the sensor clock. The LSM6DSV variant removes this
+	 * clock output because that IMU uses its internal oscillator. */
 	pwm0_default: pwm0_default {
 		group1 {
 			psels = <NRF_PSEL(PWM_OUT0, 0, 2)>;
@@ -59,29 +74,32 @@
 		};
 	};
 
+	/* RGB LED, common cathode (active high): red P0.09 (PWM1 channel 0),
+	 * blue P0.20 (PWM1 channel 1), green P0.10 (PWM1 channel 2). No
+	 * nordic,invert; high drive is used for the on state. */
 	pwm1_default: pwm1_default {
 		group1 {
 			psels = <NRF_PSEL(PWM_OUT0, 0, 9)>,
-					<NRF_PSEL(PWM_OUT1, 0, 20)>;
-			nordic,drive-mode = <NRF_DRIVE_D0S1>;
-			nordic,invert;
+				<NRF_PSEL(PWM_OUT1, 0, 20)>,
+				<NRF_PSEL(PWM_OUT2, 0, 10)>;
+			nordic,drive-mode = <NRF_DRIVE_S0H1>;
 		};
 	};
-	
+
 	pwm1_sleep: pwm1_sleep {
 		group1 {
 			psels = <NRF_PSEL(PWM_OUT0, 0, 9)>,
-					<NRF_PSEL(PWM_OUT1, 0, 20)>;
+				<NRF_PSEL(PWM_OUT1, 0, 20)>,
+				<NRF_PSEL(PWM_OUT2, 0, 10)>;
 			low-power-enable;
 		};
 	};
 };
 
 
-
 / {
-	model = "nini_slimevr_mag_uf2";
-	compatible = "nini_slimevr_mag_uf2";
+	model = "nini_slimevr_uf2";
+	compatible = "nini_slimevr_uf2";
 
 	chosen {
 		zephyr,sram = &sram0;
@@ -92,21 +110,30 @@
 
 	pwmleds {
 		compatible = "pwm-leds";
+		/* Color order: pwm-led0 red, pwm-led1 green, pwm-led2 blue. The
+		 * LED engine uses the zephyr,user descriptor instead. */
 		pwm_led0: pwm_led_0 {
-			pwms = <&pwm1 0 PWM_MSEC(1) PWM_POLARITY_INVERTED>;
+			pwms = <&pwm1 0 PWM_MSEC(1) PWM_POLARITY_NORMAL>; /* red, P0.09 */
 		};
 		pwm_led1: pwm_led_1 {
-			pwms = <&pwm1 1 PWM_MSEC(1) PWM_POLARITY_INVERTED>;
+			pwms = <&pwm1 2 PWM_MSEC(1) PWM_POLARITY_NORMAL>; /* green, P0.10 */
+		};
+		pwm_led2: pwm_led_2 {
+			pwms = <&pwm1 1 PWM_MSEC(1) PWM_POLARITY_NORMAL>; /* blue, P0.20 */
 		};
 	};
 
 	leds {
 		compatible = "gpio-leds";
+		/* Color order: led0 red, led1 green, led2 blue. */
 		led0: led_0 {
-			gpios = <&gpio0 9 (GPIO_OPEN_DRAIN | GPIO_ACTIVE_LOW)>;
+			gpios = <&gpio0 9 GPIO_ACTIVE_HIGH>;
 		};
 		led1: led_1 {
-			gpios = <&gpio0 20 (GPIO_OPEN_DRAIN | GPIO_ACTIVE_LOW)>;
+			gpios = <&gpio0 10 GPIO_ACTIVE_HIGH>;
+		};
+		led2: led_2 {
+			gpios = <&gpio0 20 GPIO_ACTIVE_HIGH>;
 		};
 	};
 
@@ -122,8 +149,10 @@
 		sw0 = &button0;
 		led0 = &led0;
 		led1 = &led1;
+		led2 = &led2;
 		pwm-led0 = &pwm_led0;
 		pwm-led1 = &pwm_led1;
+		pwm-led2 = &pwm_led2;
 		watchdog0 = &wdt;
 	};
 
@@ -142,15 +171,22 @@
 	};
 
 	zephyr,user {
-		/* Two controlled channels; colors/mixing are not declared by source. */
-		led-capability = "dual-discrete";
-		pwms = <&pwm1 0 PWM_MSEC(1) PWM_POLARITY_INVERTED>,
-			<&pwm1 1 PWM_MSEC(1) PWM_POLARITY_INVERTED>;
-		led-channel-colors = <0 0>;
-		led-channel-weights = <10000 10000>;
+		/* LED descriptor for src/system/led_hw.c: three independent
+		 * discrete PWM LEDs, descriptor order red, green, blue. */
+		led-capability = "tri-discrete";
+		pwms = <&pwm1 0 PWM_MSEC(1) PWM_POLARITY_NORMAL>,
+			<&pwm1 2 PWM_MSEC(1) PWM_POLARITY_NORMAL>,
+			<&pwm1 1 PWM_MSEC(1) PWM_POLARITY_NORMAL>;
+		led-channel-colors = <1 2 3>;
+		led-channel-weights = <10000 10000 10000>;
+		led-brightness-limit-pptt = <2500>;
+
 		int0-gpios = <&gpio0 3 0>;
 		chg-gpios = <&gpio0 11 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
 		stby-gpios = <&gpio0 5 (GPIO_ACTIVE_LOW | GPIO_PULL_UP)>;
+		/* LDO enable: P1.09, active high; power.c drives it low on
+		 * shutdown. Do not rename this to ldo-gpios, which selects an
+		 * nRF regulator mode and has the opposite polarity. */
 		pwr-gpios = <&gpio1 9 (GPIO_ACTIVE_HIGH | NRF_GPIO_DRIVE_H0H1)>;
 		/* clk-gpios = <&gpio0 2 GPIO_OPEN_DRAIN>; */
 	};
@@ -190,6 +226,9 @@ zephyr_udc0: &usbd {
 
 &uicr {
 	nfct-pins-as-gpios;
+	/* P0.18 is wired to nRESET; release it from GPIO use. DFU entry still
+	 * uses SW0 (P0.04). */
+	gpio-as-nreset;
 };
 
 &wdt {
@@ -243,5 +282,3 @@ zephyr_udc0: &usbd {
 		reg = <0>;
 	};
 };
-
-
