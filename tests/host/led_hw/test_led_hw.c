@@ -359,6 +359,25 @@ static void test_interaction_activity_fallback(void)
 #endif
 }
 
+static void test_pixel_test_active(void)
+{
+#if HOST_KIND == 7 && CONFIG_LED_GLOBAL_BRIGHTNESS_PPTT == 2000 && HOST_TOTAL_LIMIT == 10000
+	const struct led_behavior *behavior = led_behavior_get(LED_TEST_ACTIVE);
+	static const uint32_t edges[] = {0, 200, 400, 600, 10000, 10200};
+	led_hw_off();
+	for (size_t i = 0; i < sizeof(edges) / sizeof(edges[0]); ++i) {
+		struct led_envelope envelope = led_timeline_behavior(behavior, edges[i], false, false);
+		assert(!envelope.fading);
+		assert(led_hw_write(behavior->role, behavior->level, envelope.value_pptt, -1, NULL));
+		if (i % 2 == 0) {
+			assert(gate_on && output[0] == 3 && output[1] == 0 && output[2] == 5);
+		} else {
+			assert(!gate_on && !lit_channels());
+		}
+	}
+#endif
+}
+
 static void test_pixel_hue_quantization(void)
 {
 #if HOST_KIND == 7 && CONFIG_LED_GLOBAL_BRIGHTNESS_PPTT > 0
@@ -966,6 +985,7 @@ int main(int argc, char **argv)
 	test_failure_and_terminal_cutoff();
 	test_failed_pixel_frame_retry();
 	test_interaction_activity_fallback();
+	test_pixel_test_active();
 	test_pixel_hue_quantization();
 	test_pixel_breathe_carry();
 	test_pixel_dark_tail();

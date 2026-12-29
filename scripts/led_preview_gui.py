@@ -66,6 +66,7 @@ STYLE_LABELS = {
     "move": "短双亮循环", "breathe": "呼吸", "low": "低电量提醒",
     "warning": "长双亮循环", "exit": "退出渐暗",
     "manual_exit": "黑场／退出渐暗", "button_hold": "按下全亮／长按退出提示",
+    "test_double": "10 秒双闪",
 }
 COLORS = {"red": "红色", "green": "绿色", "blue": "蓝色", "amber": "琥珀色", "white": "白色"}
 GROUPS = {

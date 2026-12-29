@@ -89,8 +89,8 @@ static const struct led_behavior behaviors[] = {
 		.extent = LED_LOOP, .duration_ms = 5000, .priority = LED_PRIORITY_TASK, .task_rank = 4
 	},
 	[BEHAVIOR_TEST] = {
-		.style = LED_STYLE_BREATHE, .role = LED_ROLE_ACTIVITY, .level = LED_LEVEL_TASK,
-		.extent = LED_LOOP, .duration_ms = 5000, .priority = LED_PRIORITY_TASK, .task_rank = 5
+		.style = LED_STYLE_TEST_DOUBLE, .role = LED_ROLE_ACTIVITY, .level = LED_LEVEL_BACKGROUND,
+		.extent = LED_LOOP, .duration_ms = 10000, .priority = LED_PRIORITY_TASK, .task_rank = 5
 	},
 	[BEHAVIOR_INITIALIZING] = {
 		.style = LED_STYLE_BREATHE, .role = LED_ROLE_INTERACTION, .level = LED_LEVEL_TASK,
@@ -206,7 +206,7 @@ const char *led_style_name(enum led_style style)
 {
 	static const char *const names[] = {
 		"short", "success", "double", "link", "ready", "solid", "move", "breathe", "low", "warning", "exit",
-		"manual_exit", "button_hold", "startup"
+		"manual_exit", "button_hold", "startup", "test_double"
 	};
 	_Static_assert(sizeof(names) / sizeof(names[0]) == LED_STYLE_COUNT, "LED style missing debug name");
 	return style >= LED_STYLE_SHORT && style < LED_STYLE_COUNT ? names[style] : "invalid";

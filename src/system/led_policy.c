@@ -769,6 +769,7 @@ struct led_selection led_engine_select(struct led_engine *e, uint32_t now_ms)
 		cap_deadline(&out, now_ms, e->identify_origin_ms + 6000);
 		goto chosen;
 	}
+	out = ordinary(e, now_ms);
 #ifdef CONFIG_LED_DEBUG
 	if (e->preview.status == LED_PREVIEW_ACTIVE) {
 		if (lifecycle_blocker(e) != LED_NONE) {
@@ -794,6 +795,7 @@ struct led_selection led_engine_select(struct led_engine *e, uint32_t now_ms)
 				e->preview.status = LED_PREVIEW_COMPLETED;
 			}
 			if (e->preview.status == LED_PREVIEW_ACTIVE) {
+				e->real_winner = out;
 				out = selection(
 					e->preview.semantic,
 					LED_OWNER_SYSTEM,
@@ -803,14 +805,11 @@ struct led_selection led_engine_select(struct led_engine *e, uint32_t now_ms)
 					false
 				);
 				out.priority = LED_PRIORITY_IDENTIFY; /* Synthetic source follows real IDENTIFY. */
-				e->real_winner = ordinary(e, now_ms);
 				cap_deadline(&out, now_ms, e->preview.expires_ms);
-				goto chosen;
 			}
 		}
 	}
 #endif
-	out = ordinary(e, now_ms);
 chosen:
 	if (out.priority <= LED_PRIORITY_FAULT && e->low) {
 		e->low_active = false;

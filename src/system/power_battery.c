@@ -8,7 +8,7 @@
 
 #include "power_battery.h"
 
-/* At test-mode cadence the window covers two 5 s LED breathe cycles. */
+/* At 500 ms per sample, the window spans one 10 s test-mode double flash cycle. */
 #define BATTERY_SAMPLES 20
 #define BATTERY_MIN_SAMPLES 5
 #define BATTERY_PLUG_DEBOUNCE_MS 500

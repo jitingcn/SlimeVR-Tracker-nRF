@@ -429,6 +429,32 @@ static void test_external_unknown_status_and_preview(void)
 	assert(engine.winner.semantic == LED_CHARGED && host_value == 10000 && engine.power == LED_POWER_CHARGED);
 }
 
+static void test_active_preview(void)
+{
+	reset(LED_CAP_RGB_PWM);
+	command(1, "led list");
+	assert(strstr(response, "test_active extent=loop style=test_double role=activity level=background envelope_ms=10000 ") != NULL);
+
+	command(1, "led play test_active");
+	struct led_preview_record record = preview();
+	assert(record.status == LED_PREVIEW_ACTIVE && record.semantic == LED_TEST_ACTIVE);
+	assert(record.expires_ms - record.origin_ms == 20000);
+	for (uint32_t start = record.origin_ms; start < record.expires_ms; start += 10000) {
+		host_step(start);
+		assert(host_value == 10000 && host_role == LED_ROLE_ACTIVITY && host_level == LED_LEVEL_BACKGROUND);
+		host_step(start + 200);
+		assert(host_value == 0);
+		host_step(start + 400);
+		assert(host_value == 10000 && host_role == LED_ROLE_ACTIVITY && host_level == LED_LEVEL_BACKGROUND);
+		host_step(start + 600);
+		assert(host_value == 0);
+		host_step(start + 9999);
+		assert(host_value == 0 && preview().status == LED_PREVIEW_ACTIVE);
+	}
+	host_step(record.expires_ms);
+	assert(preview().status != LED_PREVIEW_ACTIVE);
+}
+
 static void test_status_reports_actual_clock(void)
 {
 	reset(LED_CAP_RGB_PWM);
@@ -506,6 +532,7 @@ int main(void)
 	test_duration_boundary_and_uptime_wrap();
 	test_ready_preview_cannot_change_link_truth();
 	test_external_unknown_status_and_preview();
+	test_active_preview();
 	test_status_reports_actual_clock();
 	test_physical_feedback_cannot_use_preview_color();
 	puts("actual LED debug parser/state: invalid, identity, expiry, priority, capability and isolation passed");

@@ -277,6 +277,8 @@ class Replay:
                        'button_black', 'button_blink', 'button_blink_gap', 'manual_exit',
                        'cancel', 'cancel_gap', 'cancel_finish',
                        'fault', 'fault_gap', 'fault_second', 'fault_pause', 'fault_repeat', 'fault_repeat_gap',
+                       'test_first', 'test_gap', 'test_second', 'test_dark', 'test_dark_end',
+                       'test_repeat', 'test_repeat_gap',
                        'safety_record', 'safety_clear', 'solid', 'cache', 'error_recoverable',
                        'error_black', 'error_exhausted', 'black', 'resume']
         if self.debug:
@@ -423,6 +425,8 @@ class Replay:
                  'button_down': 500, 'button_black': 500, 'button_blink': 250, 'button_blink_gap': 500,
                  'fault_gap': 800, 'fault_second': 200, 'fault_pause': 800,
                  'fault_repeat': 3200, 'fault_repeat_gap': 800,
+                 'test_gap': 200, 'test_second': 200, 'test_dark': 200,
+                 'test_dark_end': 9399, 'test_repeat': 1, 'test_repeat_gap': 200,
                  'safety_clear': 6000}.get(phase, 100)
         self.now = 10_000 if phase == 'ready' else self.now + delta
         if phase == 'charging_down':
@@ -436,6 +440,7 @@ class Replay:
                      'cancel_gap', 'cancel_finish', 'button_plateau', 'button_marker', 'button_fade',
                      'button_down', 'button_black', 'button_blink', 'button_blink_gap',
                      'fault_gap', 'fault_second', 'fault_pause', 'fault_repeat', 'fault_repeat_gap',
+                     'test_gap', 'test_second', 'test_dark', 'test_dark_end', 'test_repeat', 'test_repeat_gap',
                      'safety_clear'):
             return
         # Emulate producer facts, never the worker's selection/envelope/output.
@@ -474,6 +479,10 @@ class Replay:
             owner = self.member(self.engine, 'led_engine', 'owners')
             owner += self.image.enum('LED_OWNER_SENSOR') * self.image.structs['led_owner_state'][0]
             self.put(owner, 'led_owner_state', 'fault', self.image.enum('LED_FAULT_SENSOR'))
+        elif phase == 'test_first':
+            owner = self.member(self.engine, 'led_engine', 'owners')
+            owner += self.image.enum('LED_OWNER_SYSTEM') * self.image.structs['led_owner_state'][0]
+            self.put(owner, 'led_owner_state', 'maintenance', 1)
         elif phase == 'safety_record':
             owner = self.member(self.engine, 'led_engine', 'owners')
             owner += self.image.enum('LED_OWNER_TCAL') * self.image.structs['led_owner_state'][0]
@@ -790,6 +799,15 @@ class Replay:
                           'fault_gap', 'fault_pause', 'fault_repeat_gap'):
                 if self.phase_nonzero_outputs[phase]:
                     failures.append(f'Glyph dark phase emitted actual light: {phase}')
+            for phase in ('test_first', 'test_gap', 'test_second', 'test_dark', 'test_dark_end',
+                          'test_repeat', 'test_repeat_gap'):
+                lit = phase in ('test_first', 'test_second', 'test_repeat')
+                if self.phase_semantics[phase] != self.image.enum('LED_TEST_ACTIVE'):
+                    failures.append(f'Maintenance did not select LED_TEST_ACTIVE in {phase}')
+                if (bool(self.phase_outputs[phase]) != (phase != 'test_dark_end')
+                        or bool(self.phase_nonzero_outputs[phase]) != lit
+                        or bool(self.phase_powered[phase]) != lit or self.phase_errors[phase]):
+                    failures.append(f'Incorrect test double-flash driver output or power in {phase}')
             expected_semantics = {
                 'ready': 'LED_READY', 'event': 'LED_SUCCESS', 'event_tail': 'LED_SUCCESS',
                 'event_gap1': 'LED_SUCCESS', 'event_second': 'LED_SUCCESS',
@@ -898,7 +916,8 @@ class Replay:
                     **({'quiesce_acknowledged': self.quiesce_ack} if self.kind == 'pixel_pwm' else {}),
                     descriptor_styles={name: self.get(self.behavior(name), 'led_behavior', 'style')
                                        for name in ('LED_STAGE_ACK', 'LED_SUCCESS', 'LED_CANCELLED', 'LED_REJECTED',
-                                                    'LED_SENSOR_MISSING', 'LED_SENSOR_FAULT', 'LED_SAFETY_FAULT')},
+                                                    'LED_SENSOR_MISSING', 'LED_SENSOR_FAULT', 'LED_SAFETY_FAULT',
+                                                    'LED_TEST_ACTIVE')},
                     selected_semantics=sorted(self.semantics), actual_function_visits=dict(self.visits),
                     actual_inlined_driver_visits=dict(self.inline_visits),
                     replaced_boundary_calls=dict(self.stubs),

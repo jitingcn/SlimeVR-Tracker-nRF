@@ -633,6 +633,74 @@ static void actual_clock_wrap(void)
 	assert(false);
 #endif
 }
+static void test_mode_double_pulse(void)
+{
+	const struct led_behavior *test = led_behavior_get(LED_TEST_ACTIVE);
+	assert(test->style == LED_STYLE_TEST_DOUBLE && test->extent == LED_LOOP && test->duration_ms == 10000);
+	assert(test->priority == LED_PRIORITY_TASK && test->task_rank == 5);
+	const enum led_capability capabilities[] = {
+		LED_CAP_MONO_GPIO, LED_CAP_MONO_PWM, LED_CAP_RGB_PWM, LED_CAP_RGB_PIXEL
+	};
+	static const struct { uint32_t age, next_ms; uint16_t value; } samples[] = {
+		{0, 200, 10000}, {199, 1, 10000}, {200, 200, 0}, {399, 1, 0},
+		{400, 200, 10000}, {599, 1, 10000}, {600, 9400, 0}, {9999, 1, 0}, {10000, 200, 10000}
+	};
+	for (unsigned cap = 0; cap < sizeof(capabilities) / sizeof(capabilities[0]); ++cap) {
+		host_reset(capabilities[cap]);
+		struct led_connection_facts facts = {.radio_required=true, .paired=true, .healthy=true, .output_ready=true};
+		led_connection_publish(&facts);
+		host_step(0);
+		assert(engine.ready && engine.winner.semantic == LED_READY);
+		host_now_ms = 100;
+		led_maintenance_publish(LED_OWNER_SYSTEM, true);
+		for (unsigned i = 0; i < sizeof(samples) / sizeof(samples[0]); ++i) {
+			struct led_envelope sample = led_timeline_behavior(test, samples[i].age, host_hardware.gpio, false);
+			assert(!sample.complete && !sample.fading);
+			assert(sample.value_pptt == samples[i].value && sample.next_ms == samples[i].next_ms);
+			assert(host_step(100 + samples[i].age) == samples[i].next_ms);
+			assert(!engine.ready && engine.winner.semantic == LED_TEST_ACTIVE);
+			assert(engine.winner.owner == LED_OWNER_SYSTEM && engine.winner.priority == LED_PRIORITY_TASK);
+			assert(host_role == LED_ROLE_ACTIVITY && host_level == LED_LEVEL_BACKGROUND);
+			assert(host_value == samples[i].value);
+		}
+		led_maintenance_publish(LED_OWNER_SYSTEM, false);
+		host_step(10101);
+		assert(engine.ready && engine.winner.semantic == LED_READY);
+	}
+}
+
+static void test_mode_task_order(void)
+{
+	host_reset(LED_CAP_RGB_PIXEL);
+	led_power_publish(LED_POWER_CHARGING, false);
+	struct led_token init = host_begin(LED_OWNER_SENSOR, LED_INITIALIZING);
+	host_step(300);
+	assert(engine.winner.semantic == LED_INITIALIZING);
+	led_maintenance_publish(LED_OWNER_SYSTEM, true);
+	host_step(301);
+	assert(engine.winner.semantic == LED_TEST_ACTIVE);
+	struct led_token task = host_begin(LED_OWNER_IMU, LED_MAINTENANCE);
+	host_step(302);
+	assert(engine.winner.semantic == LED_MAINTENANCE);
+	assert(led_state(task, 2, LED_NONE) == LED_ADMITTED);
+	host_step(303);
+	assert(engine.winner.semantic == LED_TEST_ACTIVE);
+	led_maintenance_publish(LED_OWNER_SYSTEM, false);
+	host_step(304);
+	assert(engine.winner.semantic == LED_INITIALIZING);
+	assert(led_state(init, 2, LED_NONE) == LED_ADMITTED);
+	host_step(305);
+	assert(engine.winner.semantic == LED_CHARGING);
+
+	const enum led_semantic breathing[] = {LED_OTA_ACTIVE, LED_CHARGING, LED_PROCESSING};
+	for (unsigned i = 0; i < sizeof(breathing) / sizeof(breathing[0]); ++i) {
+		const struct led_behavior *behavior = led_behavior_get(breathing[i]);
+		assert(behavior->style == LED_STYLE_BREATHE && behavior->extent == LED_LOOP && behavior->duration_ms == 5000);
+		struct led_envelope sample = led_timeline_behavior(behavior, 1000, false, false);
+		assert(sample.fading && sample.value_pptt == 7000 && sample.next_ms == LED_FRAME_MS);
+	}
+}
+
 static void breathing_grid_and_idle_wakes(void)
 {
 	host_reset(LED_CAP_RGB_PWM);
@@ -912,7 +980,7 @@ int main(void)
 	success_full_window_and_low_conflicts(); ready_heartbeat_boundaries();
 	hold_ack_black_gap(); identities_and_truthful_terminal();
 	physical_hold_and_manual_handoff(); terminal_feedback_group_separation();
-	breathing_grid_and_idle_wakes();
+	test_mode_double_pulse(); test_mode_task_order(); breathing_grid_and_idle_wakes();
 	expired_success_and_interrupted_result(); low_guarantee_and_admission();
 	safety_record_and_reject_preserves_ota(); immediate_ready_and_blockers();
 	external_unknown_breathing_transitions();
