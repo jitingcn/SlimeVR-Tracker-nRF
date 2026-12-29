@@ -25,7 +25,11 @@ test_imu_calibration: $(SOURCES) $(HEADERS)
 SENSOR_DIR := ../../../src/sensor
 SENSOR_SPLIT := $(wildcard $(addprefix $(SENSOR_DIR)/,sensor_scan.c sensor_temp.c sensor_internal.h))
 
-.generated.stamp: extract_lifecycle.py ../harness/python/c_extract.py ../../../src/system/system.c \
+SYSTEM_DIR := ../../../src/system
+SYSTEM_SPLIT := $(wildcard $(SYSTEM_DIR)/button.c)
+
+.generated.stamp: extract_lifecycle.py ../harness/python/c_extract.py ../harness/python/system_extract.py \
+                  $(SYSTEM_DIR) $(SYSTEM_DIR)/system.c $(SYSTEM_SPLIT) \
                   $(SENSOR_DIR) $(SENSOR_DIR)/sensor.c $(SENSOR_SPLIT) $(SENSOR_DIR)/calibration/cal_imu.c
 	python3 extract_lifecycle.py .generated
 	touch $@

@@ -6,11 +6,12 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
 from c_extract import (
-    SourceBundle, console_sources, esb_sources, extract_block,
+    SourceBundle, connection_sources, console_sources, esb_sources, extract_block,
     extract_declaration_from_files, extract_define_from_files, extract_from_files,
     extract_match, extract_match_from_files, extract_span, extract_typedef_from_files,
-    sensor_function, sensor_sources,
+    sensor_function, sensor_sources, system_sources, tcal_sources,
 )
+from connection_extract import composite_limit, suppression
 
 
 FUNCTION = r"^static int selected\(void\)\s*\{"
@@ -227,12 +228,20 @@ class ExtractFilesTests(unittest.TestCase):
                 extract(sources, 'selected')
 
 
+SPLIT_MANIFESTS = (
+    (connection_sources, 'src/connection', ('connection.c', 'connection_raw.c', 'connection_internal.h')),
+    (tcal_sources, 'src/sensor/calibration', ('tcal_runtime.c', 'tcal_backup.c')),
+    (system_sources, 'src/system', ('system.c', 'button.c')),
+)
+
+
 class SourceManifestTests(unittest.TestCase):
     def test_required_primary_and_ordered_optional_siblings(self):
         manifests = (
             (esb_sources, 'src/connection', ('esb.c', 'esb_clocks.c', 'esb_remote.c', 'esb_internal.h')),
             (console_sources, 'src', ('console.c', 'console_commands.c', 'console_internal.h')),
             (sensor_sources, 'src/sensor', ('sensor.c', 'sensor_scan.c', 'sensor_temp.c', 'sensor_internal.h')),
+            *SPLIT_MANIFESTS,
         )
         for manifest, subdir, names in manifests:
             with self.subTest(manifest=manifest.__name__), TemporaryDirectory() as directory:
@@ -280,6 +289,116 @@ class SourceManifestTests(unittest.TestCase):
             primary.write_text(body)
             with self.assertRaisesRegex(ValueError, 'found 2'):
                 sensor_function(sensor_sources(primary=primary), 'sensor_scan')
+
+
+class SplitManifestTests(unittest.TestCase):
+    body = 'static int selected(void) { return value; }'
+    decoys = ('static int selected(void);\n/*\nstatic int selected(void) {}\n*/\n'
+              'const char *text = "escaped\\\nstatic int selected(void) {}";\n')
+
+    def module(self, subdir, names):
+        temporary = TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        folder = root / subdir
+        folder.mkdir(parents=True)
+        return root, folder / names[0], folder / names[1]
+
+    def test_single_file(self):
+        for manifest, subdir, names in SPLIT_MANIFESTS:
+            with self.subTest(manifest=manifest.__name__):
+                root, primary, _ = self.module(subdir, names)
+                primary.write_text(self.decoys + 'static int value;\n' + self.body)
+                sources = manifest(root)
+                self.assertEqual(extract_from_files(sources, FUNCTION), self.body)
+                self.assertEqual(extract_declaration_from_files(sources, 'value'), 'static int value;')
+
+    def test_split_definitions(self):
+        for manifest, subdir, names in SPLIT_MANIFESTS:
+            with self.subTest(manifest=manifest.__name__):
+                root, primary, sibling = self.module(subdir, names)
+                primary.write_text(self.decoys + 'typedef enum { READY } state_t;\nint value;')
+                sibling.write_text('#define LIMIT 3\nextern int value;\n' + self.body)
+                if manifest is connection_sources:
+                    primary.with_name('connection_internal.h').write_text(
+                        'extern int value;\nint selected(void);\n')
+                sources = manifest(root)
+                self.assertEqual(extract_from_files(sources, FUNCTION), self.body)
+                self.assertEqual(extract_define_from_files(sources, 'LIMIT'), '#define LIMIT 3')
+                self.assertEqual(extract_typedef_from_files(sources, 'state_t'), 'typedef enum { READY } state_t;')
+                self.assertEqual(extract_declaration_from_files(sources, 'value'), 'int value;')
+
+    def test_duplicate_definition(self):
+        for manifest, subdir, names in SPLIT_MANIFESTS:
+            with self.subTest(manifest=manifest.__name__):
+                root, primary, sibling = self.module(subdir, names)
+                primary.write_text(self.body)
+                sibling.write_text(self.body)
+                with self.assertRaisesRegex(ValueError, 'found 2') as error:
+                    extract_from_files(manifest(root), FUNCTION)
+                self.assertIn(f'{primary}:1', str(error.exception))
+                self.assertIn(f'{sibling}:1', str(error.exception))
+
+    def test_missing_definition(self):
+        for manifest, subdir, names in SPLIT_MANIFESTS:
+            with self.subTest(manifest=manifest.__name__):
+                root, primary, sibling = self.module(subdir, names)
+                primary.write_text(self.decoys)
+                sibling.write_text('static int selected(void);')
+                with self.assertRaisesRegex(ValueError, 'found 0'):
+                    extract_from_files(manifest(root), FUNCTION)
+
+    def test_malformed_sibling(self):
+        for manifest, subdir, names in SPLIT_MANIFESTS:
+            root, primary, sibling = self.module(subdir, names)
+            primary.write_text(self.body)
+            for malformed in ('/* unfinished', '"unfinished', 'void other(void) {', '}'):
+                with self.subTest(manifest=manifest.__name__, malformed=malformed):
+                    sibling.write_text(malformed)
+                    with self.assertRaises(ValueError) as error:
+                        extract_from_files(manifest(root), FUNCTION)
+                    self.assertIn(str(sibling), str(error.exception))
+
+    def test_primary_override_isolates_snapshot(self):
+        for manifest, subdir, names in SPLIT_MANIFESTS:
+            with self.subTest(manifest=manifest.__name__):
+                root, primary, sibling = self.module(subdir, names)
+                primary.write_text(self.decoys)
+                sibling.write_text('static int selected(void) { return 99; }')
+                snapshot = root / 'snapshot.c'
+                snapshot.write_text(self.decoys)
+                snapshot.with_name(names[0]).write_text(self.body)
+                with self.assertRaisesRegex(ValueError, 'found 0'):
+                    extract_from_files(manifest(root, primary=snapshot), FUNCTION)
+                snapshot.with_name(names[1]).write_text(self.body)
+                self.assertEqual(extract_from_files(manifest(root, primary=str(snapshot)), FUNCTION), self.body)
+
+
+class ConnectionFragmentTests(unittest.TestCase):
+    def test_suppression_excludes_unrelated_neighbors_after_raw_split(self):
+        state = 'static struct k_spinlock ota_suppress_lock;'
+        setter = 'void connection_set_ota_suppressed(bool value) { ota_suppressed = value; }'
+        sources = SourceBundle.from_texts({
+            'connection.c': '\n'.join((state, 'void unrelated(void) {}', setter,
+                                       'static bool ota_suppressed;', '#define OTA_SUPPRESS_TIMEOUT_MS 100')),
+            'connection_raw.c': 'static int64_t ota_suppress_start_time;\n'
+                                'bool connection_get_ota_suppressed(void) { return ota_suppressed; }\n'
+                                'static bool connection_ota_suppression_active(int64_t now) { return false; }',
+        })
+        fragment = suppression(sources)
+        self.assertIn(state, fragment)
+        self.assertIn(setter, fragment)
+        self.assertIn('static int64_t ota_suppress_start_time;', fragment)
+        self.assertNotIn('unrelated', fragment)
+
+    def test_composite_limit_requires_one_complete_guarded_pair(self):
+        macro = '#define COMPOSITE_MAX_SUB_DATA 64'
+        pair = ('#if defined(CONFIG_CONNECTION_RELAY)\n/* narrow */\n'
+                '#define COMPOSITE_MAX_SUB_DATA 60\n#else\n' + macro + '\n#endif')
+        self.assertEqual(composite_limit(SourceBundle.from_texts({'connection.c': pair})), pair)
+        for first, second in ((macro, ''), (pair, macro), (pair, pair)):
+            with self.subTest(first=first, second=second), self.assertRaises(ValueError):
+                composite_limit(SourceBundle.from_texts({'connection.c': first, 'connection_raw.c': second}))
 
 
 if __name__ == '__main__':

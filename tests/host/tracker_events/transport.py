@@ -9,7 +9,17 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block as block
+from c_extract import (
+    SourceBundle,
+    connection_sources,
+    extract_block as block,
+    extract_declaration_from_files as declaration,
+    extract_define_from_files as define,
+    extract_from_files,
+    extract_span,
+    extract_typedef_from_files,
+)
+from connection_extract import composite_limit, connection_function, suppression, telemetry
 
 ROOT = Path(os.environ.get("SOURCE_ROOT", Path(__file__).resolve().parents[3]))
 HOST = Path(__file__).resolve().parents[1]
@@ -949,52 +959,62 @@ int main(void) {
 
 def build_source(source=None):
     """Assemble production bodies without compiling or adding a test entrypoint."""
-    if source is None:
-        source = (ROOT / "src/connection/connection.c").read_text()
+    sources = connection_sources(ROOT) if source is None else SourceBundle.from_texts({"connection.c": source})
     header = (ROOT / "src/connection/esb.h").read_text()
     constants = "\n".join(re.findall(r"^#define (?:ESB_|SUB_PACKET_)[^\n]*", header, re.MULTILINE))
-    constants += "\n" + "\n".join(re.findall(r"^#define SEND_RETRY_[^\n]*", source, re.MULTILINE))
-    constants += "\n" + re.search(r"^#define DC_BATCH_FUSION_TPS [^\n]*", source, re.MULTILINE)[0]
     utility = (ROOT / "src/util.c").read_text()
     test_mode = (ROOT / "src/system/test_mode.c").read_text()
-    parts = [constants, PREFIX, function(utility, "v_finite"), function(utility, "q_fem"),
-             function(utility, "q_epsilon"), function(source, "connection_update_sensor_data"),
-             function(source, "connection_update_sensor_mag"),
-             function(source, "get_server_constant_tracker_status"),
-             function(source, "connection_update_status"), function(source, "connection_update_battery")]
-    start = source.index("enum sub_packet_type {")
-    end = source.index("\nstatic uint8_t get_server_constant_imu_id(", start)
-    parts.append(source[start:end])
+    parts = [constants]
+    parts.extend(define(sources, name) for name in (
+        "SEND_RETRY_MS", "SEND_RETRY_STALLED_MS", "DC_BATCH_FUSION_TPS"))
+    parts.extend((PREFIX, function(utility, "v_finite"), function(utility, "q_fem"),
+                  function(utility, "q_epsilon")))
+    parts.extend(connection_function(sources, name) for name in (
+        "connection_update_sensor_data", "connection_update_sensor_mag",
+        "get_server_constant_tracker_status", "connection_update_status", "connection_update_battery"))
+    parts.append(extract_from_files(sources, r"^enum\s+sub_packet_type\s*\{", True))
+    parts.extend(define(sources, name) for name in (
+        "SUB_DATA_LEN_INFO", "SUB_DATA_LEN_QUAT", "SUB_DATA_LEN_COMPACT",
+        "SUB_DATA_LEN_STATUS", "SUB_DATA_LEN_MAG", "SUB_DATA_LEN_RUNTIME"))
+    parts.extend(connection_function(sources, name) for name in (
+        "fill_battery", "fill_sub_info", "fill_sub_quat_accel", "fill_sub_compact_quat",
+        "fill_sub_status", "fill_sub_runtime"))
+    parts.extend(("#if CONFIG_SENSOR_USE_MAGNETOMETER", connection_function(sources, "fill_sub_mag"), "#endif"))
+    parts.append(extract_from_files(sources, r"^struct\s+composite_builder\s*\{", True))
+    parts.append(extract_typedef_from_files(sources, "sub_fill_fn"))
+    parts.append(extract_from_files(sources, r"^struct\s+sub_packet_desc\s*\{", True))
+    parts.append(declaration(sources, "sub_packet_table"))
+    parts.extend(connection_function(sources, name) for name in (
+        "sub_packet_get", "sub_data_len", "connection_hid_output_ready", "fill_normal_packet"))
+    parts.extend(("#if CONFIG_CONNECTION_OVER_HID", connection_function(sources, "connection_hid_write_normal"),
+                  connection_function(sources, "write_hid_composite_as_normal_packets"), "#endif"))
     parts.append(re.search(r"^#define TEST_MODE_RATE_QUANTUM_TPS [^\n]*", test_mode, re.MULTILINE)[0])
     parts.append(function(test_mode, "test_mode_clamp_tps"))
     parts.append(function(test_mode, "test_mode_effective_tps"))
-    parts.append(block(source, r"^static struct \{(?=\n\s*uint64_t next_due_us;)") + " test_rate_schedule;")
-    parts.append(function(source, "connection_pose_rate_tps"))
-    for name in ("connection_pose_paced", "test_rate_select_transport", "test_rate_schedule_sync", "test_rate_due", "test_rate_step",
-                 "test_rate_advance", "test_rate_stream_due", "test_rate_stream_advance"):
-        parts.append(function(source, name))
-    parts.append(source[source.index("#define INFO_INTERVAL_MS"):source.index("\nstatic int64_t last_info_time")])
-    parts.append("#if defined(CONFIG_CONNECTION_RELAY)\n" + function(source, "connection_update_native_test_request") + "\n#endif")
-    parts.append(function(source, "connection_notify_mag_if_due"))
-    start = source.rindex("#if defined(CONFIG_CONNECTION_RELAY)", 0, source.index("static void composite_builder_reset("))
-    end = source.index("\nvoid connection_signal_wake(", start)
-    parts.append(source[start:end])
-    for name in ("connection_send_retry_ms", "connection_send_tracker_event"):
-        parts.append(function(source, name))
-    suppression_start = source.index("static struct k_spinlock ota_suppress_lock;")
-    suppression_end = source.index("\n#if CONFIG_CONNECTION_RAW_COLLECTION", suppression_start)
-    parts.append(source[suppression_start:suppression_end])
-    for name in ("connection_set_ota_suppressed", "connection_get_ota_suppressed",
-                 "connection_ota_suppression_active"):
-        parts.append(function(source, name))
-    parts.append(function(source, "ping_build"))
-    parts.append(function(source, "connection_service_ping"))
-    thread = function(source, "connection_thread")
-    start = thread.index("\t\tbool channel_searching =")
-    end = thread.rindex("\n\t}")
+    parts.append(declaration(sources, "test_rate_schedule"))
+    parts.extend(connection_function(sources, name) for name in (
+        "connection_pose_rate_tps", "connection_pose_paced", "test_rate_select_transport",
+        "test_rate_schedule_sync", "test_rate_due", "test_rate_step", "test_rate_advance",
+        "test_rate_stream_due", "test_rate_stream_advance"))
+    parts.append(telemetry(sources))
+    parts.extend(("#if defined(CONFIG_CONNECTION_RELAY)",
+                  connection_function(sources, "connection_update_native_test_request"), "#endif"))
+    parts.append(connection_function(sources, "connection_notify_mag_if_due"))
+    parts.append(composite_limit(sources))
+    parts.extend(connection_function(sources, name) for name in (
+        "composite_builder_reset", "composite_try_add", "composite_try_add_due",
+        "composite_type_mask", "composite_commit_timestamps", "composite_pose_type",
+        "composite_prepare_event", "send_composite_or_single", "connection_relay_wake",
+        "connection_send_retry_ms", "connection_send_tracker_event"))
+    parts.append(suppression(sources))
+    parts.append(connection_function(sources, "ping_build"))
+    parts.append(connection_function(sources, "connection_service_ping"))
+    thread = connection_function(sources, "connection_thread")
+    loop = block(thread, r"^\s*while\s*\(\s*1\s*\)\s*\{")
+    iteration = extract_span(loop, r"^[ \t]*bool\s+channel_searching\s*=", r"\}\Z")
     parts.append("#define sensor_data_snapshot_capture capture_with_hook\n"
                  + "static void iteration(void) { int64_t now=now_ms; bool radio_ready=esb_ready(), hid_ready=connection_hid_output_ready(); bool prev_profile=stream_enabled; do {\n"
-                 + thread[start:end] + "\n} while (0); }\n#undef sensor_data_snapshot_capture")
+                 + iteration + "\n} while (0); }\n#undef sensor_data_snapshot_capture")
     return "\n\n".join(parts)
 
 

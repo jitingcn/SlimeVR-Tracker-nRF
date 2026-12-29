@@ -12,8 +12,9 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
 from c_extract import (
     extract_block, extract_define_from_files, extract_from_files, extract_match, extract_span,
-    sensor_function, sensor_sources,
+    sensor_function, sensor_sources, system_sources,
 )
+from system_extract import button_control, system_function
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[2] / "src"
@@ -21,6 +22,7 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--fixture", help="Run only the named C fixture (all its production variants)")
 args = parser.parse_args()
 system = (SRC / "system/system.c").read_text()
+system_files = system_sources(SRC.parent)
 status = (SRC / "system/status.c").read_text()
 sensor = sensor_sources(SRC.parent)
 power = (SRC / "system/power.c").read_text()
@@ -59,19 +61,15 @@ for name in ("esb_ota_is_active", "ota_update_led", "ota_abort_reserved", "ota_a
 begin = function(ota, "ota_begin_impl")
 ota_production += "\n" + begin[:begin.index("\t/* Validate CRC-8 */")] + "\treturn 0;\n}"
 ota_production += "\n" + function(ota, "esb_ota_handle_begin")
-control = system[system.index("#define CONTROL_BUTTON "):system.index("static void control_thread(void);")]
-control += "\n".join(function(system, name) for name in (
-    "button_interrupt_handler", "button_release_consume", "button_press_cancel", "button_status_clear_if_idle",
-))
-control += "\n" + system[system.index("struct button_exit {"):system.index("static int sys_gpio_init(void)")]
+control = button_control(system_files, include_isr=True)
 button_production = function(status, "status_ready") + "\n" + control
-manual_production = function(system, "sys_enter_poweroff") + "\n"
+manual_production = system_function(system_files, "sys_enter_poweroff") + "\n"
 manual_production += "\n".join(function(power, name) for name in (
     "sys_power_state_request", "sys_request_system_off", "sys_request_system_reboot", "sys_user_reboot",
     "sys_exit_feedback_allowed", "sys_power_notice", "sys_system_off", "sys_reboot_prepared", "sys_system_reboot",
 ))
-manual_production += "\n" + control + function(system, "sys_user_shutdown")
-manual_production += "\n" + function(system, "sys_command_shutdown_request")
+manual_production += "\n" + control + system_function(system_files, "sys_user_shutdown")
+manual_production += "\n" + system_function(system_files, "sys_command_shutdown_request")
 status_fault_production = status[
     status.index("static atomic_t status_state;"):status.index("\nLOG_MODULE_REGISTER")
 ]
@@ -107,7 +105,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-led-business-") as directory:
     (temporary / "manual_production.inc").write_text(manual_production)
     (temporary / "status_fault_production.inc").write_text(status_fault_production)
     (temporary / "sensor_fault_production.inc").write_text(sensor_fault_production)
-    reset_mode = function(system, "sys_reset_mode").replace("void sys_reset_mode", "static void tracker_reset_mode", 1)
+    reset_mode = system_function(system_files, "sys_reset_mode").replace("void sys_reset_mode", "static void tracker_reset_mode", 1)
     (temporary / "startup_production.inc").write_text(reset_mode + "\n" + function(main, "main"))
     (temporary / "zephyr").mkdir()
     for header in ("kernel.h", "spinlock.h"):

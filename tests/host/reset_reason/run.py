@@ -15,7 +15,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block
+from c_extract import extract_block, extract_declaration_from_files, system_sources
+from system_extract import system_function
 
 HERE = Path(__file__).resolve().parent
 SRC = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2])) / "src"
@@ -47,6 +48,7 @@ def registration(source, name):
 
 
 system = (SRC / "system/system.c").read_text()
+system_files = system_sources(SRC.parent)
 watchdog = (SRC / "system/watchdog.c").read_text()
 main = (SRC / "main.c").read_text()
 globals_source = (SRC / "globals.h").read_text()
@@ -107,9 +109,11 @@ parts.append(re.search(r"^static bool ram_retention_valid[^;]*;", system, re.MUL
 retained = function(system, "sys_retained_init")
 parts += [retained[:retained.index("\t// All contents of NVS")] + "\treturn 0;\n}",
           registration(system, "sys_retained_init"),
-          function(system, "sys_button_init"),
-          registration(system, "sys_button_init"),
-          function(system, "button_read_filtered"),
+          "#if BUTTON_EXISTS",
+          system_function(system_files, "sys_button_init"),
+          extract_declaration_from_files(system_files, "sys_button_init"),
+          "#endif",
+          system_function(system_files, "button_read_filtered"),
           function(main, "main").replace("int main(void)", "int tracker_main(void)", 1)]
 
 with tempfile.TemporaryDirectory(prefix="tracker-reset-reason-") as directory:

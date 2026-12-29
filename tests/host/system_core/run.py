@@ -9,7 +9,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block
+from c_extract import extract_block, system_sources
+from system_extract import system_function
 
 HERE = Path(__file__).resolve().parent
 SRC = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2])) / "src"
@@ -19,15 +20,16 @@ def function(text, name):
     return extract_block(text, rf"^(?:static )?(?:void|bool|uint8_t) {re.escape(name)}\([^;{{]*\)\s*\{{")
 
 
-system = (SRC / "system/system.c").read_text()
+system = system_sources(SRC.parent)
 status = (SRC / "system/status.c").read_text()
 build = (SRC / "build_defines.h").read_text()
 parts = [line for line in build.splitlines() if line.startswith("#define BUILD_TIMESTAMP ")]
 if len(parts) != 1:
     raise ValueError("Missing timestamp definition")
-parts += [function(system, name) for name in (
+parts += [system_function(system, name) for name in (
     "reboot_counter_read", "reboot_counter_write", "button_read", "button_read_filtered",
-    "dock_read", "chg_read", "stby_read", "button_interrupt_handler")]
+    "dock_read", "chg_read", "stby_read")]
+parts += ["#if BUTTON_EXISTS", system_function(system, "button_interrupt_handler"), "#endif"]
 parts += [function(status, "status_update")]
 with tempfile.TemporaryDirectory(prefix="tracker-system-core-") as directory:
     temp = Path(directory)

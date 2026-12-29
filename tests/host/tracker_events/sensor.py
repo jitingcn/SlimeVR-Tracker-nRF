@@ -197,7 +197,8 @@ struct device;
 struct gpio_callback;
 static struct k_sem sensor_int_sem = {0, 1};
 static uint32_t sensor_window_ints;
-''' + function('sensor_interrupt_handler') + '\n'
+''' + function('sensor_interrupt_handler').replace(
+    '{', '{\n    (void)dev; (void)cb; (void)pins;', 1) + '\n'
 fixture += function('status_ready', (ROOT / 'src/system/status.c').read_text()) + '\n'
 for pattern in (r'^static struct power_request_mailbox power_requests;',
                 r'^static K_SEM_DEFINE\(power_wake_sem,.*?;',

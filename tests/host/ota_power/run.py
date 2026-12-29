@@ -11,8 +11,10 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import (esb_sources, extract_block as block, extract_declaration_from_files,
-                       extract_from_files, sensor_function, sensor_sources)
+from c_extract import (SourceBundle, connection_sources, esb_sources, extract_block as block,
+                       extract_declaration_from_files, extract_define_from_files, extract_from_files,
+                       extract_match, extract_span, sensor_function, sensor_sources)
+from connection_extract import connection_function, raw_scratch
 
 HERE = Path(__file__).resolve().parent
 SRC = Path(os.environ.get("TRACKER_SOURCE_ROOT", HERE.parents[2] / "src"))
@@ -41,8 +43,10 @@ tcal = (SRC / "sensor/calibration/tcal_runtime.c").read_text()
 radio = esb_sources(primary=SRC / "connection/esb.c")
 constants = "\n".join(re.findall(r"^#define OTA_.*$", ota_header, re.MULTILINE))
 constants += "\n" + "\n".join(re.findall(r"^#define BOOTLOADER_SETTINGS_ADDR_.*$", ota_header, re.MULTILINE))
-radio_header = (SRC / "connection/esb.h").read_text()
-constants += "\n" + "\n".join(re.findall(r"^#define ESB_OTA_.*$", radio_header, re.MULTILINE))
+radio_header = SourceBundle([SRC / "connection/esb.h"])
+constants += "\n" + "\n".join(extract_define_from_files(radio_header, name) for name in (
+    "ESB_OTA_DATA_TYPE", "ESB_OTA_STATUS_TYPE", "ESB_OTA_FW_INFO_TYPE", "ESB_OTA_BEGIN_TYPE",
+    "ESB_OTA_VERIFY_TYPE", "ESB_OTA_ACTIVATE_TYPE", "ESB_OTA_DATA_CRC32_TYPE"))
 parts = [constants, block(ota, r"^enum ota_state \{", True),
          block(ota, r"^struct ota_context \{", True), "static struct ota_context ota;"]
 parts.extend(re.findall(r"^static atomic_t ota_(?:reboot_pending|abort_requested);", ota, re.MULTILINE))
@@ -107,27 +111,31 @@ for name in ("esb_ota_is_active", "esb_ota_get_status", "ota_update_led", "esb_o
 parts.append("#if OTA_USE_RAM_ENGINE\n" + function(ota, "ota_launch_ram_engine") + "\n#endif")
 # One bounded iteration through the actual no-transport early-continue path.
 # Transport-ready paths are exercised by radio_sessions' full connection loop.
-connection = (SRC / "connection/connection.c").read_text()
-raw_start = connection.index("union raw_ota_scratch raw_ota_scratch;")
-raw_end = connection.index("static bool raw_metadata_sent", raw_start)
-parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION\n" + connection[raw_start:raw_end] +
-             re.search(r"^static K_MUTEX_DEFINE\(raw_collection_lock\);", connection, re.MULTILINE).group() +
-             "\n" + "\n".join(function(connection, name) for name in (
-                 "connection_raw_collection_active", "connection_reset_raw_collection",
-                 "connection_get_data_collection", "connection_get_data_collection_batch",
-                 "connection_set_data_collection", "connection_set_data_collection_batch",
-                 "connection_stop_raw_collection")) +
-             "\n#else\n" +
-             re.search(r"^union raw_ota_scratch raw_ota_scratch;", ota, re.MULTILINE).group() + "\n" +
-             "uint8_t raw_ota_scratch_owner;\n" +
-             "\n".join(function(connection, name) for name in (
-                 "connection_get_data_collection", "connection_get_data_collection_batch")) +
-             "\n#endif")
-thread = function(connection, "connection_thread")
-loop = thread[thread.index("\twhile (1) {"):thread.index("\t\tesb_process_ota_rx_queue();")]
-locals_source = thread[thread.index("\tbool stream_clock_held"):thread.index("\t/* Register connection thread")]
-parts.append("static void connection_no_transport_iteration(void) {\n" + locals_source + "\t(void)prev_profile;\n" +
-             loop.replace("while (1)", "for (int step = 0; step < 1; step++)", 1) +
+connection = connection_sources(primary=SRC / "connection/connection.c")
+parts.extend(connection_function(connection, name) for name in (
+    "connection_get_data_collection", "connection_get_data_collection_batch"))
+parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION")
+parts.append(raw_scratch(connection))
+parts.append(extract_declaration_from_files(connection, "raw_collection_lock"))
+parts.extend(connection_function(connection, name) for name in (
+    "connection_raw_collection_active", "connection_reset_raw_collection",
+    "connection_set_data_collection", "connection_set_data_collection_batch",
+    "connection_stop_raw_collection"))
+parts.append("#else")
+parts.append(extract_match(ota, r"^union\s+raw_ota_scratch\s+raw_ota_scratch\s*;"))
+parts.append("uint8_t raw_ota_scratch_owner;\n#endif")
+
+thread = connection_function(connection, "connection_thread")
+locals_source = "\n".join(extract_match(thread, rf"\b{kind}\s+{name}\b[^;{{}}]*;") for kind, name in (
+    ("bool", "stream_clock_held"), ("int64_t", "last_led_publish_ms"),
+    ("bool", "prev_led_radio"), ("bool", "prev_radio_ready")))
+loop_head = r"\bwhile\s*\(\s*1\s*\)\s*\{"
+no_transport = r"\bif\s*\(\s*!radio_ready\s*&&\s*!hid_ready\s*\)\s*\{"
+loop = block(thread, loop_head)
+prefix = extract_span(loop, loop_head, no_transport)
+parts.append("static void connection_no_transport_iteration(void) {\n" + locals_source + "\n(void)prev_profile;\n" +
+             re.sub(loop_head, "for (int step = 0; step < 1; step++) {", prefix, count=1) +
+             block(loop, no_transport) +
              "\n(void)now;\nassert(!\"no-transport fixture unexpectedly admitted transport\");\n}\n}")
 # Exercise the actual power-loop dispatch, including its completion semantics.
 parts.append(function(power, "power_service_requests"))

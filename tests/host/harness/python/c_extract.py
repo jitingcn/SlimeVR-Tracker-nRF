@@ -11,8 +11,11 @@ import re
 
 
 ESB_FILES = ("esb.c", "esb_clocks.c", "esb_remote.c", "esb_internal.h")
+CONNECTION_FILES = ("connection.c", "connection_raw.c", "connection_internal.h")
 CONSOLE_FILES = ("console.c", "console_commands.c", "console_internal.h")
 SENSOR_FILES = ("sensor.c", "sensor_scan.c", "sensor_temp.c", "sensor_internal.h")
+TCAL_FILES = ("tcal_runtime.c", "tcal_backup.c")
+SYSTEM_FILES = ("system.c", "button.c")
 
 
 def _code_mask(source):
@@ -204,6 +207,27 @@ def console_sources(root):
 def sensor_sources(root=None, *, primary=None):
     path = Path(primary) if primary is not None else Path(root) / "src/sensor" / SENSOR_FILES[0]
     return _manifest(path, SENSOR_FILES)
+
+
+def _indexed_manifest(root, primary, directory, names):
+    path = Path(primary) if primary is not None else Path(root) / directory / names[0]
+    sources = _manifest(path, names)
+    # Check brace balance even in siblings that contribute no selected declarations.
+    for source in sources._files:
+        _ = source.declarations
+    return sources
+
+
+def connection_sources(root=None, *, primary=None):
+    return _indexed_manifest(root, primary, "src/connection", CONNECTION_FILES)
+
+
+def tcal_sources(root=None, *, primary=None):
+    return _indexed_manifest(root, primary, "src/sensor/calibration", TCAL_FILES)
+
+
+def system_sources(root=None, *, primary=None):
+    return _indexed_manifest(root, primary, "src/system", SYSTEM_FILES)
 
 
 def sensor_function(sources, name):

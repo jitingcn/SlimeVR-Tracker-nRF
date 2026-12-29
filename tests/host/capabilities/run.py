@@ -13,7 +13,11 @@ HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2]))
 SRC = ROOT / "src"
 sys.path.insert(0, str(HERE.parent / "harness/python"))
-from c_extract import extract_block, sensor_function, sensor_sources
+from c_extract import (SourceBundle, connection_sources, extract_block, extract_declaration_from_files,
+                       extract_define_from_files, extract_from_files, sensor_function, sensor_sources)
+from connection_extract import connection_function, raw_scratch
+
+CONNECTION = connection_sources(ROOT)
 
 SENSOR = sensor_sources(ROOT)
 if SENSOR.has(r"^static struct sensor_binding binding\b"):
@@ -50,24 +54,46 @@ def load_pose_fixture():
 
 
 def raw_source():
-    connection = (SRC / "connection/connection.c").read_text()
     producer = (SRC / "sensor/raw_collection.c").read_text()
-    start = connection.index("#define RAW_IMU_QUEUE_SIZE ")
-    end = connection.index("\n#endif\n\nvoid connection_feedback_maintenance_update", start)
-    header = (SRC / "connection/esb.h").read_text()
-    constants = "\n".join(re.findall(r"^#define (?:ESB_|RAW_CAL_)[^\n]+", header, re.MULTILINE))
-    parts = [constants, connection[start:end]]
-    parts.append(re.search(r"^static K_MUTEX_DEFINE\(raw_collection_lock\);", connection, re.MULTILINE).group())
+    header = SourceBundle([SRC / "connection/esb.h"])
+    parts = [extract_define_from_files(header, name) for name in (
+        "ESB_RAW_META_TYPE", "ESB_RAW_IMU_QUAT_TYPE", "ESB_RAW_CAL_TYPE",
+        "RAW_CAL_SUB_ACCEL", "RAW_CAL_SUB_MAG", "RAW_CAL_SUB_GYRO",
+        "RAW_CAL_SUB_TCAL", "RAW_CAL_SUB_TCAL_POINTS")]
+    parts.extend(extract_define_from_files(CONNECTION, name) for name in (
+        "RAW_IMU_QUEUE_SIZE", "DC_BATCH_FUSION_TPS", "RAW_META_MASK_BASIC",
+        "RAW_META_MASK_ACCEL", "RAW_META_MASK_MAG", "RAW_META_MASK_GYRO",
+        "RAW_META_MASK_TCAL_STATE", "RAW_META_MASK_TCAL_POINTS", "RAW_META_MASK_ALL"))
+    parts.extend(extract_from_files(CONNECTION, rf"^struct\s+{name}\s*\{{", semicolon=True)
+                 for name in ("raw_imu_queued", "raw_cal_snapshot"))
+    parts.extend(extract_declaration_from_files(CONNECTION, name) for name in (
+        "_k_fifo_buf_raw_imu_msgq", "raw_imu_msgq", "raw_sequence", "data_collection_active",
+        "data_collection_batch_active", "data_collection_batch_rate_hz", "dc_conn_error_start",
+        "raw_metadata_sent", "raw_metadata_pending", "raw_metadata_buf", "raw_snapshot_ready",
+        "raw_snapshot_capturing", "raw_meta_cal_last_ms", "raw_cal_pending_mask",
+        "raw_cal_pending_chunk", "raw_request_lock", "raw_request_mask", "raw_request_chunk",
+        "raw_request_token", "raw_cal_points_all", "raw_request_token_valid",
+        "raw_collection_start_ms", "raw_cal_snapshot", "raw_collection_session", "raw_collection_lock"))
+    parts.append(raw_scratch(CONNECTION))
+    parts.append("#if CONFIG_SENSOR_USE_MAGNETOMETER")
+    parts.extend(extract_declaration_from_files(CONNECTION, name) for name in (
+        "latest_mag_lock", "latest_mag", "latest_mag_session", "latest_mag_valid"))
+    parts.extend(connection_function(CONNECTION, name) for name in (
+        "connection_align_mag_body", "connection_align_mag_BAinv_body"))
+    parts.append("#endif")
     names = (
+        "connection_raw_collection_active", "connection_schedule_calibration",
+        "connection_capture_calibration_snapshot", "connection_request_raw_metadata",
         "connection_feedback_maintenance_update", "connection_reset_raw_collection",
         "connection_set_data_collection", "connection_get_data_collection",
         "connection_set_data_collection_batch", "connection_get_data_collection_batch",
         "connection_get_data_collection_batch_rate", "connection_raw_collection_startup_done",
         "connection_queue_raw_sample",
     )
-    parts.extend(function(connection, name) for name in names)
-    parts.append("#if CONFIG_SENSOR_USE_MAGNETOMETER\n" + function(connection, "connection_queue_raw_mag") + "\n#endif")
-    parts.extend(function(connection, name) for name in (
+    parts.extend(connection_function(CONNECTION, name) for name in names)
+    parts.append("#if CONFIG_SENSOR_USE_MAGNETOMETER\n" +
+                 connection_function(CONNECTION, "connection_queue_raw_mag") + "\n#endif")
+    parts.extend(connection_function(CONNECTION, name) for name in (
         "connection_send_raw_metadata", "connection_prepare_calibration_packet",
         "connection_process_raw_data"))
     parts.append(extract_block(producer, r"^struct raw_rate_plan \{", semicolon=True))
@@ -91,8 +117,7 @@ def restore_source():
         "sensor_scan_read", "sensor_scan_write", "sensor_scan_clear",
         "sensor_get_mag_enabled", "sensor_get_mag_available", "sensor_get_mag_calibrated",
         "sensor_refresh_sensor_ids", "sensor_get_mag_odr"))
-    connection = (SRC / "connection/connection.c").read_text()
-    parts.extend(function(connection, name) for name in (
+    parts.extend(connection_function(CONNECTION, name) for name in (
         "connection_get_data_collection", "connection_get_data_collection_batch",
         "connection_get_data_collection_batch_rate"))
     util = (SRC / "util.c").read_text()
@@ -101,7 +126,7 @@ def restore_source():
                   function(magneto, "mag_bainv_structurally_ok")]
     build = (SRC / "build_defines.h").read_text()
     parts.append("\n".join(re.findall(r"^#define SVR_MAG_STATUS_[^\n]+", build, re.MULTILINE)))
-    parts.append(function(connection, "get_server_constant_mag_id"))
+    parts.append(connection_function(CONNECTION, "get_server_constant_mag_id"))
     return "\n\n".join(parts)
 
 

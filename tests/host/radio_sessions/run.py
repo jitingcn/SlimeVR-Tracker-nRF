@@ -10,6 +10,7 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
 from c_extract import (
+    connection_sources,
     esb_sources,
     extract_block as block,
     extract_declaration_from_files as declaration,
@@ -18,6 +19,7 @@ from c_extract import (
     extract_match,
     extract_typedef_from_files,
 )
+from connection_extract import connection_function, suppression, telemetry
 from esb_extract import boot_section, clock_section
 
 HERE = Path(__file__).resolve().parent
@@ -31,14 +33,14 @@ def function(source, name):
 
 
 esb = esb_sources(primary=SOURCE / "connection/esb.c")
-connection = (SOURCE / "connection/connection.c").read_text()
+connection = connection_sources(primary=SOURCE / "connection/connection.c")
 pong = block(function(esb, "esb_receive_pong"), r"^\tif \(payload->data\[0\] == ESB_PONG_TYPE\) \{")
 restart = block(pong, r"^\t+if \(receiver_clock_restarted\) \{")
 snapshot = (SOURCE / "connection/sensor_data_snapshot.h").read_text()
 snapshot_types = (
     block(snapshot, r"^enum sensor_stream \{", True) + "\n"
     + block(snapshot, r"^typedef struct sensor_data_capture \{") + " sensor_data_capture_t;\n"
-    + block(connection, r"^enum sub_packet_type \{", True)
+    + extract_from_files(connection, r"^enum\s+sub_packet_type\s*\{", True)
 )
 header = (SRC / "connection/esb.h").read_text()
 constants = "\n".join(re.findall(r"^#define (?:ESB_|PING_INTERVAL_MS)[^\n]*", header, re.MULTILINE))
@@ -153,14 +155,19 @@ commands.append("static void host_receiver_restart_body(unsigned *detections, un
                 + "static unsigned host_receiver_restart(void) {\n"
                 + "unsigned detections = 0, continued = 0;\nhost_receiver_restart_body(&detections, &continued);\n"
                 + "return detections + 256 * continued;\n}")
-raw_lock = re.search(r"^static K_MUTEX_DEFINE\(raw_collection_lock\);", connection, re.MULTILINE)
-collection = [raw_lock.group()] if raw_lock else []
-for name in ("connection_raw_collection_active", "connection_feedback_maintenance_update", "connection_reset_raw_collection", "connection_set_data_collection", "connection_get_data_collection", "connection_set_data_collection_batch", "connection_get_data_collection_batch", "connection_get_data_collection_batch_rate", "connection_stop_raw_collection", "connection_send_raw_metadata"):
-    collection.append(function(connection, name))
-collection.insert(3, function(connection, "connection_get_raw_collection_session"))
+collection = []
+if connection.has(r"^(?:static\s+)?K_MUTEX_DEFINE\s*\(\s*raw_collection_lock\s*\)\s*;"):
+    collection.append(declaration(connection, "raw_collection_lock"))
+for name in ("connection_raw_collection_active", "connection_feedback_maintenance_update",
+             "connection_reset_raw_collection", "connection_get_raw_collection_session",
+             "connection_set_data_collection", "connection_get_data_collection",
+             "connection_set_data_collection_batch", "connection_get_data_collection_batch",
+             "connection_get_data_collection_batch_rate", "connection_stop_raw_collection",
+             "connection_send_raw_metadata"):
+    collection.append(connection_function(connection, name))
 # Old API snapshots return void. Adapt only the test observation, not production
 # control flow, so pre-fix comparison fails on behavior rather than compilation.
-returns_status = re.search(r"^int connection_set_data_collection_batch\(", connection, re.MULTILINE)
+returns_status = connection.has(r"^int\s+connection_set_data_collection_batch\s*\([^;{}]*\)\s*\{")
 collection.append("static int batch_request(bool enable, uint16_t rate) { " + ("return connection_set_data_collection_batch(enable, rate);" if returns_status else "connection_set_data_collection_batch(enable, rate); return 0;") + " }")
 
 # Keep the real status bit values and getter: treating the connection-error
@@ -263,19 +270,16 @@ with tempfile.TemporaryDirectory(prefix="tracker-radio-sessions-") as directory:
     (temporary / "connection").mkdir()
     (temporary / "connection/connection.h").write_text((SOURCE / "connection/connection.h").read_text())
     (temporary / "snapshot_types.inc").write_text(snapshot_types)
-    suppression_start = connection.index("static struct k_spinlock ota_suppress_lock;")
-    suppression_end = connection.index("\n#if CONFIG_CONNECTION_RAW_COLLECTION", suppression_start)
-    info_burst_block = connection[connection.index("#define INFO_INTERVAL_MS"):connection.index("\nstatic int64_t last_info_time")]
-    lifecycle = info_burst_block + "\n" + connection[suppression_start:suppression_end]
-    lifecycle += "\n" + "\n".join(function(connection, name) for name in (
-        "connection_set_ota_suppressed", "connection_get_ota_suppressed",
-        "connection_ota_suppression_active", "ping_build", "connection_service_ping", "connection_thread"))
-    lifecycle = function(connection, "connection_pose_paced") + "\n" + lifecycle
-    suppression = connection[suppression_start:suppression_end]
-    suppression += "\n" + "\n".join(function(connection, name) for name in (
-        "connection_set_ota_suppressed", "connection_get_ota_suppressed",
-        "connection_ota_suppression_active"))
-    (temporary / "suppression.inc").write_text(suppression)
+    ota_suppression = suppression(connection)
+    lifecycle = "\n".join((
+        connection_function(connection, "connection_pose_paced"),
+        telemetry(connection),
+        ota_suppression,
+        connection_function(connection, "ping_build"),
+        connection_function(connection, "connection_service_ping"),
+        connection_function(connection, "connection_thread"),
+    ))
+    (temporary / "suppression.inc").write_text(ota_suppression)
     ota_queue = constants + "\n" + define(esb, "OTA_RX_QUEUE_SIZE")
     for name in ("ota_rx_queue", "ota_rx_head", "ota_rx_tail"):
         ota_queue += "\n" + declaration(esb, name)

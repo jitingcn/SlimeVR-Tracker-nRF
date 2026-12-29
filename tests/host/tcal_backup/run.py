@@ -20,12 +20,57 @@ import zlib
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2])).resolve()
 sys.path.insert(0, str(HERE.parent / "harness/python"))
-from c_extract import console_sources, extract_block
+from c_extract import (
+    SourceBundle, console_sources, extract_declaration_from_files, extract_define_from_files,
+    extract_from_files, extract_match_from_files, extract_typedef_from_files, system_sources,
+    tcal_sources,
+)
 from console_extract import console_editor, console_function, console_reset_state, console_table
 
 
-def function(source, name):
-    return extract_block(source, rf"^(?:static )?(?:(?:void|bool|int|float|size_t|uint32_t|sensor_tcal_apply_mode_t) |const char \*){re.escape(name)}\([^;{{]*\)\s*\{{")
+def function(sources, name):
+    return extract_from_files(
+        sources,
+        r"^(?:static\s+)?(?:(?:void|bool|int|float|size_t|uint32_t|sensor_tcal_apply_mode_t)\s+|const\s+char\s*\*\s*)"
+        rf"{re.escape(name)}\s*\([^;{{}}]*\)\s*\{{",
+    )
+
+
+def runtime_code(runtime, header):
+    return "\n\n".join([
+        *(extract_define_from_files(header, name) for name in (
+            "TCAL_HYSTERESIS_EMA_RISING", "TCAL_HYSTERESIS_EMA_FALLING", "TCAL_HYSTERESIS_EMA_UNKNOWN")),
+        extract_typedef_from_files(header, "tcal_temp_direction_t"),
+        extract_declaration_from_files(runtime, "tcal_current_direction"),
+        extract_declaration_from_files(runtime, "tcal_direction_ref_temp"),
+        *(function(runtime, name) for name in (
+            "sensor_tcal_reset_direction", "sensor_tcal_track_direction", "sensor_tcal_blend_point",
+            "sensor_tcal_refresh_apply_cache", "sensor_tcal_clear_doffset",
+            "sensor_tcal_refresh_model", "sensor_tcal_get_apply_mode",
+            "sensor_tcal_get_apply_mode_name", "sensor_tcal_runtime_init_from_retained")),
+    ])
+
+
+def backup_code(runtime):
+    return "\n\n".join([
+        extract_define_from_files(runtime, "TCAL_BACKUP_MAGIC"),
+        extract_define_from_files(runtime, "TCAL_BACKUP_TIMEOUT_MS"),
+        extract_from_files(runtime, r"^struct\s+tcal_backup_packet\s*\{", semicolon=True),
+        extract_match_from_files(runtime, r"^BUILD_ASSERT\s*\(\s*sizeof\s*\(\s*struct\s+tcal_backup_packet\s*\)[^;]*;"),
+        extract_define_from_files(runtime, "TCAL_BACKUP_TEXT_SIZE"),
+        extract_define_from_files(runtime, "TCAL_BACKUP_DATA_CHARS"),
+        "#if defined(CONFIG_HEAP_MEM_POOL_SIZE)",
+        extract_match_from_files(runtime, r"^BUILD_ASSERT\s*\(\s*CONFIG_HEAP_MEM_POOL_SIZE\b[^;]*;"),
+        "#endif",
+        *(extract_declaration_from_files(runtime, name) for name in (
+            "tcal_backup_alphabet", "tcal_backup", "tcal_backup_input_loss_generation")),
+        *(function(runtime, name) for name in (
+            "sensor_tcal_backup_input_generation", "sensor_tcal_backup_input_lost",
+            "sensor_tcal_backup_active", "sensor_tcal_backup_input_byte",
+            "tcal_backup_validate", "tcal_backup_apply", "sensor_tcal_backup_process",
+            "sensor_tcal_backup_command")),
+        function([ROOT / "src/parse_args.c"], "parse_args"),
+    ])
 
 
 def check_crc(path):
@@ -49,22 +94,11 @@ def main():
     mode.add_argument("--smoke", type=Path)
     mode.add_argument("--rtt", action="store_true", help="run only the real RTT line-reader regression")
     args = parser.parse_args()
-    runtime = (ROOT / "src/sensor/calibration/tcal_runtime.c").read_text()
-    start = runtime.index("/* V2: canonical little-endian words,")
-    command = function(runtime, "sensor_tcal_backup_command")
-    end = runtime.index(command, start) + len(command)
-    runtime_header = (ROOT / "src/sensor/calibration/tcal_runtime.h").read_text()
-    direction_start = runtime.index("static tcal_temp_direction_t tcal_current_direction")
-    direction = "\n".join(line for line in runtime_header.splitlines()
-                          if line.startswith("#define TCAL_HYSTERESIS_"))
-    direction += "\n" + runtime_header[runtime_header.index("typedef enum {"):
-                                     runtime_header.index("/* Caller holds the T-Cal lock for direction")]
-    direction += runtime[direction_start:runtime.index("static struct {", direction_start)]
-    production = direction + "\n\n".join(function(runtime, name) for name in (
-        "sensor_tcal_refresh_apply_cache", "sensor_tcal_clear_doffset",
-        "sensor_tcal_refresh_model", "sensor_tcal_get_apply_mode",
-        "sensor_tcal_get_apply_mode_name", "sensor_tcal_runtime_init_from_retained"))
-    backup = runtime[start:end] + "\n" + function((ROOT / "src/parse_args.c").read_text(), "parse_args")
+    calibration_dir = ROOT / "src/sensor/calibration"
+    runtime = tcal_sources(ROOT)
+    runtime_header = SourceBundle([calibration_dir / "tcal_runtime.h"])
+    production = runtime_code(runtime, runtime_header)
+    backup = backup_code(runtime)
     console = console_sources(ROOT)
     console_parts = [console_editor(console), console_reset_state(console)]
     console_parts += [console_function(console, name) for name in ("console_reject", "console_require_args", "parse_on_off")]
@@ -78,40 +112,46 @@ def main():
     rtt_worker = worker.replace("console_thread(void)", "console_rtt_thread(void)", 1)
     zephyr = Path(os.environ.get("ZEPHYR_BASE", (ROOT.parent / "sdk-nrf").resolve().parent / "zephyr"))
     crc_source = (zephyr / "subsys/crc/crc32_sw.c").read_text()
-    calibration = (ROOT / "src/sensor/calibration/calibration.c").read_text()
-    header = (ROOT / "src/sensor/calibration/calibration.h").read_text()
+    calibration = SourceBundle([calibration_dir / "calibration.c"])
+    header = SourceBundle([calibration_dir / "calibration.h"])
     ownership = '#include "ownership.h"\n'
-    ownership += runtime[runtime.index("#define TCAL_ACCUM_FLUSH_INTERVAL_MS"):
-                         runtime.index("static int64_t runtime_cal_last_time")] + "\n"
-    bias_header = (ROOT / "src/sensor/calibration/bias_collect.h").read_text()
-    ownership += re.search(r"^#define BIAS_COLLECT_ACCEL_MOTION_THRESHOLD .*$",
-                           bias_header, re.M).group(0) + "\n"
+    for name in ("TCAL_ACCUM_FLUSH_INTERVAL_MS", "TCAL_ACCUM_MIN_SAMPLES", "TCAL_ACCUM_TEMP_DRIFT_MAX",
+                 "TCAL_ACCUM_GYRO_RANGE_THRESHOLD", "TCAL_ACCUM_GYRO_MOTION_WINDOW_MS",
+                 "TCAL_ACCUM_ROBUST_BLOCKS", "TCAL_ACCUM_ROBUST_MIN_BLOCKS", "TCAL_ACCUM_ROBUST_FLOOR_DPS",
+                 "TCAL_ACCUM_ROBUST_MAD_SCALE", "TCAL_ACCUM_RETAIN_PERCENT", "TCAL_SAVE_SIGNIFICANCE_THRESHOLD"):
+        ownership += extract_define_from_files(runtime, name) + "\n"
+    ownership += "#if CONFIG_SENSOR_TCAL_HEATED\n"
+    ownership += extract_define_from_files(runtime, "TCAL_ACCUM_SLOT_CONFIRM_MS") + "\n#endif\n"
+    ownership += extract_define_from_files([calibration_dir / "bias_collect.h"],
+                                           "BIAS_COLLECT_ACCEL_MOTION_THRESHOLD") + "\n"
     for constant in ("TCAL_ACCUM_ACCEL_MOTION_THRESHOLD", "TCAL_WRITE_DTDT_MAX_C_PER_S",
                      "TCAL_ACCUM_ACCEL_PEEK_DIV"):
-        ownership += re.search(rf"^#define {constant} .*$", runtime_header, re.M).group(0) + "\n"
+        ownership += extract_define_from_files(runtime_header, constant) + "\n"
     for name in ("sensor_calibration_request_id", "cal_request_origin"):
-        ownership += extract_block(header, rf"^enum {name}\s*\{{", semicolon=True) + "\n"
+        ownership += extract_from_files(header, rf"^enum\s+{name}\s*\{{", semicolon=True) + "\n"
     for name in ("calibration_mag_pending", "sensor_calibration_maintenance_begin",
                  "sensor_calibration_maintenance_end", "calibration_request_locked",
                  "sensor_calibration_request"):
         ownership += function(calibration, name) + "\n"
-    accum_end = runtime.index("} tcal_accum;") + len("} tcal_accum;")
-    accum_start = runtime.rindex("static struct {", 0, accum_end)
-    ownership += runtime[accum_start:accum_end] + "\n"
-    ownership += runtime[accum_end:runtime.index("static void tcal_accum_flush", accum_end)] + "\n"
+    for name in ("tcal_accum", "tcal_accum_reset_generation", "tcal_accum_seen_reset_generation",
+                 "tcal_pending_point"):
+        ownership += extract_declaration_from_files(runtime, name) + "\n"
     for name in ("tcal_accum_reset", "tcal_accum_request_reset", "tcal_accum_apply_reset",
                  "sensor_tcal_get_auto_calibration", "update_tcal_state", "tcal_save_point",
                  "tcal_pending_point_retry", "tcal_accum_check_accel", "tcal_accum_median",
                  "tcal_accum_commit_blocks", "tcal_accum_flush", "tcal_accum_feed",
                  "sensor_tcal_feed_continuous_sample", "sensor_tcal_continuous_motion_detected"):
         ownership += function(runtime, name) + "\n"
-    ownership += calibration[calibration.index("int sensor_tcal_clear("):
-                             calibration.index("// Check if current temperature needs calibration")] + "\n"
-    system = (ROOT / "src/system/system.c").read_text()
+    # Both preprocessor branches open the same if block and share its closing brace.
+    for name in ("sensor_tcal_clear", "sensor_tcal_remove_point"):
+        ownership += extract_match_from_files(
+            calibration, rf"^int\s+{name}\s*\([^;{{}}]*\)\s*\{{(?:[^\n]*\n)*?^\}}"
+        ) + "\n"
+    system = system_sources(ROOT)
     ownership += "#define k_mutex_lock system_storage_lock\n#define k_mutex_unlock system_storage_unlock\n"
     ownership += function(system, "sys_clear") + "\n"
     ownership += "#undef k_mutex_lock\n#undef k_mutex_unlock\n"
-    finite = function((ROOT / "src/util.c").read_text(), "v_finite")
+    finite = function([ROOT / "src/util.c"], "v_finite")
     with tempfile.TemporaryDirectory(prefix="tcal-backup-") as directory:
         work = Path(directory)
         for name, content in {
