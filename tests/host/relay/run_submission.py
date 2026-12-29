@@ -15,12 +15,12 @@ import tempfile
 HERE=Path(__file__).resolve().parent
 ROOT=Path(os.environ.get("SOURCE_ROOT", HERE.parents[2]))
 sys.path.insert(0,str(HERE.parent/"harness/python"))
-from c_extract import extract_block
-source=(ROOT/"src/connection/esb.c").read_text()
-claim=extract_block(source,r'^static int esb_air_claim\([^;{]*\)\s*\{')
-guarded=extract_block(source,r'^static int esb_submit_guarded\([^;{]*\)\s*\{')
-writer=extract_block(source,r'^int esb_write_relay\([^;{]*\)\s*\{')
-maintenance=extract_block(source,r'^int esb_write_maintenance\([^;{]*\)\s*\{')
+from c_extract import esb_sources, extract_block, extract_from_files
+source=esb_sources(ROOT)
+claim=extract_from_files(source,r'^static int esb_air_claim\([^;{]*\)\s*\{')
+guarded=extract_from_files(source,r'^static int esb_submit_guarded\([^;{]*\)\s*\{')
+writer=extract_from_files(source,r'^int esb_write_relay\([^;{]*\)\s*\{')
+maintenance=extract_from_files(source,r'^int esb_write_maintenance\([^;{]*\)\s*\{')
 tdma = (ROOT / "src/connection/tdma.c").read_text()
 relay = (ROOT / "src/connection/relay.c").read_text()
 quiet_defines = '\n'.join(re.findall(r'^#define TDMA_(?:STAGED_BIT|ACTIVATION_QUIET_TICKS)\b[^\n]*', tdma, re.M))

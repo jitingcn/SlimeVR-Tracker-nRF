@@ -2,11 +2,11 @@
 from pathlib import Path
 import sys,os,shlex,subprocess,tempfile
 root=Path(os.environ.get('SOURCE_ROOT',Path(__file__).resolve().parents[3]))
-sys.path.insert(0,str(root/'tests/host/harness/python'))
-from c_extract import extract_block
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'harness/python'))
+from c_extract import esb_sources, extract_block, extract_from_files
 src=(root/'src/connection/connection.c').read_text();src=src[src.index('static void connection_thread(void)\n{'):]
 branch=extract_block(src,r'^\s*if \(control_frame\)\s*\{')
-esb_src=(root/'src/connection/esb.c').read_text()
+esb_src=esb_sources(root)
 acq_sleep=(
  '#define RELAY_LAYOUT_GRANT_MS 3000U\n'
  '#define RELAY_ACQ_BACKOFF_INIT_MS 5U\n'
@@ -15,7 +15,7 @@ acq_sleep=(
  '#define MIN(a,b) ((a)<(b)?(a):(b))\n'
  'static uint32_t layout_confirm_time, now_ms, control_acquisition_backoff_ms;\n'
  'static uint32_t k_uptime_get_32(void) { return now_ms; }\n'
- + extract_block(esb_src, r'^uint32_t esb_relay_acquisition_sleep_ms\([^;{]*\)\s*\{')
+ + extract_from_files(esb_src, r'^uint32_t esb_relay_acquisition_sleep_ms\([^;{]*\)\s*\{')
 )
 prefix=r'''
 #include <assert.h>

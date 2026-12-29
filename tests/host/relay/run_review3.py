@@ -10,12 +10,13 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get('SOURCE_ROOT', HERE.parents[2]))
 sys.path.insert(0, str(HERE.parent / 'harness/python'))
-from c_extract import extract_block
+from c_extract import esb_sources, extract_block, extract_from_files
 
 def fn(s, name):
-    return extract_block(s, rf'^(?:static )?(?:int|void) {name}\([^;{{]*\)\s*\{{')
+    extract = extract_block if isinstance(s, str) else extract_from_files
+    return extract(s, rf'^(?:static )?(?:int|void) {name}\([^;{{]*\)\s*\{{')
 
-esb = (ROOT/'src/connection/esb.c').read_text()
+esb = esb_sources(ROOT)
 conn = (ROOT/'src/connection/connection.c').read_text()
 ota = (ROOT/'src/system/esb_ota.c').read_text()
 clock_gate = extract_block(conn, r'^\t\tif \(stream_clock_held &&[^\n]*\) \{')
@@ -24,10 +25,10 @@ query = fn(ota, 'esb_ota_handle_query_info')
 # Compile the actual packet encoder as well as the deferred reply state machine.
 send = fn(ota, 'ota_send_fw_info')
 boot_info = fn((ROOT/'src/system/system.c').read_text(), 'sys_get_bootloader_info')
-headers = (ROOT/'src/system/esb_ota.h').read_text() + '\n' + (ROOT/'src/connection/esb.h').read_text()
-constants = '\n'.join(re.findall(
+headers = (ROOT/'src/system/esb_ota.h', ROOT/'src/connection/esb.h')
+constants = '\n'.join(line for header in headers for line in re.findall(
     r'^#define (?:OTA_FW_INFO_\w+|ESB_OTA_FW_INFO_TYPE|OTA_BOARD_TARGET_MAX|OTA_PROTOCOL_VERSION|OTA_BOOTLOADER_ADAFRUIT_UF2)\b.*',
-    headers, re.MULTILINE))
+    header.read_text(), re.MULTILINE))
 prefix = r'''
 #include <assert.h>
 #include <stdbool.h>

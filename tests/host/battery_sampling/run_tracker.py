@@ -9,7 +9,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "harness/python"))
-from c_extract import extract_block
+from c_extract import console_sources, extract_block
+from console_extract import console_function
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2]))
@@ -23,9 +24,9 @@ mapping = "\n".join((
     extract_block(battery, r"^unsigned int\s+battery_level_pptt\([^;]*\)\s*\{"),
     extract_block(battery, r"^static const struct battery_level_point levels\[\]\s*=\s*\{", semicolon=True),
 ))
-console = (ROOT / "src/console.c").read_text()
+console = console_sources(ROOT)
 console_functions = "\n".join(
-    extract_block(console, rf"^static void {name}\([^;\n]*\)\s*\{{")
+    console_function(console, name)
     for name in ("print_battery", "print_uptime", "print_battery_tracker")
 )
 with tempfile.TemporaryDirectory(prefix="battery-tracker-") as directory:

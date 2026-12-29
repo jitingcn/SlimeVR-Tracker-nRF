@@ -10,9 +10,9 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get('SOURCE_ROOT', HERE.parents[2]))
 sys.path.insert(0, str(HERE.parent / 'harness/python'))
-from c_extract import extract_block
-source = (ROOT / 'src/connection/esb.c').read_text()
-window = "#define RELAY_CONTROL_RX_SETUP_TICKS 2U\n" + extract_block(source, r'^bool esb_relay_control_window\([^;{]*\)\s*\{')
+from c_extract import esb_sources, extract_from_files
+source = esb_sources(ROOT)
+window = "#define RELAY_CONTROL_RX_SETUP_TICKS 2U\n" + extract_from_files(source, r'^bool esb_relay_control_window\([^;{]*\)\s*\{')
 prefix = r'''
 #include <assert.h>
 #include <stdbool.h>

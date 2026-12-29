@@ -15,20 +15,20 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2]))
 sys.path.insert(0, str(HERE.parent / "harness/python"))
-from c_extract import extract_block
-esb = (ROOT / "src/connection/esb.c").read_text()
+from c_extract import esb_sources, extract_define_from_files, extract_from_files
+esb = esb_sources(ROOT)
 header = (ROOT / "src/connection/esb.h").read_text()
 constants = '\n'.join(re.findall(r'^#define ESB_(?:PING|PONG)\w*[^\n]*', header, re.MULTILINE))
-constants += '\n' + re.search(r'^#define RECEIVER_RESTART_BACKWARD_TICKS[^\n]*', esb, re.MULTILINE)[0]
-note = extract_block(esb, r'^static void esb_note_delivery_locked\([^;{]*\)\s*\{')
-function = extract_block(esb, r'^bool esb_presence_frame\([^;{]*\)\s*\{')
-control = extract_block(esb, r'^bool esb_relay_control_receive\([^;{]*\)\s*\{')
-profile_lost = extract_block(esb, r'^bool esb_relay_profile_lost\([^;{]*\)\s*\{')
-lease = extract_block(esb, r'^static inline bool esb_lease_at\([^;{]*\)\s*\{')
-grant_at = extract_block(esb, r'^bool esb_relay_granted_at\([^;{]*\)\s*\{')
-grant = extract_block(esb, r'^bool esb_layout_granted\([^;{]*\)\s*\{')
-stage = extract_block(esb, r'^static void esb_stage_from_trailer\([^;{]*\)\s*\{')
-reset = '\n'.join(extract_block(esb, rf'^(?:static )?void {name}\([^;{{]*\)\s*\{{')
+constants += '\n' + extract_define_from_files(esb, 'RECEIVER_RESTART_BACKWARD_TICKS')
+note = extract_from_files(esb, r'^static void esb_note_delivery_locked\([^;{]*\)\s*\{')
+function = extract_from_files(esb, r'^bool esb_presence_frame\([^;{]*\)\s*\{')
+control = extract_from_files(esb, r'^bool esb_relay_control_receive\([^;{]*\)\s*\{')
+profile_lost = extract_from_files(esb, r'^bool esb_relay_profile_lost\([^;{]*\)\s*\{')
+lease = extract_from_files(esb, r'^static inline bool esb_lease_at\([^;{]*\)\s*\{')
+grant_at = extract_from_files(esb, r'^bool esb_relay_granted_at\([^;{]*\)\s*\{')
+grant = extract_from_files(esb, r'^bool esb_layout_granted\([^;{]*\)\s*\{')
+stage = extract_from_files(esb, r'^static void esb_stage_from_trailer\([^;{]*\)\s*\{')
+reset = '\n'.join(extract_from_files(esb, rf'^(?:static )?void {name}\([^;{{]*\)\s*\{{')
                   for name in ('esb_presence_reset', 'esb_reset_receiver', 'esb_on_lfclk_switched'))
 constants += '\n' + re.search(r'^#define TDMA_SLOT_UNASSIGNED[^\n]*',
                               (ROOT / "src/connection/tdma.h").read_text(), re.MULTILINE)[0]
@@ -135,8 +135,8 @@ static bool tdma_stage_config(uint8_t slot,uint8_t total,uint8_t width,uint8_t e
 }
 static void tdma_stage_clear(void){staged.clears++;}
 '''
-timeout = extract_block(esb, r'^static void esb_ping_timeout\([^;{]*\)\s*\{')
-inputs = extract_block(esb, r'^static struct link_inputs esb_link_inputs_locked\([^;{]*\)\s*\{')
+timeout = extract_from_files(esb, r'^static void esb_ping_timeout\([^;{]*\)\s*\{')
+inputs = extract_from_files(esb, r'^static struct link_inputs esb_link_inputs_locked\([^;{]*\)\s*\{')
 PREFIX += r'''
 #define LOG_WRN(...) ((void)0)
 #define TX_ERROR_THRESHOLD 300

@@ -9,12 +9,18 @@ set(NRFX_POWER "$ENV{ZEPHYR_BASE}/../modules/hal/nordic/nrfx/drivers/src/nrfx_po
 option(HFXO_NRF54 "Exercise nRF54L constant-latency ownership" OFF)
 option(HFXO_SYNTH "Exercise LF_SYNTH HFXO retention" OFF)
 set(GENERATED "${CMAKE_CURRENT_BINARY_DIR}/generated")
+set(HARNESS "${CMAKE_CURRENT_SOURCE_DIR}/../../host/harness/python")
+get_filename_component(ESB_DIR "${ESB_SOURCE}" DIRECTORY)
+file(GLOB ESB_SIBLINGS CONFIGURE_DEPENDS
+  "${ESB_DIR}/esb_clocks.c" "${ESB_DIR}/esb_remote.c" "${ESB_DIR}/esb_internal.h")
+file(CONFIGURE OUTPUT "${GENERATED}/esb_sources.txt" CONTENT "${ESB_SOURCE};${ESB_SIBLINGS}\n")
 add_custom_command(
   OUTPUT ${GENERATED}/tracker_clock.inc ${GENERATED}/tracker_pair_gate.inc
          ${GENERATED}/tracker_boot.inc ${GENERATED}/tracker_radio.inc ${GENERATED}/nrfx_power.inc
   COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED}
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract.py ${ESB_SOURCE} ${TRACKER}/src/main.c ${NRFX_POWER} ${GENERATED}
-  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/extract.py ${ESB_SOURCE} ${TRACKER}/src/main.c ${NRFX_POWER}
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/extract.py ${HARNESS}/c_extract.py ${HARNESS}/esb_extract.py
+          ${ESB_SOURCE} ${ESB_SIBLINGS} ${GENERATED}/esb_sources.txt ${TRACKER}/src/main.c ${NRFX_POWER}
   VERBATIM)
 target_sources(app PRIVATE src/main.c ${GENERATED}/tracker_clock.inc ${GENERATED}/tracker_pair_gate.inc
                ${GENERATED}/tracker_boot.inc ${GENERATED}/tracker_radio.inc ${GENERATED}/nrfx_power.inc)

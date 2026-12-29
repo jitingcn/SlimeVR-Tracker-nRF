@@ -9,19 +9,20 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block
+from c_extract import SourceBundle, esb_sources, extract_block, extract_from_files
 
 HERE = Path(__file__).resolve().parent
 root = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2]))
 connection = (root / "src/connection/connection.c").read_text()
 tdma = (root / "src/connection/tdma.c").read_text()
 capture = (root / "src/connection/radio_capture.c").read_text()
-esb = (root / "src/connection/esb.c").read_text()
+esb = esb_sources(root)
 esb_header = (root / "src/connection/esb.h").read_text()
 
 
 def function(source, name):
-    return extract_block(source, rf"^(?:static )?(?:inline )?(?:enum tdma_ping_admission|void|bool|int64_t|int32_t|uint64_t|uint32_t|uint16_t|uint8_t) {re.escape(name)}\([^;{{]*\)\s*\{{")
+    extract = extract_from_files if isinstance(source, SourceBundle) else extract_block
+    return extract(source, rf"^(?:static )?(?:inline )?(?:enum tdma_ping_admission|void|bool|int64_t|int32_t|uint64_t|uint32_t|uint16_t|uint8_t) {re.escape(name)}\([^;{{]*\)\s*\{{")
 
 prefix = r'''
 #include <assert.h>
@@ -145,7 +146,7 @@ parts = [prefix, function(network_ticks, "net_ticks_to_us_ceil64"),
          # Promotion into profile 1 moves the clock to receiver time, and out of
          # it back to the ACK RX reference.
          *(function(esb, name) for name in ("esb_adopt_receiver_time", "esb_restore_ack_reference")
-           if f"\nint32_t {name}(void)\n{{" in esb),
+           if esb.has(rf"^int32_t {name}\(void\)\s*\{{")),
          tdma[tdma.index("#define TDMA_ENABLED_BIT"):tdma.index("\nvoid tdma_init(")],
          tdma[tdma.index("#define TDMA_LEN17_RESERVE_TICKS"):tdma.index("\nvoid tdma_note_radio_busy")],
          function(tdma, "tdma_admission_stalled"), function(tdma, "tdma_update_config"),

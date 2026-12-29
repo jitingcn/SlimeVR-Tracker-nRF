@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block as block
+from c_extract import esb_sources, extract_block as block, extract_from_files
 
 HERE = Path(__file__).resolve().parent
 SRC = Path(os.environ.get("TRACKER_SOURCE_ROOT", HERE.parents[2] / "src"))
@@ -26,6 +26,10 @@ def function(source, name):
     return block(source, rf"^(?:static )?(?:bool|int|int64_t|void|uint8_t) {re.escape(name)}\([^;\n]*\)[^\n]*\n\{{")
 
 
+def radio_function(name):
+    return extract_from_files(radio, rf"^(?:static )?(?:bool|int|int64_t|void|uint8_t) {re.escape(name)}\([^;{{]*\)\s*\{{")
+
+
 power = (SRC / "system/power.c").read_text()
 system = (SRC / "system/system.c").read_text()
 ota = (SRC / "system/esb_ota.c").read_text()
@@ -33,7 +37,7 @@ ota_internal = (SRC / "system/esb_ota_internal.h").read_text()
 sensor = (SRC / "sensor/sensor.c").read_text()
 ota_header = (SRC / "system/esb_ota.h").read_text()
 tcal = (SRC / "sensor/calibration/tcal_runtime.c").read_text()
-radio = (SRC / "connection/esb.c").read_text()
+radio = esb_sources(primary=SRC / "connection/esb.c")
 constants = "\n".join(re.findall(r"^#define OTA_.*$", ota_header, re.MULTILINE))
 constants += "\n" + "\n".join(re.findall(r"^#define BOOTLOADER_SETTINGS_ADDR_.*$", ota_header, re.MULTILINE))
 radio_header = (SRC / "connection/esb.h").read_text()
@@ -128,10 +132,10 @@ parts.append("static void connection_no_transport_iteration(void) {\n" + locals_
 parts.append(function(power, "power_service_requests"))
 parts.append("static void power_iteration(void) { power_service_requests(); }")
 for name in ("esb_remote_cmd_tcal_auto_on", "esb_remote_cmd_tcal_auto_off"):
-    parts.append(function(radio, name))
+    parts.append(radio_function(name))
 for name in ("esb_remote_cmd_ota_suppress", "esb_remote_cmd_ota_unsuppress"):
-    parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION\n" + function(radio, name) + "\n#endif")
-parts.append(function(radio, "esb_timeout_locked"))
+    parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION\n" + radio_function(name) + "\n#endif")
+parts.append(radio_function("esb_timeout_locked"))
 
 with tempfile.TemporaryDirectory(prefix="tracker-ota-power-") as directory:
     temporary = Path(directory)

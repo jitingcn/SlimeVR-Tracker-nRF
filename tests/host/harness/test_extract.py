@@ -1,10 +1,15 @@
 """Behavioral lexical fixtures; deliberately independent of production source."""
 from pathlib import Path
 import sys
+from tempfile import TemporaryDirectory
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
-from c_extract import extract_block
+from c_extract import (
+    SourceBundle, console_sources, esb_sources, extract_block,
+    extract_declaration_from_files, extract_define_from_files, extract_from_files,
+    extract_match, extract_match_from_files, extract_typedef_from_files, sensor_sources,
+)
 
 
 FUNCTION = r"^static int selected\(void\)\s*\{"
@@ -85,6 +90,163 @@ class ExtractBlockTests(unittest.TestCase):
         for pattern in (r'^static int selected', r'^static int selected.*\{.*\{'):
             with self.subTest(pattern=pattern), self.assertRaises(ValueError):
                 extract_block('static int selected(void) { if (1) { } }', pattern)
+
+
+class ExtractFilesTests(unittest.TestCase):
+    def test_definition_in_sibling_with_prototype_and_masked_decoys(self):
+        body = 'static int selected(void) /* { */\n{ if (1) { return \'}\'; } return 0; }'
+        with TemporaryDirectory() as directory:
+            header = Path(directory) / 'api.h'
+            source = Path(directory) / 'module.c'
+            header.write_text('static int selected(void);\n/*\nstatic int selected(void) {}\n*/\n'
+                              'const char *text = "static int selected(void) {}";\n')
+            source.write_text('int before;\n' + body + '\nint after;')
+            self.assertEqual(extract_from_files(iter([header, source]), FUNCTION), body)
+            bundle = SourceBundle([header, source])
+            self.assertEqual(extract_from_files(bundle, FUNCTION), body)
+            self.assertEqual(extract_match_from_files(bundle, r'selected\(void\)\s*\{'),
+                             'selected(void) /* { */\n{')
+
+    def test_absent_and_prototype_only(self):
+        for text in ('', 'static int selected(void);'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                sources = SourceBundle.from_texts({
+                    Path('api.h'): text, Path('module.c'): 'static int other(void) { return 1; }',
+                })
+                extract_from_files(sources, FUNCTION)
+
+    def test_duplicate_locations_within_and_across_files(self):
+        cases = (
+            (extract_from_files, FUNCTION, 'static int selected(void) { return 1; }'),
+            (extract_match_from_files, r'^int selected;', 'int selected;'),
+            (extract_declaration_from_files, 'selected', 'static int selected = 1;'),
+            (extract_define_from_files, 'selected', '#define selected 1'),
+            (extract_typedef_from_files, 'selected', 'typedef void (*selected)(int);'),
+        )
+        for extract, selector, definition in cases:
+            for second in ('a.c', 'b.c'):
+                with self.subTest(extract=extract.__name__, second=second):
+                    texts = {Path('a.c'): '\n' + definition, Path('b.c'): 'int other;'}
+                    texts[Path(second)] += '\n\n' + definition
+                    with self.assertRaises(ValueError) as error:
+                        extract(SourceBundle.from_texts(texts), selector)
+                    self.assertIn('a.c:2', str(error.exception))
+                    line = 4 if second == 'a.c' else 3
+                    self.assertIn(f'{second}:{line}', str(error.exception))
+
+    def test_malformed_sibling_invalidates_unique_match(self):
+        for suffix in ('/* unfinished', '"unfinished', "'unfinished"):
+            with self.subTest(suffix=suffix):
+                with self.assertRaises(ValueError) as error:
+                    sources = SourceBundle.from_texts({
+                        Path('a.c'): 'static int selected(void) { return 0; }',
+                        Path('b.c'): 'int before;\n' + suffix,
+                    })
+                    extract_from_files(sources, FUNCTION)
+                self.assertIn('b.c', str(error.exception))
+
+    def test_historical_feature_probe_only_allows_absence(self):
+        definition = "static int selected(void) {}"
+        sources = SourceBundle.from_texts({"a.c": definition, "b.c": "/* hidden */"})
+        self.assertTrue(sources.has(FUNCTION))
+        self.assertFalse(sources.has("hidden"))
+        for sibling in (definition, "/* unfinished"):
+            with self.subTest(sibling=sibling), self.assertRaises(ValueError):
+                SourceBundle.from_texts({"a.c": definition, "b.c": sibling}).has(FUNCTION)
+
+    def test_inner_fragment_uses_masked_offsets(self):
+        text = '/* case A: */ switch (key) { case A: log("case A:"); break; }'
+        self.assertEqual(extract_match(text, r"case A:.*?;"), 'case A: log("case A:");')
+        with self.assertRaises(ValueError):
+            extract_match(text + "\ncase A: break;", r"case A:")
+
+    def test_block_and_semicolon_must_end_in_same_file(self):
+        item = 'struct item { int x; } /* ; */'
+        for text, sibling, pattern, semicolon in (
+            ('static int selected(void) { if (1) {}', '}', FUNCTION, False),
+            (item, ';', r'^struct item \{', True),
+            (item + '\nint other;', '', r'^struct item \{', True),
+        ):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                sources = SourceBundle.from_texts({Path('a.c'): text, Path('b.c'): sibling})
+                extract_from_files(sources, pattern, semicolon=semicolon)
+        sources = SourceBundle.from_texts({Path('a.c'): item + '\n;'})
+        self.assertEqual(extract_from_files(sources, r'^struct item \{', True), item + '\n;')
+
+    def test_named_definitions_preserve_nested_syntax_and_ignore_decoys(self):
+        callback = 'typedef int (*handler)(int, void (*done)(int));'
+        entry = 'typedef struct {\n    struct { int x; } point;\n    handler run; /* }; */\n} entry;'
+        table = ('static const struct { const char *name; entry value; } commands[] = {\n'
+                 '    { "};", { { 1 }, NULL } }, /* }; */\n};')
+        define = '#define WRAP(x) \\\n    ((x) + sizeof("/*"))'
+        sources = SourceBundle.from_texts({
+            Path('api.h'): ('/*\ntypedef int handler;\n#define WRAP 0\n*/\n'
+                            'const char *text = "typedef int entry; static int commands;";\n'
+                            '#define WRAP_EXTRA 2\n' + callback + '\n' + entry),
+            Path('commands.c'): ('void run(void) {\nstatic int commands;\n}\n'
+                                 'static int commands_count;\n' + define + '\n' + table + '\nint after;'),
+        })
+        self.assertEqual(extract_typedef_from_files(sources, 'handler'), callback)
+        self.assertEqual(extract_typedef_from_files(sources, 'entry'), entry)
+        self.assertEqual(extract_declaration_from_files(sources, 'commands'), table)
+        self.assertEqual(extract_define_from_files(sources, 'WRAP'), define)
+
+    def test_declaration_names_and_registration_arguments(self):
+        definitions = {
+            'first': 'static int first, second;',
+            'lock': 'K_MUTEX_DEFINE(lock);',
+            'init': 'SYS_INIT(init, POST_KERNEL, 10);',
+            'command': 'STRUCT_SECTION_ITERABLE(command_type, command) = { .run = init };',
+        }
+        sources = SourceBundle.from_texts({
+            Path('module.c'): 'static int init(void);\n' + '\n'.join(definitions.values()),
+        })
+        for name, expected in definitions.items():
+            with self.subTest(name=name):
+                self.assertEqual(extract_declaration_from_files(sources, name), expected)
+
+    def test_named_lookups_reject_non_definitions(self):
+        sources = SourceBundle.from_texts({
+            Path('api.h'): 'static int selected(void);\n#define selected_extra 1\n',
+            Path('module.c'): 'typedef struct { int selected; } other;\n// #define selected 2',
+        })
+        for extract in (extract_declaration_from_files, extract_define_from_files,
+                        extract_typedef_from_files):
+            with self.subTest(extract=extract.__name__), self.assertRaises(ValueError):
+                extract(sources, 'selected')
+
+
+class SourceManifestTests(unittest.TestCase):
+    def test_required_primary_and_ordered_optional_siblings(self):
+        manifests = (
+            (esb_sources, 'src/connection', ('esb.c', 'esb_clocks.c', 'esb_remote.c', 'esb_internal.h')),
+            (console_sources, 'src', ('console.c', 'console_commands.c', 'console_internal.h')),
+            (sensor_sources, 'src/sensor', ('sensor.c', 'sensor_scan.c', 'sensor_temp.c', 'sensor_internal.h')),
+        )
+        for manifest, subdir, names in manifests:
+            with self.subTest(manifest=manifest.__name__), TemporaryDirectory() as directory:
+                root = Path(directory)
+                folder = root / subdir
+                folder.mkdir(parents=True)
+                paths = tuple(folder / name for name in names)
+                (folder / (paths[0].stem + '_unrelated.c')).touch()
+                paths[0].touch()
+                self.assertEqual(tuple(manifest(root)), paths[:1])
+                for sibling in reversed(paths[1:]):
+                    sibling.touch()
+                self.assertEqual(tuple(manifest(root)), paths)
+                paths[0].unlink()
+                with self.assertRaises(FileNotFoundError):
+                    tuple(manifest(root))
+
+    def test_esb_primary_override_replaces_default_in_snapshot_directory(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            primary = folder / 'snapshot.c'
+            sibling = folder / 'esb_remote.c'
+            for path in (primary, sibling, folder / 'esb.c'):
+                path.touch()
+            self.assertEqual(tuple(esb_sources(primary=primary)), (primary, sibling))
 
 
 if __name__ == '__main__':

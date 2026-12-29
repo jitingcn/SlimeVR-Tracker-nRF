@@ -21,10 +21,10 @@ import subprocess
 import tempfile
 
 import budget
-from run_tdma import ADOPT, PREFIX, extract_block, function, root
+from run_tdma import ADOPT, PREFIX, esb, function, root
+from c_extract import extract_block, extract_define_from_files, extract_from_files
 
 tdma = (root / "src/connection/tdma.c").read_text()
-esb = (root / "src/connection/esb.c").read_text()
 esb_header = (root / "src/connection/esb.h").read_text()
 tdma_header = (root / "src/connection/tdma.h").read_text()
 network_ticks = (root / "src/connection/network_ticks.h").read_text()
@@ -377,7 +377,8 @@ def main():
     parts = ["#define LOG_DBG(...) ((void)0)", PREFIX, "#include \"frame_ledger.h\"\nint16_t ledger_window_detail, ledger_wait_lateness;",
              "#define CONFIG_CONNECTION_RELAY 1\n#define CLAMP(v, lo, hi) ((v) < (lo) ? (lo) : (v) > (hi) ? (hi) : (v))",
              (root / "src/connection/relay_protocol.h").read_text(),
-             "\n".join(re.findall(r"^#define (?:SKEW_REF_REFRESH_TICKS|SYNC_WARM_UP_COUNT)[^\n]*", esb, re.MULTILINE)),
+             extract_define_from_files(esb, "SKEW_REF_REFRESH_TICKS"),
+             extract_define_from_files(esb, "SYNC_WARM_UP_COUNT"),
              "static bool channel_wait_normal, own_trailer_valid; static uint8_t tracker_id;\n"
              "static struct relay_pong_trailer own_trailer;\n"
              "static struct { uint32_t tx_end_ticks; } own_ack; static const typeof(own_ack) *const payload = &own_ack;\n"
@@ -391,7 +392,7 @@ def main():
              extract_block(tdma_header, r"^struct tdma_layout \{", True),
              function(esb, "net_tick_difference"),
              function(esb, "kernel_ticks_extend32"),
-             extract_block(esb, r"^struct esb_sync_sample \{", True),
+             extract_from_files(esb, r"^struct esb_sync_sample \{", True),
              function(esb, "esb_sync_filter_update"),
              ADOPT,
              function(esb, "esb_project_network_ticks"),

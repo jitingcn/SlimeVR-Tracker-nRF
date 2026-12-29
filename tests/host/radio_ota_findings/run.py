@@ -9,21 +9,22 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block as block
+from c_extract import SourceBundle, esb_sources, extract_block as block, extract_declaration_from_files, extract_from_files
 
 HERE = Path(__file__).resolve().parent
 SRC = Path(os.environ.get("RADIO_OTA_SOURCE_ROOT", HERE.parents[2] / "src"))
 
 
 def function(source, name):
-    return block(source, rf"^(?:static )?(?:bool|int64_t|uint16_t|int|void) {re.escape(name)}\([^;{{]*\)\s*\{{")
+    extract = extract_from_files if isinstance(source, SourceBundle) else block
+    return extract(source, rf"^(?:static )?(?:bool|int64_t|uint16_t|int|void) {re.escape(name)}\([^;{{]*\)\s*\{{")
 
 
-esb = (SRC / "connection/esb.c").read_text()
+esb = esb_sources(primary=SRC / "connection/esb.c")
 connection = (SRC / "connection/connection.c").read_text()
 flash = (SRC / "system/esb_ota_flash.c").read_text()
 header = (SRC / "system/esb_ota.h").read_text()
-parts = [block(esb, r"^static struct \{(?=\n\tuint16_t minutes, token;)") + " wom_command;",
+parts = [extract_declaration_from_files(esb, "wom_command"),
          function(esb, "esb_wom_reset"),
          function(esb, "esb_presence_reset"),
          function(esb, "esb_deinitialize"), function(esb, "esb_initialize"),

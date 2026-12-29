@@ -11,10 +11,10 @@ import tempfile
 HERE=Path(__file__).resolve().parent
 ROOT=Path(os.environ.get("SOURCE_ROOT",HERE.parents[2]))
 sys.path.insert(0,str(HERE.parent/"harness/python"))
-from c_extract import extract_block
-source=(ROOT/"src/connection/esb.c").read_text()
+from c_extract import esb_sources, extract_block, extract_from_files
+source=esb_sources(ROOT)
 header=(ROOT/"src/connection/esb.h").read_text()
-pong=extract_block(source,r'^static void esb_receive_pong\([^;{]*\)\s*\{')
+pong=extract_from_files(source,r'^static void esb_receive_pong\([^;{]*\)\s*\{')
 schedule=extract_block(pong,r'^\t\tif \(pong_flags == ESB_PONG_FLAG_NORMAL\)\s*\{')
 constant=re.search(r'^#define ESB_PONG_FLAG_NORMAL[^\n]*',header,re.MULTILINE)[0]
 PREFIX=r'''

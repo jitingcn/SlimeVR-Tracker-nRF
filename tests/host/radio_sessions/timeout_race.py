@@ -10,20 +10,19 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / 'harness/python'))
-from c_extract import extract_block
+from c_extract import _code_mask, esb_sources, extract_from_files
 
 if len(sys.argv) > 2 or (len(sys.argv) == 2 and sys.argv[1] not in ('pong', 'replacement', 'timeout')):
     raise SystemExit('usage: timeout_race.py [pong|replacement|timeout]')
 
-source = Path(os.environ.get('RADIO_ESB_SOURCE', HERE.parents[2] / 'src/connection/esb.c')).read_text()
-if re.search(r'^static void esb_ping_timeout\(', source, re.M):
-    timeout = extract_block(source, r'^static void esb_ping_timeout\([^;{]*\)\s*\{')
+source = esb_sources(primary=Path(os.environ.get('RADIO_ESB_SOURCE', HERE.parents[2] / 'src/connection/esb.c')))
+definition = r'^static void esb_ping_timeout\([^;{]*\)\s*\{'
+if source.has(definition):
+    timeout = extract_from_files(source, definition)
 else:
-    old = extract_block(source, r'^\s*if \(ping_pending && \(now_idle - ping_send_time\)[^\{]*\{')
+    old = extract_from_files(source, r'^[ \t]*if \(ping_pending && \(now_idle - ping_send_time\)[^;{}]*\{')
     timeout = 'static void esb_ping_timeout(int64_t now_idle) {\n' + old + '\n}'
-match = re.search(r'if \(ping_pending[^{}]*\{', timeout, re.S)
-if not match:
-    raise ValueError('PING timeout condition not found')
+match, = re.finditer(r'\bif \(ping_pending[^;{}]*\{', _code_mask(timeout))
 timeout = timeout[:match.end()] + '\n        probe_interleaving();\n' + timeout[match.end():]
 
 fixture = r'''

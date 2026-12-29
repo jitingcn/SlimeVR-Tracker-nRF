@@ -3,9 +3,9 @@ from pathlib import Path
 import os, shlex, subprocess, tempfile, sys
 h=Path(__file__).resolve().parent
 sys.path.insert(0,str(h.parent/'harness/python'))
-from c_extract import extract_block
-s=(h.parents[2]/'src/connection/esb.c').read_text()
-f=extract_block(s,r'^int esb_raw_rx_quiesce\(void\)\s*\{')
+from c_extract import esb_sources, extract_from_files
+s=esb_sources(h.parents[2])
+f=extract_from_files(s,r'^int esb_raw_rx_quiesce\(void\)\s*\{')
 c='''#include <assert.h>
 #include <stdbool.h>
 #include <errno.h>

@@ -12,24 +12,25 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[0] / "harness/python"))
-from c_extract import extract_block  # noqa: E402
+from c_extract import esb_sources, extract_block, extract_from_files  # noqa: E402
 
 root = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2]))
 tdma = (root / "src/connection/tdma.c").read_text()
-esb = (root / "src/connection/esb.c").read_text()
+esb = esb_sources(root)
 esb_header = (root / "src/connection/esb.h").read_text()
 tdma_header = (root / "src/connection/tdma.h").read_text()
 network_ticks = (root / "src/connection/network_ticks.h").read_text()
 
 
 def function(source, name):
-    return extract_block(source, rf"^(?:static )?(?:inline )?(?:enum tdma_ping_admission|void|bool|int|int64_t|int32_t|uint64_t|uint32_t|uint16_t|uint8_t) {re.escape(name)}\([^;{{]*\)\s*\{{")
+    extract = extract_block if isinstance(source, str) else extract_from_files
+    return extract(source, rf"^(?:static )?(?:inline )?(?:enum tdma_ping_admission|void|bool|int|int64_t|int32_t|uint64_t|uint32_t|uint16_t|uint8_t) {re.escape(name)}\([^;{{]*\)\s*\{{")
 
 
 # Promotion into profile 1 moves the clock to receiver time, and out of it back
 # to the ACK RX reference (each absent before it existed).
 ADOPT = "\n".join(function(esb, name) for name in ("esb_adopt_receiver_time", "esb_restore_ack_reference")
-                  if f"\nint32_t {name}(void)\n{{" in esb)
+                  if esb.has(rf"^int32_t {name}\(void\)\s*\{{"))
 
 
 PREFIX = r'''

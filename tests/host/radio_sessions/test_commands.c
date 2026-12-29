@@ -126,7 +126,6 @@ static unsigned feeds, registrations, shutdown_calls, test_mode_changes;
 static unsigned stop_after = 120, reject_count;
 static int batch_result;
 static jmp_buf thread_stop;
-typedef void (*esb_remote_cmd_fn)(void);
 static int64_t k_uptime_get(void) { return now_ms; }
 static int watchdog_register_thread(int channel, int timeout) { registrations++; return 0; }
 #define SYS_REBOOT_COLD 0

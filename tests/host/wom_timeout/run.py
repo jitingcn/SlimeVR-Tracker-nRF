@@ -11,8 +11,8 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("TRACKER_SOURCE_ROOT", HERE.parents[2]))
 sys.path.insert(0, str(HERE.parent / "harness/python"))
-from c_extract import extract_block
-from console_extract import console_table
+from c_extract import console_sources, extract_block
+from console_extract import console_function, console_table
 
 
 def function(text, name):
@@ -22,7 +22,7 @@ def function(text, name):
 system = (ROOT / "src/system/system.c").read_text()
 power = (ROOT / "src/system/power.c").read_text()
 sensor = (ROOT / "src/sensor/sensor.c").read_text()
-console = (ROOT / "src/console.c").read_text()
+console = console_sources(ROOT)
 parts = [system[system.index("#if CONFIG_USE_ACTIVE_TIMEOUT\n#define WOM_TIMEOUT_DEFAULT_MS"):
                 system.index("static bool ram_retention_valid")]]
 # Power lock/change functions precede the setting setter's use via declarations.
@@ -36,8 +36,8 @@ parts += [function(sensor, name) for name in
           ("sensor_get_active_timeout_delay", "sensor_update_session_motion")]
 parts += [function((ROOT / "src/parse_args.c").read_text(), name)
           for name in ("parse_args", "parse_long_bounded")]
-parts += [function(console, name) for name in ("console_reject", "console_require_args", "console_cmd_wom")]
-parts += [console_table(console, {"console_cmd_wom"}), function(console, "console_thread")]
+parts += [console_function(console, name) for name in ("console_reject", "console_require_args", "console_cmd_wom")]
+parts += [console_table(console, {"console_cmd_wom"}), console_function(console, "console_thread")]
 with tempfile.TemporaryDirectory(prefix="tracker-wom-timeout-") as directory:
     temporary = Path(directory)
     (temporary / "production.inc").write_text("\n\n".join(parts))

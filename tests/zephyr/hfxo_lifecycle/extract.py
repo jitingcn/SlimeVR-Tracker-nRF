@@ -1,66 +1,34 @@
 """Extract the production clock section and SDK power functions for native_sim."""
 from pathlib import Path
-import hashlib
-import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'host/harness/python'))
+from c_extract import SourceBundle, esb_sources, extract_declaration_from_files, extract_from_files, extract_match
+from esb_extract import boot_section, clock_section
+
 esb_path, main_path, power_path, dest = map(Path, sys.argv[1:])
-esb = esb_path.read_text()
-power = power_path.read_text()
+esb = esb_sources(primary=esb_path)
+power = SourceBundle([power_path])
 
 
-def function(source, name):
-    pattern = rf'^(?:static\s+)?(?:int|void)\s+{re.escape(name)}\s*\([^;]*?\)\s*\{{'
-    match = re.search(pattern, source, re.MULTILINE)
-    if not match:
-        raise RuntimeError(f'complete function not found: {name}')
-    depth = 0
-    tokens = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[{}]', re.DOTALL)
-    for token in tokens.finditer(source, source.index('{', match.start())):
-        if token.group() == '{':
-            depth += 1
-        elif token.group() == '}':
-            depth -= 1
-            if not depth:
-                return source[match.start():token.end()] + '\n\n'
-    raise RuntimeError(f'unclosed function: {name}')
+def function(sources, name):
+    return extract_from_files(sources, rf'^(?:static\s+)?(?:int|void)\s+{name}\s*\([^;{{}}]*\)\s*\{{')
 
 
-core = re.search(
-    r'^bool\s+clock_status\s*=\s*false\s*;.*?'
-    r'^BUILD_ASSERT\(false, "No Clock Control driver"\);\n#endif',
-    esb, re.MULTILINE | re.DOTALL,
-)
-if not core:
-    raise RuntimeError('tracker clock section boundaries not found')
-clock = function(esb, 'esb_signal_wake') + core.group() + '\n'
-if not all(name in clock for name in ('clocks_start(', 'clocks_stop(', 'esb_release_tx_clock(')):
-    raise RuntimeError('tracker clock section is incomplete')
+clock = function(esb, 'esb_signal_wake') + '\n\n' + clock_section(esb) + '\n'
 pair_body = function(esb, 'esb_pair')
-pair_start = re.search(r'(?m)^[ \t]*atomic_inc\(&tx_clock_users\)\s*;', pair_body)
 response_wait = r'k_msleep\s*\(\s*60\s*\+\s*\(\s*k_cycle_get_32\(\)\s*%\s*23\s*\)\s*\)\s*;'
-pair_end_pattern = response_wait + r'\s*atomic_dec\(&tx_clock_users\)\s*;'
-if not pair_start:
-    raise RuntimeError('pairing start or first send not found')
-pair_end = re.search(pair_end_pattern, pair_body[pair_start.start():])
-if not pair_end:
-    raise RuntimeError('pairing response wait not found')
-pair_steps = pair_body[pair_start.start():pair_start.start() + pair_end.end()]
-boot_body = function(esb, 'esb_thread')
-boot_loop = re.search(r'^\twhile\s*\(\s*1\s*\)\s*\{', boot_body, re.MULTILINE)
-boot = boot_body[boot_body.index('\tk_mutex_lock(&esb_radio_lock'):boot_loop.start()] if boot_loop else ''
-if not boot:
-    raise RuntimeError('boot clock startup block not found')
-main = function(main_path.read_text(), 'main')
-lf_tail = main[main.index('#if CONFIG_CLOCK_USE_LFXO || CONFIG_CLOCK_USE_LF_SYNTH'):]
-radio = ''.join(function(esb, name) for name in (
+pair_steps = extract_match(
+    pair_body, r'^[ \t]*atomic_inc\(&tx_clock_users\)\s*;(?s:.*?)'
+               + response_wait + r'\s*atomic_dec\(&tx_clock_users\)\s*;')
+boot = boot_section(function(esb, 'esb_thread'))
+main = function([main_path], 'main')
+lf_tail = extract_match(main, r'^#if CONFIG_CLOCK_USE_LFXO \|\| CONFIG_CLOCK_USE_LF_SYNTH(?s:.*)\Z')
+radio = '\n\n'.join(function(esb, name) for name in (
     'esb_deinitialize', 'esb_user_set_enabled', 'esb_write', 'esb_write_ping'))
 
-
-counter = re.search(r'^static\s+uint8_t\s+m_power_mode_refs\s*=\s*0\s*;', power, re.MULTILINE)
-if not counter:
-    raise RuntimeError('nrfx constant-latency counter not found')
-power_funcs = counter.group() + '\n\n' + ''.join(
+counter = extract_declaration_from_files(power, 'm_power_mode_refs')
+power_funcs = counter + '\n\n' + '\n\n'.join(
     function(power, name) for name in ('nrfx_power_constlat_mode_request', 'nrfx_power_constlat_mode_free'))
 (dest / 'tracker_clock.inc').write_text(clock)
 (dest / 'tracker_pair_gate.inc').write_text(
@@ -69,9 +37,9 @@ power_funcs = counter.group() + '\n\n' + ''.join(
     '    do {\n' + pair_steps + '\n    } while (0);\n'
     '    k_mutex_unlock(&esb_radio_lock);\n}\n')
 (dest / 'tracker_boot.inc').write_text(
-    'static void boot_clock_request(void)\n{' + boot + '}\n'
-    'static int boot_main_tail(void)\n{\n' + lf_tail)
-(dest / 'tracker_radio.inc').write_text(radio)
-(dest / 'nrfx_power.inc').write_text(power_funcs)
-for path, text in ((esb_path, esb), (power_path, power)):
-    print(f'SOURCE sha256={hashlib.sha256(text.encode()).hexdigest()} {path}', flush=True)
+    'static void boot_clock_request(void)\n{\n' + boot + '}\n'
+    'static int boot_main_tail(void)\n{\n' + lf_tail + '\n')
+(dest / 'tracker_radio.inc').write_text(radio + '\n')
+(dest / 'nrfx_power.inc').write_text(power_funcs + '\n')
+for path in (*esb, power_path):
+    print(f'SOURCE {path}', flush=True)

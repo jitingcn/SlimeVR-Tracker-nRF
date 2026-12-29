@@ -10,7 +10,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block
+from c_extract import esb_sources, extract_block, extract_from_files
+from esb_extract import boot_section, clock_section
 
 HERE = Path(__file__).resolve().parent
 SRC = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2])) / "src"
@@ -63,11 +64,9 @@ for path, names in (
         if name in ("lfclk_start_source", "sys_interface_action") and not re.search(rf"\b{name}\(", source):
             continue
         parts.append(function(source, name))
-esb = (SRC / "connection/esb.c").read_text()
-clock_start = esb.index("bool clock_status = false;")
-clock_end = esb.index("\n#else\nBUILD_ASSERT(false, \"No Clock Control driver\");", clock_start)
-owner = function(esb, "esb_thread")
-boot = owner[owner.index("\tk_mutex_lock(&esb_radio_lock"):owner.index("\n\twhile (1)")]
+esb = esb_sources(SRC.parent)
+owner = extract_from_files(esb, r"^(?:static\s+)?void\s+esb_thread\s*\(void\)\s*\{")
+boot = boot_section(owner)
 main = function((SRC / "main.c").read_text(), "main")
 tail = main[main.index("\tsys_reset_mode(reset_mode);"):]
 with tempfile.TemporaryDirectory(prefix="tracker-platform-") as directory:
@@ -76,7 +75,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-platform-") as directory:
     (temp / "watchdog_config.inc").write_text("\n\n".join(watchdog_config))
     (temp / "production.inc").write_text("\n\n".join(parts))
     (temp / "clock_boot.inc").write_text(
-        esb[clock_start:clock_end] + "\n#endif\n"
+        clock_section(esb) + "\n"
         + "static void esb_boot(void) {\n" + boot + "\n}\n"
         + "static int main_tail(uint8_t reset_mode) {\n" + tail + "\n")
     for adafruit, external in ((0, 0), (1, 0), (0, 1), (1, 1)):

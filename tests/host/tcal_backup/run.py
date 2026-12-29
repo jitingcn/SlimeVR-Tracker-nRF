@@ -20,8 +20,8 @@ import zlib
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("SOURCE_ROOT", HERE.parents[2])).resolve()
 sys.path.insert(0, str(HERE.parent / "harness/python"))
-from c_extract import extract_block
-from console_extract import console_table
+from c_extract import console_sources, extract_block
+from console_extract import console_editor, console_function, console_reset_state, console_table
 
 
 def function(source, name):
@@ -65,20 +65,17 @@ def main():
         "sensor_tcal_refresh_model", "sensor_tcal_get_apply_mode",
         "sensor_tcal_get_apply_mode_name", "sensor_tcal_runtime_init_from_retained"))
     backup = runtime[start:end] + "\n" + function((ROOT / "src/parse_args.c").read_text(), "parse_args")
-    console = (ROOT / "src/console.c").read_text()
-    console_parts = [console[console.index("static const struct device *const console_uart_dev"):
-                             console.index("\n#endif\n\n#if !USB_CONSOLE_IS_CDC")]]
-    console_parts += [line for line in console.splitlines() if line.startswith(
-        ("enum console_reset_target ", "static enum console_reset_target console_reset_armed"))]
-    console_parts += [function(console, name) for name in ("console_reject", "console_require_args", "parse_on_off")]
-    console_parts += ["#if CONFIG_SENSOR_TCAL_HEATED\n" + function(console, "console_cmd_tcal_heat") + "\n#endif",
-                      function(console, "console_cmd_tcal"),
+    console = console_sources(ROOT)
+    console_parts = [console_editor(console), console_reset_state(console)]
+    console_parts += [console_function(console, name) for name in ("console_reject", "console_require_args", "parse_on_off")]
+    console_parts += ["#if CONFIG_SENSOR_TCAL_HEATED\n" + console_function(console, "console_cmd_tcal_heat") + "\n#endif",
+                      console_function(console, "console_cmd_tcal"),
                       console_table(console, {"console_cmd_tcal"})]
-    console_parts += [function(console, name) for name in (
-        "console_serial_start", "console_serial_end", "console_serial_close",
-        "console_serial_stop", "console_thread")]
-    console_production = "\n\n".join(console_parts)
-    rtt_worker = function(console, "console_thread").replace("console_thread(void)", "console_rtt_thread(void)", 1)
+    console_parts += [console_function(console, name) for name in (
+        "console_serial_start", "console_serial_end", "console_serial_close", "console_serial_stop")]
+    worker = console_function(console, "console_thread")
+    console_production = "\n\n".join([*console_parts, worker])
+    rtt_worker = worker.replace("console_thread(void)", "console_rtt_thread(void)", 1)
     zephyr = Path(os.environ.get("ZEPHYR_BASE", (ROOT.parent / "sdk-nrf").resolve().parent / "zephyr"))
     crc_source = (zephyr / "subsys/crc/crc32_sw.c").read_text()
     calibration = (ROOT / "src/sensor/calibration/calibration.c").read_text()

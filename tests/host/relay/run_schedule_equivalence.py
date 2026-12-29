@@ -34,6 +34,7 @@ def evidence(name, data):
 spec = importlib.util.spec_from_file_location("tdma_harness", here / "run_tdma.py")
 m = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(m)
+from c_extract import extract_define_from_files
 
 
 
@@ -49,7 +50,7 @@ def prefix_of(text):
 def build_source(ref, new):
     read = lambda path: (root / path).read_text()
     tdma = read("src/connection/tdma.c")
-    esb = read("src/connection/esb.c")
+    esb = m.esb
     net = read("src/connection/network_ticks.h")
     eh = read("src/connection/esb.h")
     th = read("src/connection/tdma.h")
@@ -108,11 +109,7 @@ def build_source(ref, new):
     parts.append(m.function(relay, "relay_next_repair"))
     parts.append(WINDOW_LEAVES)
     if new:
-        parts.append(
-            m.re.search(
-                r"^#define RELAY_CONTROL_RX_SETUP_TICKS[^\n]*", esb, m.re.MULTILINE
-            )[0]
-        )
+        parts.append(extract_define_from_files(esb, "RELAY_CONTROL_RX_SETUP_TICKS"))
     parts.append(m.function(esb, "esb_relay_control_window"))
     parts += [
         m.function(tdma, x)
@@ -137,7 +134,7 @@ def build_source(ref, new):
             "esb_relay_control_receive(", "equiv_receive_control("
         )
     )
-    pong = m.extract_block(esb, r"^static void esb_receive_pong\([^;{]*\)\s*\{")
+    pong = m.function(esb, "esb_receive_pong")
     block = m.extract_block(
         pong, r"^\t\tif \(pong_flags == ESB_PONG_FLAG_NORMAL\)\s*\{"
     )
