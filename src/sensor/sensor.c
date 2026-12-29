@@ -130,10 +130,8 @@ static float reported_output_bias_quat[4] = {SENSOR_QUATERNION_OUTPUT_BIAS};
 static float last_lin_a[3] = {0}; // vector to hold last linear accelerometer
 
 static float temp; // sensor temperature
-#if !CONFIG_SENSOR_TCAL_HEATED
 #define SENSOR_TEMP_REG_READ_INTERVAL_MS 40
 static int64_t next_temp_read_ms;
-#endif
 #if CONFIG_CONNECTION_RAW_COLLECTION
 static int64_t last_temp_time = -1000;
 #endif
@@ -2281,9 +2279,7 @@ static int sensor_init(void)
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	sensor_mag_timing_reset();
 #endif
-#if !CONFIG_SENSOR_TCAL_HEATED
 	next_temp_read_ms = 0;
-#endif
 	sensor_calibration_set_tcal_resting(false);
 	sensor_diagnostics_reset_frame();
 	sensor_update_frame_transform_cache();
@@ -2955,95 +2951,75 @@ static void sensor_loop_read_temperature(
 #endif
 )
 {
-#if CONFIG_SENSOR_USE_TCAL
-	// Read IMU temperature after FIFO read so FIFO-backed drivers
-	// can return a sample synchronized with the current accel/gyro batch.
 #if CONFIG_SENSOR_TCAL_HEATED
 	if (temperature_read_epoch != temperature_filter_epoch) {
 		temperature_filter_epoch = temperature_read_epoch;
 		sensor_tcal_temp_filter_initialized = false;
+		next_temp_read_ms = 0;
 	}
-#else
-	bool do_temp_read = true;
-	int64_t temp_poll_ms = 0;
-	if (sensor_imu->temp_reg_read) {
-		temp_poll_ms = k_uptime_get();
-		do_temp_read = next_temp_read_ms == 0 || temp_poll_ms >= next_temp_read_ms;
-	}
+#endif
+	// FIFO-backed temperatures belong to the current accel/gyro batch.
+	bool do_temp_read = !sensor_imu->temp_reg_read || k_uptime_get() >= next_temp_read_ms;
+#if CONFIG_SENSOR_TCAL_HEATED
+	do_temp_read = do_temp_read || sensor_tcal_heated_busy();
+#endif
 	if (do_temp_read) {
-#endif
-	temp = sensor_imu->temp_read();
-	// Only update if the value looks like a valid temperature (-20 to 60).
-	if (v_finite(&temp, 1) && temp != 0.0f && temp > -20.0f && temp < 60.0f) {
+		temp = sensor_imu->temp_read();
 		int64_t now_ms = k_uptime_get();
-#if !CONFIG_SENSOR_TCAL_HEATED
-		if (sensor_imu->temp_reg_read) {
-			next_temp_read_ms = now_ms + SENSOR_TEMP_REG_READ_INTERVAL_MS;
-		}
-#endif
-#if CONFIG_CONNECTION_RAW_COLLECTION
-		last_temp_time = now_ms;
-#endif
-
-		// Keep last raw value for debugging/telemetry if needed
-		sensor_tcal_temp_raw = temp;
-
-		if (!sensor_tcal_temp_filter_initialized) {
-			sensor_tcal_temp = temp;
-			sensor_tcal_temp_filter_initialized = true;
-		} else {
-			int64_t dt_ms = now_ms - sensor_tcal_temp_filter_last_ms;
-			if (dt_ms < 0 || dt_ms > 10000) {
-				sensor_tcal_temp = temp;
-			} else {
-				if (dt_ms == 0) {
-					dt_ms = 1;
-				}
-				float dt = (float)dt_ms;
-				unsigned int tau_ms
-					= sensor_tcal_curve_apply_ready() ? SENSOR_TCAL_TEMP_CURVE_TAU_MS : SENSOR_TCAL_TEMP_FILTER_TAU_MS;
-				float alpha = dt / ((float)tau_ms + dt);
-				sensor_tcal_temp = sensor_tcal_temp + alpha * (temp - sensor_tcal_temp);
+#if CONFIG_SENSOR_USE_TCAL
+		if (v_finite(&temp, 1) && temp != 0.0f && temp > -20.0f && temp < 60.0f) {
+			if (sensor_imu->temp_reg_read) {
+				next_temp_read_ms = now_ms + SENSOR_TEMP_REG_READ_INTERVAL_MS;
 			}
-		}
-		sensor_tcal_temp_filter_last_ms = now_ms;
-#if CONFIG_SENSOR_TCAL_HEATED
-		sensor_temperature_publish(temperature_read_epoch, temperature_sampled_at_ms);
+#if CONFIG_CONNECTION_RAW_COLLECTION
+			last_temp_time = now_ms;
 #endif
+			sensor_tcal_temp_raw = temp;
 
-		connection_update_sensor_temp(sensor_tcal_temp);
-	}
+			if (!sensor_tcal_temp_filter_initialized) {
+				sensor_tcal_temp = temp;
+				sensor_tcal_temp_filter_initialized = true;
+			} else {
+				int64_t dt_ms = now_ms - sensor_tcal_temp_filter_last_ms;
+				if (dt_ms < 0 || dt_ms > 10000) {
+					sensor_tcal_temp = temp;
+				} else {
+					if (dt_ms == 0) {
+						dt_ms = 1;
+					}
+					float dt = (float)dt_ms;
+					unsigned int tau_ms
+						= sensor_tcal_curve_apply_ready() ? SENSOR_TCAL_TEMP_CURVE_TAU_MS : SENSOR_TCAL_TEMP_FILTER_TAU_MS;
+					float alpha = dt / ((float)tau_ms + dt);
+					sensor_tcal_temp = sensor_tcal_temp + alpha * (temp - sensor_tcal_temp);
+				}
+			}
+			sensor_tcal_temp_filter_last_ms = now_ms;
 #if CONFIG_SENSOR_TCAL_HEATED
-	else {
-		/* Invalid transactions must not leave an admissible cached reading.
-		 * In particular, an out-of-range hot reading is not mere absence. */
-		k_mutex_lock(&temperature_lifecycle_lock, K_FOREVER);
-		k_spinlock_key_t key = k_spin_lock(&temperature_observation_lock);
-		temperature_observation_valid = false;
-		k_spin_unlock(&temperature_observation_lock, key);
-		enum tcal_heated_stop_reason reason = v_finite(&temp, 1)
-			&& temp >= CONFIG_SENSOR_TCAL_HEATED_MAX_TEMP_C
-			? TCAL_HEATED_STOP_OVERTEMP : TCAL_HEATED_STOP_STALE_TEMP;
-		int err = sensor_tcal_heated_abort(reason);
-		if (err) {
-			LOG_ERR("Heater temperature fault shutdown failed: %d", err);
+			sensor_temperature_publish(temperature_read_epoch, temperature_sampled_at_ms);
+#endif
+			connection_update_sensor_temp(sensor_tcal_temp);
 		}
-		sensor_tcal_heated_set_ready(false);
-		k_mutex_unlock(&temperature_lifecycle_lock);
-	}
-#else
-	}
+#if CONFIG_SENSOR_TCAL_HEATED
+		else {
+			/* Invalid transactions must not leave an admissible cached reading.
+			 * In particular, an out-of-range hot reading is not mere absence. */
+			k_mutex_lock(&temperature_lifecycle_lock, K_FOREVER);
+			k_spinlock_key_t key = k_spin_lock(&temperature_observation_lock);
+			temperature_observation_valid = false;
+			k_spin_unlock(&temperature_observation_lock, key);
+			enum tcal_heated_stop_reason reason = v_finite(&temp, 1)
+				&& temp >= CONFIG_SENSOR_TCAL_HEATED_MAX_TEMP_C
+				? TCAL_HEATED_STOP_OVERTEMP : TCAL_HEATED_STOP_STALE_TEMP;
+			int err = sensor_tcal_heated_abort(reason);
+			if (err) {
+				LOG_ERR("Heater temperature fault shutdown failed: %d", err);
+			}
+			sensor_tcal_heated_set_ready(false);
+			k_mutex_unlock(&temperature_lifecycle_lock);
+		}
 #endif
 #else
-	// Read IMU temperature after FIFO read so FIFO-backed drivers can reuse it.
-	bool do_temp_read = true;
-	if (sensor_imu->temp_reg_read) {
-		int64_t temp_poll_ms = k_uptime_get();
-		do_temp_read = next_temp_read_ms == 0 || temp_poll_ms >= next_temp_read_ms;
-	}
-	if (do_temp_read) {
-		temp = sensor_imu->temp_read(); // TODO: use as calibration data
-		int64_t now_ms = k_uptime_get();
 		if (sensor_imu->temp_reg_read && v_finite(&temp, 1)) {
 			next_temp_read_ms = now_ms + SENSOR_TEMP_REG_READ_INTERVAL_MS;
 		}
@@ -3051,8 +3027,8 @@ static void sensor_loop_read_temperature(
 		last_temp_time = now_ms;
 #endif
 		connection_update_sensor_temp(temp);
-	}
 #endif
+	}
 #if CONFIG_SENSOR_TCAL_HEATED
 	sensor_tcal_heated_check_safety();
 #endif

@@ -22,6 +22,7 @@ static void sys_ota_reboot_resolve(bool commit) { (void)commit; }
 static int esb_ota_flash_request_mcuboot_upgrade(void) { return 0; }
 static void ota_update_led(void);
 static void ota_send_status(void) { ota_update_led(); }
+#include "../../../src/system/ota_bootloader.h"
 #include "ota_production.inc"
 
 static void accepted_update(void)

@@ -340,7 +340,12 @@ static int shutdown_imu(void)
     return imu_shutdown_result;
 }
 static void shutdown_mag(void) { mag_shutdowns++; }
-static uint8_t setup_wom_driver(void) { wom_calls++; return wom_pin_config; }
+static uint8_t setup_wom_driver(void)
+{
+    assert(!bus_suspended[1] && !bus_suspended[2]);
+    wom_calls++;
+    return wom_pin_config;
+}
 struct imu_driver { int (*shutdown)(void); uint8_t (*setup_WOM)(void); };
 struct mag_driver { void (*shutdown)(void); };
 static const struct imu_driver sensor_imu_none, imu_driver = {shutdown_imu, setup_wom_driver};
@@ -827,6 +832,7 @@ int main(void)
     assert(bus_suspended[1] && bus_suspended[2]);
     wom_pin_config = 0xFF;
     assert(sensor_setup_WOM() == -EIO && wom_calls == 3);
+    assert(bus_suspended[1] && bus_suspended[2]);
     wom_pin_config = 0x12;
     assert(sensor_setup_WOM() == 0x12 && wom_calls == 4);
     assert(bus_suspended[1] && bus_suspended[2]);

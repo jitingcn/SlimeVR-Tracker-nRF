@@ -595,10 +595,29 @@ temperature_fixture = r'''
 #define k_mutex_lock(lock, timeout) do { (void)(timeout); assert(!(lock)->held); (lock)->held=true; } while(0)
 #define k_mutex_unlock(lock) do { assert((lock)->held); (lock)->held=false; } while(0)
 #define atomic_get(ptr) (*(ptr))
-#define TCAL_HEATED_STOP_SENSOR_STOP 1
+#define CONFIG_SENSOR_TCAL_HEATED_MAX_TEMP_C 50
+typedef struct { float raw_collect_temp_c; } sensor_loop_frame_t;
+static unsigned reads, safety_checks;
+static float read_temp(void) {return 25.0f + reads++;}
+static struct { bool temp_reg_read; float (*temp_read)(void); } imu={true,read_temp}, *sensor_imu=&imu;
+static float reported_temp;
+static void connection_update_sensor_temp(float value) {reported_temp=value;}
+static bool sensor_tcal_curve_apply_ready(void) {return false;}
+#if CONFIG_SENSOR_TCAL_HEATED
+static bool busy;
+static bool sensor_tcal_heated_busy(void) {return busy;}
+static void sensor_tcal_heated_check_safety(void) {safety_checks++;}
+#endif
+'''
+temperature_fixture += source[source.index('static float temp;'):source.index('static bool main_ok =')]
+temperature_fixture += source[source.index('#ifndef SENSOR_TCAL_TEMP_FILTER_TAU_MS'):
+                              source.index('\n#endif', source.index('static int64_t sensor_tcal_temp_filter_last_ms'))]
+temperature_fixture += '\n#if CONFIG_SENSOR_TCAL_HEATED\n'
+temperature_fixture += extract_block((ROOT / 'src/sensor/calibration/tcal_heated.h').read_text(),
+                                     r'enum tcal_heated_stop_reason \{', semicolon=True) + '\n'
+temperature_fixture += r'''
 static bool main_ok=true, main_suspended, power_ready=true, ota_active, suppressed, core_ready;
 static int off_error;
-static float sensor_tcal_temp_raw, sensor_tcal_temp;
 static bool heater_power_ready(void) {return power_ready;}
 static bool esb_ota_is_active(void) {return ota_active;}
 static bool connection_get_ota_suppressed(void) {return suppressed;}
@@ -611,8 +630,19 @@ temperature_fixture += source[source.index('static struct k_spinlock temperature
 for name in ('sensor_get_imu_temperature_observation', 'sensor_temperature_invalidate',
              'sensor_temperature_resume', 'sensor_temperature_read_epoch', 'sensor_temperature_publish'):
     temperature_fixture += function(name) + '\n'
+temperature_fixture += '#endif\n' + function('sensor_loop_read_temperature') + '\n'
 temperature_fixture += r'''
+static sensor_loop_frame_t frame;
+static void poll_temp(uint32_t at) {
+    now_ms=at;
+#if CONFIG_SENSOR_TCAL_HEATED
+    sensor_loop_read_temperature(&frame,sensor_temperature_read_epoch(),at-2);
+#else
+    sensor_loop_read_temperature(&frame);
+#endif
+}
 int main(void) {
+#if CONFIG_SENSOR_TCAL_HEATED
     struct sensor_temperature_observation sample={0};
     assert(sensor_get_imu_temperature_observation(NULL,2000)==-EINVAL);
     assert(sensor_get_imu_temperature_observation(&sample,-1)==-EINVAL);
@@ -657,6 +687,44 @@ int main(void) {
     assert(sensor_temperature_invalidate()==-ETIMEDOUT);
     assert(sensor_get_imu_temperature_observation(&sample,2000)==-EAGAIN);
     puts("PASS actual temperature observation freshness, sequence, lifecycle and off-error contracts");
+    off_error=0;
+    sensor_temperature_resume();
+#endif
+    poll_temp(3000);
+    assert(reads==1 && reported_temp==25);
+    poll_temp(3039);
+    assert(reads==1 && last_temp_time==3000 && frame.raw_collect_temp_c==25);
+#if CONFIG_SENSOR_USE_TCAL
+    assert(sensor_tcal_temp_filter_last_ms==3000);
+#endif
+#if CONFIG_SENSOR_TCAL_HEATED
+    assert(safety_checks==2 && sensor_get_imu_temperature_observation(&sample,2000)==0);
+    assert(sample.sequence==4 && sample.sampled_at_ms==2998);
+#endif
+    poll_temp(3040);
+    assert(reads==2 && last_temp_time==3040);
+#if CONFIG_SENSOR_USE_TCAL
+    assert(sensor_tcal_temp_filter_last_ms==3040);
+#endif
+#if CONFIG_SENSOR_TCAL_HEATED
+    busy=true;
+    poll_temp(3046);
+    assert(reads==3 && sensor_get_imu_temperature_observation(&sample,2000)==0);
+    assert(sample.sequence==6 && sample.sampled_at_ms==3044 && sample.raw_c==27);
+    busy=false;
+    assert(sensor_temperature_invalidate()==0);
+    sensor_temperature_resume();
+    poll_temp(3052);
+    assert(reads==4 && sensor_get_imu_temperature_observation(&sample,2000)==0);
+    assert(sample.sequence==7 && sample.sampled_at_ms==3050 && sample.filtered_c==28);
+#endif
+    imu.temp_reg_read=false;
+    unsigned before=reads;
+    poll_temp(3058);
+    poll_temp(3064);
+    assert(reads==before+2 && last_temp_time==3064);
+    printf("PASS register temperature cadence and FIFO sampling (tcal=%d heated=%d)\n",
+           CONFIG_SENSOR_USE_TCAL, CONFIG_SENSOR_TCAL_HEATED);
 }
 '''
 with tempfile.TemporaryDirectory(prefix='sensor-temperature-') as tmp:
@@ -668,9 +736,11 @@ with tempfile.TemporaryDirectory(prefix='sensor-temperature-') as tmp:
     c.write_text('#include <math.h>\n#include "leaves.h"\n' + temperature_fixture +
                  '\n' + function('v_finite', (ROOT / 'src/util.c').read_text()) + '\n')
     binary = tmp / 'temperature'
-    subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
-        '-std=gnu11', '-O2', '-ffast-math', '-g', '-Wall', '-Wextra',
-        '-DCONFIG_CONNECTION_RAW_COLLECTION=1', '-DCONFIG_SENSOR_USE_MAGNETOMETER=1',
-        '-Wno-unused-function', '-Wno-unused-variable', '-I', str(tmp),
-        '-I', str(ROOT / 'src'), str(c), '-lm', '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    for tcal, heated in ((0, 0), (1, 0), (1, 1)):
+        subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
+            '-std=gnu11', '-O2', '-ffast-math', '-g', '-Wall', '-Wextra',
+            '-DCONFIG_CONNECTION_RAW_COLLECTION=1', '-DCONFIG_SENSOR_USE_MAGNETOMETER=1',
+            f'-DCONFIG_SENSOR_USE_TCAL={tcal}', f'-DCONFIG_SENSOR_TCAL_HEATED={heated}',
+            '-Wno-unused-function', '-Wno-unused-variable', '-I', str(tmp),
+            '-I', str(ROOT / 'src'), str(c), '-lm', '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)

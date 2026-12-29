@@ -321,8 +321,13 @@ static bool configure_system_off(bool allow_imu_failure)
 	sensor_calibration_prepare_power_down();
 	led_shutdown();
 	led_quiesce(); /* Final physical ownership, never an animation wait. */
+#if DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, clk_gpios) || DT_NODE_HAS_PROP(DT_NODELABEL(pwmclock), pwms)
 	float actual_clock_rate;
-	set_sensor_clock(false, 0, &actual_clock_rate);
+	int clock_err = set_sensor_clock(false, 0, &actual_clock_rate);
+	if (clock_err && clock_err != -ENOTSUP && clock_err != -ENOENT) {
+		LOG_WRN("Failed to disable sensor clock: %d", clock_err);
+	}
+#endif
 	// Configure interrupts
 	configure_sense_pins();
 	return true;
