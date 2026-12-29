@@ -82,7 +82,7 @@ def raw_source():
         "connection_align_mag_body", "connection_align_mag_BAinv_body"))
     parts.append("#endif")
     names = (
-        "connection_raw_collection_active", "connection_schedule_calibration",
+        "connection_get_id", "connection_raw_collection_active", "connection_schedule_calibration",
         "connection_capture_calibration_snapshot", "connection_request_raw_metadata",
         "connection_feedback_maintenance_update", "connection_reset_raw_collection",
         "connection_set_data_collection", "connection_get_data_collection",

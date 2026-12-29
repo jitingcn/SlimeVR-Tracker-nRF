@@ -158,7 +158,7 @@ commands.append("static void host_receiver_restart_body(unsigned *detections, un
 collection = []
 if connection.has(r"^(?:static\s+)?K_MUTEX_DEFINE\s*\(\s*raw_collection_lock\s*\)\s*;"):
     collection.append(declaration(connection, "raw_collection_lock"))
-for name in ("connection_raw_collection_active", "connection_feedback_maintenance_update",
+for name in ("connection_get_id", "connection_raw_collection_active", "connection_feedback_maintenance_update",
              "connection_reset_raw_collection", "connection_get_raw_collection_session",
              "connection_set_data_collection", "connection_get_data_collection",
              "connection_set_data_collection_batch", "connection_get_data_collection_batch",
@@ -277,6 +277,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-radio-sessions-") as directory:
         ota_suppression,
         connection_function(connection, "ping_build"),
         connection_function(connection, "connection_service_ping"),
+        connection_function(connection, "connection_raw_check_timeout"),
         connection_function(connection, "connection_thread"),
     ))
     (temporary / "suppression.inc").write_text(ota_suppression)

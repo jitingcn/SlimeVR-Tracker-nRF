@@ -91,7 +91,6 @@ static bool esb_channel_search_poll(bool suppressed) { search_calls++; return se
 uint32_t get_ping_interval_ms(void) { return ping_interval_ms; }
 static bool tdma_ping_wake_delay_ms(uint32_t *delay) { *delay = force_ping ? 0 : 10; return true; }
 static uint32_t ping_server_phase_delay_ms(uint32_t interval) { return 0; }
-uint8_t connection_get_id(void) { return tracker_id; }
 static uint8_t esb_get_ping_ack_flag(void) { return 0; }
 static void esb_get_ping_request_data(uint8_t *data) {}
 static int esb_write_maintenance(uint8_t *data) { (void)data; return -EAGAIN; }

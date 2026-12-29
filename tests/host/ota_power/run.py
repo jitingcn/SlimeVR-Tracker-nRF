@@ -120,7 +120,7 @@ parts.append(extract_declaration_from_files(connection, "raw_collection_lock"))
 parts.extend(connection_function(connection, name) for name in (
     "connection_raw_collection_active", "connection_reset_raw_collection",
     "connection_set_data_collection", "connection_set_data_collection_batch",
-    "connection_stop_raw_collection"))
+    "connection_stop_raw_collection", "connection_raw_check_timeout"))
 parts.append("#else")
 parts.append(extract_match(ota, r"^union\s+raw_ota_scratch\s+raw_ota_scratch\s*;"))
 parts.append("uint8_t raw_ota_scratch_owner;\n#endif")
