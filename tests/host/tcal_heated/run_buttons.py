@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 
 from run import ROOT, HERE, build_harness
-from c_extract import extract_declaration_from_files, system_sources
+from c_extract import extract_declaration_from_files, extract_define_from_files, system_sources
 from system_extract import system_function
 
 
@@ -16,6 +16,7 @@ def main():
         "heated_button_ready", "heated_button_handled", "heated_button_level", "heated_button_changed_at",
     )
     production = "\n".join((
+        extract_define_from_files(system, "HEATED_BUTTON_EXISTS"),
         "#if HEATED_BUTTON_EXISTS",
         *(extract_declaration_from_files(system, name) for name in declarations),
         system_function(system, "heated_button_interrupt"),

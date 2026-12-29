@@ -141,11 +141,13 @@ static void k_msleep(int milliseconds);
 static uint32_t k_event_wait_safe(uint32_t *events, uint32_t mask, bool reset, k_timeout_t deadline);
 #if USB_DEVICE_ENABLED
 static bool usb_configured;
+static bool button_status_at_usb_start;
 static uint32_t usb_serviced[16];
 static unsigned usb_calls;
 static int64_t usb_ctrl_step(void)
 {
 	assert(!watchdog_idle && usb_calls < sizeof(usb_serviced) / sizeof(usb_serviced[0]));
+	if (!usb_calls) button_status_at_usb_start = button_status;
 	usb_serviced[usb_calls++] = host_now_ms;
 	if (!usb_configured) return 0;
 	return host_now_ms < 600 ? 600 : host_now_ms + 1000;
@@ -269,6 +271,10 @@ static void reset_case(enum led_capability capability)
 	irq_depth = 0; irq_deferred = NULL;
 	button_held_from_init = button_wait_release = physical_pressed = ota_busy = button_status = false;
 	control_events = 0;
+#if USB_DEVICE_ENABLED
+	usb_calls = 0;
+	usb_configured = false;
+#endif
 	idle_waits = 0;
 	watchdog_idle = false;
 	host_vbus_present = false; host_reset_reason = 0;
@@ -743,6 +749,15 @@ static void startup_pairing_actions(void)
 }
 
 #if USB_DEVICE_ENABLED
+static void usb_before_coincident_button_deadline(void)
+{
+	reset_case(LED_CAP_RGB_PWM);
+	add_action(449, EDGE, true); /* The 51 ms debounce expires at USB startup. */
+	run_button(501);
+	assert(usb_calls == 1 && usb_serviced[0] == 500);
+	assert(!button_status_at_usb_start && button_status);
+}
+
 static void usb_during_hold_and_exit(void)
 {
 	reset_case(LED_CAP_RGB_PWM);
@@ -767,6 +782,7 @@ static void usb_during_hold_and_exit(void)
 int main(void)
 {
 #if USB_DEVICE_ENABLED
+	usb_before_coincident_button_deadline();
 	usb_during_hold_and_exit();
 	puts("USB deadlines, lifecycle wakeups during hold and exit, and watchdog idle/resume passed");
 #else
