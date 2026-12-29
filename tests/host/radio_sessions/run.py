@@ -101,15 +101,17 @@ for name in ("tx_success_count", "tx_failed_count", "last_log_time"):
     tx_failures += "\n" + extract_match(handler, rf"^\tstatic uint32_t {name}\b[^;]*;")
 tx_failures += "\nstatic void host_tx_event(struct esb_evt const *event) {\n"
 tx_failures += extract_match(events, r"(?s)\A.*?(?=^\tcase ESB_EVENT_RX_RECEIVED:)") + "\n}\n}\n"
-commands = [constants, extract_typedef_from_files(esb, "esb_remote_cmd_fn"),
+commands = [constants, extract_from_files(esb, r"^struct esb_remote_args \{", True),
+            extract_typedef_from_files(esb, "esb_remote_cmd_fn"),
             extract_from_files(esb, r"^struct esb_remote_cmd \{", True)]
 commands.extend(declaration(esb, name) for name in (
-    "executing_sens_auto_axis", "executing_sens_auto_revolutions",
-    "remote_command_rejected", "remote_command_generation", "executing_shutdown_generation",
+    "remote_command_rejected", "remote_command_generation",
     "shutdown_feedback_generation", "shutdown_accepted_event",
 ))
 commands.append(define(esb, "ESB_CLOCK_IDLE_STOP_MS"))
 commands.append(function(esb, "esb_signal_wake"))
+commands.extend(("#if defined(CONFIG_SOC_SERIES_NRF54L)", function(esb, "esb_clock_ready"),
+                 function(esb, "esb_clock_started_locked"), "#endif"))
 commands.append("#if defined(CONFIG_CONNECTION_RELAY)\n" + function(esb, "esb_presence_eligible_locked") + "\n#endif")
 commands.append(wom_state)
 commands.append(function(esb, "esb_remote_command_supported"))
@@ -120,15 +122,18 @@ registry = declaration(esb, "esb_remote_cmds")
 actual_handlers = ("esb_remote_cmd_shutdown", "esb_remote_cmd_data_collect_refuse_private",
                    "esb_remote_cmd_data_collect_on", "esb_remote_cmd_data_collect_batch_on", "esb_remote_cmd_data_collect_batch_off", "esb_remote_cmd_tcal_heated_start", "esb_remote_cmd_set_channel", "esb_remote_cmd_ota_query_info", "esb_remote_cmd_ota_abort", "esb_remote_cmd_ota_suppress")
 actual_handlers += ("esb_remote_cmd_reset_bat", "esb_remote_cmd_tdma_on", "esb_remote_cmd_tdma_off",
-                    "esb_remote_cmd_sens_auto")
+                    "esb_remote_cmd_sens_auto", "esb_remote_cmd_sens_set",
+                    "esb_remote_cmd_test_mode_on", "esb_remote_cmd_test_mode_off")
 for name in actual_handlers:
     commands.append(function(esb, name))
+stub_handler = "static void %s(const struct esb_remote_args *args) { (void)args; }"
 for name in sorted(set(re.findall(r", (esb_remote_cmd_\w+)\}", registry)) - set(actual_handlers)):
-    commands.append(f"static void {name}(void) {{ }}")
+    commands.append(stub_handler % name)
 commands.append(function((SRC / "system/system.c").read_text(), "sys_command_shutdown"))
 commands.insert(0, function((SRC / "system/system.c").read_text(), "sys_command_shutdown_request"))
 owner = function(esb, "esb_thread")
-commands += [registry, function(esb, "esb_remote_command_execute"),
+commands += [registry, extract_from_files(esb, r"^const char \*esb_remote_cmd_name\([^;{]*\)\s*\{"),
+             function(esb, "esb_remote_command_execute"),
              function(esb, "esb_ping_timeout"), function(esb, "esb_remote_deadline_locked"),
              function(esb, "esb_remote_process"), function(esb, "esb_idle_wait_ms"), owner]
 # Exercise the production control-admission tail after PONG validation.
@@ -173,8 +178,9 @@ channels = constants + "\n" + declaration(esb, "ESB_ALLOWED_CHANNELS")
 channels += "\n#define ESB_ALLOWED_CHANNELS_COUNT (sizeof(ESB_ALLOWED_CHANNELS))\n"
 channels += "\n" + re.search(r"^#define TDMA_SLOT_UNASSIGNED[^\n]*",
                               (SOURCE / "connection/tdma.h").read_text(), re.MULTILINE)[0] + "\n"
-channels += (declaration(esb, "tx_clock_users") if esb.has(r"^static atomic_t tx_clock_users\b")
-             else "static atomic_t tx_clock_users;") + "\n"
+channels += declaration(esb, "tx_clock_users") + "\n"
+channels += function(esb, "esb_tx_clock_in_use") + "\n"
+channels += function(esb, "esb_clock_ready") + "\n"
 channels += "\n".join(declaration(esb, name) for name in (
     "esb_radio_lock", "radio_channel", "own_pong_time", "own_pong_seen", "receiver_heard_time",
     "receiver_heard_seen", "relayed_confirm_seen", "layout_stale", "own_trailer", "own_trailer_valid",
@@ -360,7 +366,7 @@ int main(void) {
         }
         matrix_parts = list(commands)
         for name in sorted(actual - set(actual_handlers)):
-            stub = f"static void {name}(void) {{ }}"
+            stub = stub_handler % name
             guard = "CONFIG_SENSOR_USE_MAGNETOMETER" if "_mag_" in name else "CONFIG_CONNECTION_RAW_COLLECTION"
             body = function(esb, name)
             if name != "esb_remote_cmd_ping":

@@ -122,13 +122,6 @@ static int esb_write_clocked(uint8_t *data, bool no_ack, size_t length, bool str
     radio_payload_queued = true;
     return -ENODATA;
 }
-extern bool clock_status;
-static void clock_init_external(void)
-{
-    zassert_equal(k_thread_priority_get(k_current_get()), CLOCK_INIT_THREAD_PRIORITY);
-    lf_initialized = true;
-    if (!clock_status) { lf_started_without_hf = true; }
-}
 static struct onoff_manager *z_nrf_clock_control_get_onoff(int subsystem)
 {
     ARG_UNUSED(subsystem);
@@ -165,6 +158,12 @@ static int observed_request(struct onoff_manager *mgr, struct onoff_client *clie
 #define onoff_request observed_request
 #include "tracker_clock.inc"
 #undef onoff_request
+static void clock_init_external(void)
+{
+    zassert_equal(k_thread_priority_get(k_current_get()), CLOCK_INIT_THREAD_PRIORITY);
+    lf_initialized = true;
+    if (!esb_clock_ready()) { lf_started_without_hf = true; }
+}
 static int esb_send_pair_step(int step)
 {
     pairing_send_attempted = true;

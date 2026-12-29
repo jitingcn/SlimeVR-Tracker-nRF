@@ -17,6 +17,7 @@ ROOT=Path(os.environ.get("SOURCE_ROOT", HERE.parents[2]))
 sys.path.insert(0,str(HERE.parent/"harness/python"))
 from c_extract import esb_sources, extract_block, extract_from_files
 source=esb_sources(ROOT)
+clock_ready=extract_from_files(source,r'^bool esb_clock_ready\(void\)\s*\{')
 claim=extract_from_files(source,r'^static int esb_air_claim\([^;{]*\)\s*\{')
 guarded=extract_from_files(source,r'^static int esb_submit_guarded\([^;{]*\)\s*\{')
 writer=extract_from_files(source,r'^int esb_write_relay\([^;{]*\)\s*\{')
@@ -175,7 +176,7 @@ int main(int argc,char **argv){
 '''
 with tempfile.TemporaryDirectory(prefix="relay-submit-",dir="/tmp") as tmp:
     path=Path(tmp)/"submission.c"
-    path.write_text('\n'.join((quiet_defines, PREFIX, quiet, maintenance_grant, claim, guarded, writer, maintenance, CASES)))
+    path.write_text('\n'.join((quiet_defines, PREFIX, quiet, maintenance_grant, claim, guarded, clock_ready, writer, maintenance, CASES)))
     binary=Path(tmp)/"submission"
     subprocess.run(shlex.split(os.environ.get("CC","cc"))+[
         "-std=c11","-Wall","-Wextra","-Werror","-Wno-unused-function",

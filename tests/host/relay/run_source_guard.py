@@ -12,7 +12,7 @@ sys.path.insert(0, str(HERE.parent / 'harness/python'))
 from c_extract import esb_sources, extract_from_files
 source = esb_sources(ROOT)
 functions = '\n'.join(extract_from_files(source, rf'^(?:void|bool|int) {name}\([^;{{]*\)\s*\{{')
-                      for name in ('esb_source_end', 'esb_source_begin', 'esb_source_write'))
+                      for name in ('esb_clock_ready', 'esb_source_end', 'esb_source_begin', 'esb_source_write'))
 prefix = r'''
 #include <assert.h>
 #include <stdbool.h>

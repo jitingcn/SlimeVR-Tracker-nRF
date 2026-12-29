@@ -332,7 +332,7 @@ static void start_discovery(void) {
 /* Model the production stop guard; the native clock tests exercise the real
  * onoff manager and ISR path. */
 static void clocks_stop(void) {
-    if (atomic_get(&tx_clock_users) == 0) clock_status = false;
+    if (!esb_tx_clock_in_use()) clock_status = false;
 }
 static void packet_crc(void) {
     rx_payload.data[12] = crc8_ccitt(7, rx_payload.data, 12);

@@ -81,7 +81,7 @@ static void command(uint8_t flag, bool supported, uint8_t event_kind)
         assert(esb_get_ping_ack_flag() == flag);
     }
     if (!supported) {
-        int status = esb_remote_command_execute(flag);
+        int status = esb_remote_command_execute(flag, &(const struct esb_remote_args){0});
         assert(status == -ENOTSUP);
         if (getenv("CAPABILITY_SMOKE")) printf("remote_execute raw=%d mag=%d command=0x%02x result=%d\n",
             CONFIG_CONNECTION_RAW_COLLECTION, CONFIG_SENSOR_USE_MAGNETOMETER, flag, status);
@@ -165,7 +165,7 @@ int main(void)
     batch_result = 0;
     remote_command_rejected = false;
     received_remote_command = acked_remote_command = ESB_PONG_FLAG_NORMAL;
-    int identify_result = esb_remote_command_execute(ESB_PONG_FLAG_PING);
+    int identify_result = esb_remote_command_execute(ESB_PONG_FLAG_PING, &(const struct esb_remote_args){0});
     assert(identify_result == 0 && led_test_events[LED_IDENTIFY] == 1);
     if (getenv("CAPABILITY_SMOKE")) printf("remote_execute raw=%d mag=%d command=0x%02x result=%d identify=%u\n",
         CONFIG_CONNECTION_RAW_COLLECTION, CONFIG_SENSOR_USE_MAGNETOMETER,

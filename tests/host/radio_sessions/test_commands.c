@@ -47,20 +47,21 @@ static void tracker_events_notify(void) { event_notifications++; }
 #define WDT_CHANNEL_ESB 1
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 #define LOG_DBG(...) ((void)0)
-#define LOG_INF(...) ((void)0)
+static void host_info(const char *format, ...) {}
+#define LOG_INF(...) host_info(__VA_ARGS__)
 #define LOG_WRN(...) host_warning(__VA_ARGS__)
 #define LOG_ERR(...) ((void)0)
 static uint8_t received_remote_command, acked_remote_command;
-static uint16_t received_test_rate_tps, executing_test_rate_tps, acked_test_rate_tps;
-static uint8_t received_batch_rate_hz, executing_batch_rate_hz, acked_batch_rate_hz;
+static uint32_t received_test_rate_tps;
+static uint16_t acked_test_rate_tps;
+static uint8_t received_batch_rate_hz, acked_batch_rate_hz;
 static uint8_t received_metadata_mask, received_metadata_chunk, received_sens_auto_axis;
 static uint16_t received_metadata_token, received_sens_auto_revolutions;
 static bool metadata_echo_pending;
-static uint32_t received_channel_value;
-static uint32_t executing_channel_value, applied_channel;
+static uint32_t received_channel_value, applied_channel;
 static unsigned channel_calls;
 static int channel_control_set(int channel) { applied_channel = channel; ++channel_calls; return 0; }
-static int16_t received_sens_cdeg[3], executing_sens_cdeg[3];
+static int16_t received_sens_cdeg[3];
 static struct esb_payload { uint8_t data[13], length; } rx_payload = {.length = 13};
 static uint16_t sys_get_be16(const uint8_t *p) { return ((uint16_t)p[0] << 8) | p[1]; }
 static uint32_t sys_get_be32(const uint8_t *p)
@@ -236,7 +237,19 @@ static int sys_request_WOM_now(void)
     ++wom_enter_calls;
     return wom_enter_error;
 }
-static uint16_t test_mode_get_target_tps(void) { return 250; }
+static uint16_t target_tps = 250;
+static uint16_t test_mode_get_target_tps(void) { return target_tps; }
+static void test_mode_set_target_tps(uint16_t tps) { assert(!irq_depth); target_tps = tps; }
+static void test_mode_user_set(bool enable) { ++test_mode_changes; }
+static uint16_t test_mode_effective_tps(void) { return target_tps; }
+static uint16_t tdma_frame_ticks_get(void) { return 32; }
+static float applied_sensitivity[3];
+static int sensor_calibration_set_sensitivity(const float degrees[3])
+{
+    assert(!irq_depth);
+    memcpy(applied_sensitivity, degrees, sizeof(applied_sensitivity));
+    return 0;
+}
 static uint16_t connection_get_data_collection_batch_rate(void) { return 100; }
 static void esb_wom_receive(uint16_t minutes, uint16_t token);
 static void esb_wom_reset(void);
@@ -312,9 +325,11 @@ static void run_shutdown(unsigned rejected)
 {
     feeds = registrations = shutdown_calls = 0;
     reject_count = rejected;
-    acked_remote_command = ESB_PONG_FLAG_NORMAL;
-    received_remote_command = ESB_PONG_FLAG_SHUTDOWN;
-    remote_command_receive_time = now_ms - 100;
+    receive_control(ESB_PONG_FLAG_NORMAL);
+    uint32_t before = led_test_identity;
+    receive_control(ESB_PONG_FLAG_SHUTDOWN);
+    assert(led_test_identity == before);
+    now_ms += 100;
     int64_t start = now_ms;
     if (setjmp(thread_stop) == 0) {
         esb_thread();
@@ -322,6 +337,8 @@ static void run_shutdown(unsigned rejected)
     }
     assert(registrations == 1 && feeds == stop_after);
     assert(shutdown_calls == rejected + 1);
+    assert(shutdown_feedback_generation == remote_command_generation);
+    assert(led_test_identity == before + 3);
     assert(acked_remote_command == ESB_PONG_FLAG_SHUTDOWN);
     assert(now_ms - start > 10000);
 }
@@ -670,8 +687,10 @@ static void test_owner_deadlines(void)
     assert(!ping_pending && ping_failures == 1);
     ping_failures = 0;
 
+    unsigned key = irq_lock();
     clock_status = true;
-    last_tx_time = now_ms;
+    esb_clock_started_locked();
+    irq_unlock(key);
     assert(esb_idle_wait_ms(0) == 3001);
     now_ms += 3001;
     busy = true;
@@ -743,10 +762,11 @@ int main(void)
 #ifndef HOST_CAPABILITY_MATRIX
     test_owner_deadlines();
 #endif
+    const struct esb_remote_args args = {0};
     tdma_command_result = -EBUSY;
-    assert(esb_remote_command_execute(ESB_PONG_FLAG_TDMA_OFF) == -EBUSY && !tdma_command_on);
+    assert(esb_remote_command_execute(ESB_PONG_FLAG_TDMA_OFF, &args) == -EBUSY && !tdma_command_on);
     tdma_command_result = 0;
-    assert(esb_remote_command_execute(ESB_PONG_FLAG_TDMA_ON) == 0 && tdma_command_on);
+    assert(esb_remote_command_execute(ESB_PONG_FLAG_TDMA_ON, &args) == 0 && tdma_command_on);
     run_shutdown(0);
     run_shutdown(3);
     /* Terminal rate refusal is consumed, but must not prevent an explicit OFF. */
@@ -920,5 +940,21 @@ int main(void)
     receive_control(ESB_PONG_FLAG_NORMAL);
     test_wom_transactions();
     test_wom_enter();
+
+    receive_control(ESB_PONG_FLAG_NORMAL);
+    receive_control(ESB_PONG_FLAG_SENS_SET);
+    memcpy(received_sens_cdeg, (int16_t[]){-125, 50, 375}, sizeof(received_sens_cdeg));
+    now_ms += 100;
+    esb_remote_process();
+    assert(acked_remote_command == ESB_PONG_FLAG_SENS_SET);
+    assert(applied_sensitivity[0] == -1.25f && applied_sensitivity[1] == 0.5f && applied_sensitivity[2] == 3.75f);
+    receive_control(ESB_PONG_FLAG_NORMAL);
+    rx_payload.data[8] = 1;
+    rx_payload.data[9] = 44;
+    receive_control(ESB_PONG_FLAG_TEST_MODE_ON);
+    now_ms += 100;
+    esb_remote_process();
+    assert(test_mode_changes == 1 && target_tps == 300);
+    assert(acked_remote_command == ESB_PONG_FLAG_TEST_MODE_ON && acked_test_rate_tps == 300);
     return 0;
 }

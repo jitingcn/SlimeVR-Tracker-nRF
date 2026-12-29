@@ -14,7 +14,7 @@ from c_extract import esb_sources, extract_block, extract_from_files
 
 def fn(s, name):
     extract = extract_block if isinstance(s, str) else extract_from_files
-    return extract(s, rf'^(?:static )?(?:int|void) {name}\([^;{{]*\)\s*\{{')
+    return extract(s, rf'^(?:static )?(?:int|void|bool) {name}\([^;{{]*\)\s*\{{')
 
 esb = esb_sources(ROOT)
 conn = (ROOT/'src/connection/connection.c').read_text()
@@ -132,7 +132,9 @@ int main(int argc,char**argv){
 '''.replace('CLOCK_GATE', clock_gate)
 with tempfile.TemporaryDirectory(prefix='review3-') as tmp:
     c=Path(tmp)/'test.c'; binary=Path(tmp)/'test'
-    c.write_text(constants+prefix+fn(esb,'clocks_stop')+fn(esb,'esb_release_tx_clock')+fn(esb,'esb_relay_clock')+boot_info+send+query+service+cases)
+    clocks = '\n'.join(fn(esb, name) for name in (
+        'esb_clock_ready', 'esb_tx_clock_in_use', 'clocks_stop', 'esb_release_tx_clock', 'esb_relay_clock'))
+    c.write_text(constants+prefix+clocks+boot_info+send+query+service+cases)
     subprocess.run(shlex.split(os.environ.get('CC','cc'))+['-I',str(ROOT/'src'),'-std=c11','-Wall','-Wextra','-Werror','-Wno-unused-variable','-Wno-unused-function','-Wno-pointer-to-int-cast','-O1','-g','-fsanitize=address,undefined',str(c),'-o',str(binary)],check=True)
     for case in sys.argv[1:] or ('query','clock'):
         subprocess.run([str(binary),case],check=True)

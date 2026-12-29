@@ -112,6 +112,7 @@ static void boot_case(enum hf_mode mode, bool disabled, bool shutdown, bool main
     assert(requests == requested && !mutex_depth && !irq_depth);
     assert(cancels == (requested && mode >= TIMEOUT_HF));
     assert(clock_status == ready && refs == (ready || mode == FAILED_RELEASE_HF));
+    assert(esb_clock_ready() == ready);
     bool switched = !shutdown && (CONFIG_CLOCK_USE_LFXO || ready);
     assert(esb_lfclk_switched_calls == switched);
     assert(clock_model.active == (!switched ? NRF_CLOCK_LFCLK_RC :

@@ -67,7 +67,7 @@ struct esb_payload {
 	uint8_t pipe, noack, length, data[64];
 };
 static bool esb_initialized = true, server_time_synced, radio_user_disabled;
-extern bool clock_status;
+bool esb_clock_ready(void);
 static int esb_conn_state = 1;
 static uint8_t tracker_id = 2, ping_counter = 7, ping_ctr_sent;
 static bool ping_pending;
@@ -297,7 +297,7 @@ static int esb_write_payload(const struct esb_payload *payload)
 static void esb_start_queued_tx(void)
 {
 	if (check_tx_clock) {
-		assert(clock_status);
+		assert(esb_clock_ready());
 	}
 	if (check_ping_window) {
 		assert(now_ms % 10 == 0);
@@ -358,10 +358,10 @@ static void reset(void)
 	idle = true;
 	clock_start_error = 0;
 	clocks_stop();
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 	assert(clocks_init() == 0);
 	assert(clocks_start() == 0);
-	assert(clock_status);
+	assert(esb_clock_ready());
 	clock_releases = 0;
 	now_ms = 1000;
 	finish_during_wait = false;
@@ -381,7 +381,7 @@ static void reset(void)
 static void cold_clock(void)
 {
 	clocks_stop();
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 }
 static void assert_original(unsigned index, const uint8_t *data, size_t length, bool noack)
 {
@@ -402,12 +402,12 @@ static void clock_lifetime(void)
 
 	assert(err == 0);
 	assert(queued_count == 1);
-	assert(clock_status);
+	assert(esb_clock_ready());
 
 	idle = true;
 	host_tx_success();
 
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 	assert(clock_releases == 1);
 	puts("clock lifetime: prior TX completion cannot disable a waiting successor");
 
@@ -419,11 +419,11 @@ static void clock_lifetime(void)
 	err = esb_write(mag, true, sizeof(mag));
 	assert(err == 0);
 	assert(queued_count == 1);
-	assert(clock_status);
+	assert(esb_clock_ready());
 	assert(clock_releases == 1);
 	idle = true;
 	host_tx_success();
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 	assert(clock_releases == 2);
 
 	/* Pre-sleep deferral on cold clock returns -EAGAIN without starting HFXO. */
@@ -434,7 +434,7 @@ static void clock_lifetime(void)
 	deny_presleep = true;
 	err = esb_write(mag, true, sizeof(mag));
 	assert(err == -EAGAIN);
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 	assert(clock_releases == releases);
 	assert(queued_count == 0);
 	puts("deferred HFXO: pre-sleep drops prior clock and skips cold start on defer");
@@ -454,7 +454,7 @@ static void cold_ping(void)
 
 	assert(err == 0);
 	assert(queued_count == 1);
-	assert(clock_status);
+	assert(esb_clock_ready());
 	puts("cold PING: HFXO startup precedes guarded admission");
 }
 
@@ -468,7 +468,7 @@ static void deferred_data_releases_clock(void)
 	int err = esb_write(mag, true, sizeof(mag));
 
 	assert(err == -EAGAIN);
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 	assert(queued_count == 0);
 }
 
@@ -482,13 +482,13 @@ static void deferred_ping_keeps_clock_warm(void)
 	int err = host_send_ping(ping, false);
 
 	assert(err == -EAGAIN);
-	assert(clock_status);
+	assert(esb_clock_ready());
 	assert(queued_count == 0);
 
 	err = host_send_ping(ping, false);
 
 	assert(err == -EAGAIN);
-	assert(clock_status);
+	assert(esb_clock_ready());
 	assert(queued_count == 0);
 
 	deny_admission = false;
@@ -498,12 +498,12 @@ static void deferred_ping_keeps_clock_warm(void)
 
 	assert(err == 0);
 	assert(queued_count == 1);
-	assert(clock_status);
+	assert(esb_clock_ready());
 
 	idle = true;
 	host_tx_success();
 
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 }
 
 static void deferred_ping_allows_explicit_clock_stop(void)
@@ -517,7 +517,7 @@ static void deferred_ping_allows_explicit_clock_stop(void)
 	clocks_stop();
 
 	assert(err == -EAGAIN);
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 	assert(queued_count == 0);
 }
 
@@ -531,7 +531,7 @@ static void clock_start_failure_does_not_queue(void)
 	int err = esb_write(mag, true, sizeof(mag));
 
 	assert(err == -EIO);
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 	assert(queued_count == 0);
 }
 
@@ -545,7 +545,7 @@ static void inactive_radio_does_not_start_clock(void)
 	int err = host_send_ping(ping, false);
 
 	assert(err == -EACCES);
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 	assert(queued_count == 0);
 }
 
@@ -561,12 +561,12 @@ static void forced_resync_bypasses_admission(void)
 
 	assert(err == 0);
 	assert(queued_count == 1);
-	assert(clock_status);
+	assert(esb_clock_ready());
 
 	idle = true;
 	host_tx_success();
 
-	assert(!clock_status);
+	assert(!esb_clock_ready());
 }
 
 static void clock_errors(void)

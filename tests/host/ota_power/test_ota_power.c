@@ -10,12 +10,15 @@
 #include "system/power.h"
 #include "system/power_request.h"
 #include <zephyr/sys/atomic.h>
+#include "connection/esb_internal.h"
 #include "connection/tracker_event_protocol.h"
 #include "connection/relay_protocol.h"
 #define crc8_ccitt relay_crc8
 #include "connection/raw_retx.h"
 #include "system/esb_ota_flash.h"
 #include "../led_feedback_stub.h"
+
+static const struct esb_remote_args no_args = {0};
 
 static inline void log_info(const char *format, ...) { (void)format; }
 #define LOG_INF(...) log_info(__VA_ARGS__)
@@ -1559,14 +1562,14 @@ static void raw_ota_suppression(void)
 		idle_fixture();
 		start_raw(batch);
 		test_active = true;
-		esb_remote_cmd_ota_suppress();
+		esb_remote_cmd_ota_suppress(&no_args);
 		assert(!esb_ota_is_active() && connection_get_ota_suppressed());
 		assert_raw_stopped();
-		esb_remote_cmd_ota_unsuppress();
+		esb_remote_cmd_ota_unsuppress(&no_args);
 		assert(!connection_raw_collection_active() && test_active);
-		esb_remote_cmd_ota_suppress();
+		esb_remote_cmd_ota_suppress(&no_args);
 		assert(test_active);
-		esb_remote_cmd_ota_unsuppress();
+		esb_remote_cmd_ota_unsuppress(&no_args);
 		assert(test_active);
 		start_raw(batch);
 	}
@@ -1999,7 +2002,7 @@ static void tcal_sleep_policy(void)
 	/* A deliberate local/remote collection session must not require test mode. */
 	fixture(); memset(&ota, 0, sizeof(ota));
 	now_ms = (int64_t)CONFIG_CONNECTION_TIMEOUT_DELAY + CONFIG_ACTIVE_TIMEOUT_DELAY + 10000;
-	esb_remote_cmd_tcal_auto_on();
+	esb_remote_cmd_tcal_auto_on(&no_args);
 	assert(!test_mode_get());
 #if CONFIG_SENSOR_USE_TCAL
 	assert(sensor_tcal_get_auto_calibration());
@@ -2013,11 +2016,11 @@ static void tcal_sleep_policy(void)
 	assert(!shutdown_requested);
 	esb_timeout_locked(0, true);
 	assert(!shutdown_requested);
-	esb_remote_cmd_tcal_auto_off();
+	esb_remote_cmd_tcal_auto_off(&no_args);
 	assert(!sensor_tcal_get_auto_calibration() && accum_resets == 1);
 	esb_timeout_locked(connection_error_start_time, false);
 #else
-	esb_remote_cmd_tcal_auto_off();
+	esb_remote_cmd_tcal_auto_off(&no_args);
 #endif
 	assert(shutdown_requested && relay_woken); /* disabled feature / auto off restores timeout */
 	power_iteration();
@@ -2025,7 +2028,7 @@ static void tcal_sleep_policy(void)
 
 	fixture(); memset(&ota, 0, sizeof(ota));
 	now_ms = CONFIG_CONNECTION_TIMEOUT_DELAY + 1;
-	esb_remote_cmd_tcal_auto_on();
+	esb_remote_cmd_tcal_auto_on(&no_args);
 #if CONFIG_SENSOR_USE_TCAL
 	esb_timeout_locked(0, true);
 	assert(!shutdown_requested);
