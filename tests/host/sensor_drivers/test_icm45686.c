@@ -880,18 +880,46 @@ static void test_shutdown_reports_reset_write_failure(void)
 	}
 }
 
-static void test_wom_register_spacing(void)
+static void test_wom_wake(bool fast_wake)
 {
 	reset_model(false);
+	hw.ireg[0xa581] = 0xff;
 	assert(icm45_setup_WOM() != 0xff);
+	assert(hw.host[ICM45686_FIFO_CONFIG0] == 0 && hw.host[ICM45686_FIFO_CONFIG3] == 0);
+	assert(hw.host[ICM45686_INT1_CONFIG0] == 0 && hw.host[ICM45686_INT1_CONFIG1] == 0x0e);
+	assert(hw.host[ICM45686_ACCEL_CONFIG0] == 0x2b && hw.host[ICM45686_PWR_MGMT0] == 0x02);
+	assert(hw.ireg[0xa581] == 0);
+	assert(hw.host[ICM45686_TMST_WOM_CONFIG] == 0x14);
+	const struct bus_record *config = &hw.records[hw.record_count - 3];
+	assert(config[0].kind == WRITE && config[0].address == ICM45686_TMST_WOM_CONFIG);
+	assert(config[1].kind == READ && config[1].address == ICM45686_INT1_STATUS0);
+	assert(config[1].at == config[0].at + hw.latency + 100000);
+	assert(config[2].kind == WRITE && config[2].address == ICM45686_INT1_CONFIG1);
 	assert(hw.ireg[TOP(ICM45686_ACCEL_WOM_X_THR)] == 7);
 	assert(hw.ireg[TOP(ICM45686_ACCEL_WOM_Y_THR)] == 7);
 	assert(hw.ireg[TOP(ICM45686_ACCEL_WOM_Z_THR)] == 7);
+	if (!fast_wake)
+		assert(icm45_shutdown() == 0);
 	initialize();
+	assert(hw.host[ICM45686_TMST_WOM_CONFIG] == 0x20);
+	assert(hw.host[ICM45686_INT1_CONFIG1] == 0);
+	assert(hw.host[ICM45686_ACCEL_CONFIG0] == 0x08 && hw.host[ICM45686_GYRO_CONFIG0] == 0x08);
+	assert(hw.host[ICM45686_PWR_MGMT0] == 0x0f);
+	assert(hw.host[ICM45686_FIFO_CONFIG0] == 0x87 && hw.host[ICM45686_FIFO_CONFIG3] == 0x0f);
 	set_sample(0x45);
 	uint8_t out;
 	assert(read_sample(0x08, &out, 1) == 0);
 	assert(out == 0x45 && hw.go_count == 1 && !hw.busy);
+}
+
+static void test_wom_status_failure(void)
+{
+	reset_model(false);
+	hw.host[ICM45686_INT1_CONFIG1] = 0x0e;
+	fail_on(READ, ICM45686_INT1_STATUS0, 0, false);
+	assert(icm45_setup_WOM() == 0xff);
+	expect_failure_stopped();
+	assert(hw.host[ICM45686_INT1_CONFIG1] == 0);
 }
 
 static void put_be16(uint8_t *out, int16_t value)
@@ -1384,7 +1412,9 @@ int main(int argc, char **argv)
 	test_elapsed_deadline();
 	test_shutdown_recovers_failed_drain();
 	test_shutdown_reports_reset_write_failure();
-	test_wom_register_spacing();
+	test_wom_wake(false);
+	test_wom_wake(true);
+	test_wom_status_failure();
 	printf("IREG: minimum_inter_access_gap_us=%llu\n", (unsigned long long)minimum_ireg_gap);
 	puts("ICM45686 actual-driver register regressions passed");
 	return 0;

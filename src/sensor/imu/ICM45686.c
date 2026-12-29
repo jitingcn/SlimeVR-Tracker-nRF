@@ -407,7 +407,7 @@ int icm45_init(
 	}
 #endif
 
-	// sensor_init() already issued shutdown/reset before calling init.
+	// Fast WOM wake can preserve the IMU registers across system off.
 	uint8_t who_am_i = 0;
 	err = ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, 0x72, &who_am_i);
 	if (err) {
@@ -823,7 +823,7 @@ uint8_t icm45_setup_DRDY(uint16_t threshold)
 	return NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW; // active low
 }
 
-uint8_t icm45_setup_WOM(void) // TODO: check if working
+uint8_t icm45_setup_WOM(void)
 {
 	int err = 0;
 #if CONFIG_SENSOR_USE_MAGNETOMETER
@@ -833,28 +833,14 @@ uint8_t icm45_setup_WOM(void) // TODO: check if working
 	}
 #endif
 	fifo_gyro_clock.valid = false;
-	// Disable FIFO acquisition and flush before entering WOM mode.
-	err = ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM45686_FIFO_CONFIG3, 0x00);
-	if (err) {
-		goto fail;
-	}
-	err = ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM45686_FIFO_CONFIG0, 0x00);
-	if (err) {
-		goto fail;
-	}
-	uint8_t interrupts;
-	err = ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, ICM45686_INT1_STATUS0, &interrupts);
-	if (err) {
-		goto fail;
-	}
-	err = ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM45686_INT1_CONFIG0, 0x00);
+	err = icm45_disable_acquisition();
 	if (err) {
 		goto fail;
 	}
 	err = ssi_reg_write_byte(
 		SENSOR_INTERFACE_DEV_IMU,
 		ICM45686_ACCEL_CONFIG0,
-		ACCEL_UI_FS_SEL_8G << 4 | ACCEL_ODR_200Hz
+		ACCEL_UI_FS_SEL_8G << 4 | ACCEL_ODR_25Hz
 	);
 	if (err) {
 		goto fail;
@@ -865,7 +851,7 @@ uint8_t icm45_setup_WOM(void) // TODO: check if working
 	if (err) {
 		goto fail;
 	}
-	// ACCEL_LP_AVG_SEL=1x; leave the default AULP clock unchanged.
+	// 1x LP averaging assumes SMC_CONTROL_0.ACCEL_LP_CLK_SEL retains its WUOSC reset default.
 	err = icm45_bank_write_byte(ICM45686_IPREG_SYS2, ICM45686_IPREG_SYS2_REG_129, 0x00, SSI_REPORT);
 	if (err) {
 		goto fail;
@@ -876,7 +862,13 @@ uint8_t icm45_setup_WOM(void) // TODO: check if working
 	if (err) {
 		goto fail;
 	}
-	err = ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM45686_TMST_WOM_CONFIG, 0x14);
+	err = ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM45686_TMST_WOM_CONFIG, 0x14); // Three-axis AND
+	if (err) {
+		goto fail;
+	}
+	k_msleep(100);
+	uint8_t interrupts;
+	err = ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, ICM45686_INT1_STATUS0, &interrupts);
 	if (err) {
 		goto fail;
 	}

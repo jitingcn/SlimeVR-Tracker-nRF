@@ -15,7 +15,12 @@ static inline int64_t k_uptime_get(void) { return 0; }
 static inline int64_t k_uptime_ticks(void) { return 0; }
 static inline uint64_t k_ticks_to_us_near64(uint64_t ticks) { return ticks; }
 static inline void k_busy_wait(uint32_t usec) { (void)usec; }
-static inline void k_msleep(int32_t msec) { (void)msec; }
+void host_k_msleep(int32_t msec) __attribute__((weak));
+static inline void k_msleep(int32_t msec)
+{
+	if (host_k_msleep)
+		host_k_msleep(msec);
+}
 static inline void k_usleep(int32_t usec) { (void)usec; }
 
 #endif

@@ -245,42 +245,41 @@ uint16_t lsm6dso_fifo_read(uint8_t *data, uint16_t capacity_bytes)
 
 uint8_t lsm6dso_setup_WOM(void)
 {
-
-	int err = ssi_reg_write_byte(
-		SENSOR_INTERFACE_DEV_IMU,
-		LSM6DSO_CTRL1,
-		DSO_ODR_208Hz | DSO_FS_XL_2G
-	);                                                                                     // set accel ODR and FS
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_CTRL6, DSO_OP_MODE_XL_NP); // set accel perf mode
-	err |= ssi_reg_write_byte(
-		SENSOR_INTERFACE_DEV_IMU,
-		LSM6DSO_CTRL5,
-		0x80
-	); // LSM6DSO XL_ULP_EN; ST marks this bit unused on LSM6DSR/ISM330DHCX. Preserve the existing write.
-	err |= ssi_reg_write_byte(
-		SENSOR_INTERFACE_DEV_IMU,
-		LSM6DSO_CTRL8,
-		0xF4
-	); // set HPCF_XL to the lowest bandwidth, enable HP_REF_MODE (set HP_REF_MODE_XL, HP_SLOPE_XL_EN, HPCF_XL nonzero)
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_TAP_CFG0, 0x10); // set SLOPE_FDS
-	err |= ssi_reg_write_byte(
-		SENSOR_INTERFACE_DEV_IMU,
-		LSM6DSO_WAKE_UP_THS,
-		0x01
-	);            // Reset WAKE_THS_W=0 selects FS/64: 1 * (2000 mg / 64) = 31.25 mg
-	k_msleep(12); // need to wait for accel to settle
-
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_TAP_CFG2, 0x80); // enable interrupts
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_MD1_CFG, 0x20);  // route wake-up to INT1
-	err |= ssi_reg_write_byte(
-		SENSOR_INTERFACE_DEV_IMU,
-		LSM6DSO_CTRL3,
-		0x30
-	); // INT H_LACTIVE active low, PP_OD open-drain
-	if (err) {
+	uint8_t who_am_i;
+	if (ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_WHO_AM_I, &who_am_i)
+		|| (who_am_i != 0x6C && who_am_i != 0x6B)
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_CTRL2, DSO_ODR_OFF)) {
 		return 0xFF;
 	}
-	return NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW; // active low
+
+	if (who_am_i == 0x6C) {
+		// XL_ULP_EN requires both sensors off and XL_HM_MODE clear.
+		if (ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_CTRL1, DSO_ODR_OFF)
+			|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_CTRL6, 0x00)
+			|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_CTRL5, 0x80)) {
+			return 0xFF;
+		}
+	} else if (ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_CTRL6, DSO_OP_MODE_XL_NP)) {
+		return 0xFF;
+	}
+
+	if (ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_CTRL1, DSO_ODR_26Hz | DSO_FS_XL_2G)
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_CTRL8, 0xF4) // HP reference, ODR/800
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_TAP_CFG0, 0x10)
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_WAKE_UP_THS, 0x01) // FS/64 = 31.25 mg
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_CTRL3, 0x30)) { // active low, open-drain
+		return 0xFF;
+	}
+
+	k_msleep(80); // Two samples at 26 Hz.
+	uint8_t wake_src;
+	if (ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_WAKE_UP_SRC, &wake_src)
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_TAP_CFG2, 0x80)
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_MD1_CFG, 0x20)
+		|| ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSO_WAKE_UP_SRC, &wake_src)) {
+		return 0xFF;
+	}
+	return NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW;
 }
 
 #if CONFIG_SENSOR_USE_MAGNETOMETER

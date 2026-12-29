@@ -19,6 +19,8 @@ void host_bus_reset(void);
 void host_bus_fail_read(int reg);
 void host_bus_set_register(uint8_t reg, uint8_t value);
 uint8_t host_bus_register(uint8_t reg);
+size_t host_bus_read_transaction(uint8_t reg, unsigned occurrence);
+uint32_t host_bus_write_ms(size_t index);
 size_t host_bus_write_count(void);
 size_t host_bus_write_transaction(size_t index);
 uint8_t host_bus_write_reg(size_t index);
@@ -39,6 +41,15 @@ static unsigned writes_value(uint8_t reg, uint8_t value)
 	for (size_t i = 0; i < host_bus_write_count(); i++)
 		count += host_bus_write_reg(i) == reg && host_bus_write_value(i) == value;
 	return count;
+}
+
+static size_t write_index(uint8_t reg, uint8_t value)
+{
+	for (size_t i = 0; i < host_bus_write_count(); i++)
+		if (host_bus_write_reg(i) == reg && host_bus_write_value(i) == value)
+			return i;
+	assert(false);
+	return 0;
 }
 
 struct icm_case {
@@ -218,18 +229,14 @@ static void test_icm_state_isolation(void)
 	assert(fabsf(a - .002f) < 1e-7f && fabsf(g - .002f) < 1e-7f);
 }
 
-struct lsm_wom_case {
+struct wom_case {
 	const char *name;
-	int (*init)(float, float, float, float *, float *);
-	void (*update_fs)(float, float, float *, float *);
-	uint8_t (*setup_wom)(void);
-	uint8_t ctrl1, ctrl2, threshold;
-	bool selectable_threshold_scale;
-	void (*accel_read)(float *);
-	void (*gyro_read)(float *);
+	const sensor_imu_t *imu;
+	uint8_t who_am_i;
+	uint8_t intf_config1_reset;
 };
 
-static void test_lsm_sensitivity(const struct lsm_wom_case *d, float accel_range, float gyro_range)
+static void test_lsm_sensitivity(const sensor_imu_t *d, float accel_range, float gyro_range)
 {
 	float v[3];
 	host_bus_set_register(0x29, 0x40);
@@ -247,8 +254,13 @@ static float lsm_accel_range(uint8_t ctrl1)
 	return ranges_g[(ctrl1 >> 2) & 3];
 }
 
-static void test_lsm_wom(const struct lsm_wom_case *d)
+static void test_lsm_wom(const struct wom_case *chip)
 {
+	const sensor_imu_t *d = chip->imu;
+	bool dso = d == &sensor_imu_lsm6dso;
+	bool ulp = chip->who_am_i == 0x6c;
+	uint8_t ctrl1_reg = dso ? LSM6DSO_CTRL1 : LSM6DSM_CTRL1;
+	uint8_t ctrl2_reg = dso ? LSM6DSO_CTRL2 : LSM6DSM_CTRL2;
 	const float active_ranges[] = {2, 4, 8, 16};
 	for (size_t i = 0; i < sizeof(active_ranges) / sizeof(active_ranges[0]); i++) {
 		float a_range, g_range, a_period, g_period;
@@ -256,8 +268,8 @@ static void test_lsm_wom(const struct lsm_wom_case *d)
 		d->update_fs(active_ranges[i], 1000, &a_range, &g_range);
 		assert(a_range == active_ranges[i] && g_range == 1000);
 		assert(d->init(0, .0025f, .0025f, &a_period, &g_period) == 0);
-		uint8_t active_ctrl1 = host_bus_register(d->ctrl1);
-		uint8_t active_ctrl2 = host_bus_register(d->ctrl2);
+		uint8_t active_ctrl1 = host_bus_register(ctrl1_reg);
+		uint8_t active_ctrl2 = host_bus_register(ctrl2_reg);
 		assert(lsm_accel_range(active_ctrl1) == active_ranges[i]);
 		test_lsm_sensitivity(d, a_range, g_range);
 
@@ -267,14 +279,35 @@ static void test_lsm_wom(const struct lsm_wom_case *d)
 		 * WAKE_UP_DUR (0x5c) resets to zero, including DSO WAKE_THS_W.
 		 */
 		host_bus_reset();
-		assert(d->setup_wom() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
-		uint8_t ctrl1 = host_bus_register(d->ctrl1);
+		host_bus_set_register(0x0f, chip->who_am_i);
+		assert(d->setup_WOM() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
+		uint8_t ctrl1 = host_bus_register(ctrl1_reg);
 		uint8_t duration = host_bus_register(0x5c);
-		unsigned divisor = d->selectable_threshold_scale && (duration & 0x10) ? 256 : 64;
-		float threshold_mg = (host_bus_register(d->threshold) & 0x3f)
-			* lsm_accel_range(ctrl1) * 1000 / divisor;
+		unsigned divisor = dso && (duration & 0x10) ? 256 : 64;
+		float threshold_mg = (host_bus_register(0x5b) & 0x3f) * lsm_accel_range(ctrl1) * 1000 / divisor;
 		assert(threshold_mg == 31.25f);
-		assert((ctrl1 >> 4) == 5); /* ODR_XL=0101: 208 Hz, unchanged. */
+		assert(ctrl1 == 0x20 && host_bus_register(ctrl2_reg) == 0); /* 26 Hz, ±2 g, gyro off */
+		size_t gyro_off = write_index(ctrl2_reg, 0);
+		size_t mode = write_index(0x15, ulp ? 0 : 0x10);
+		size_t accel_on = write_index(ctrl1_reg, 0x20);
+		if (ulp) {
+			size_t accel_off = write_index(ctrl1_reg, 0);
+			size_t enable_ulp = write_index(LSM6DSO_CTRL5, 0x80);
+			assert(gyro_off < accel_off && accel_off < mode && mode < enable_ulp && enable_ulp < accel_on);
+		} else {
+			assert(gyro_off < mode && mode < accel_on);
+			assert(writes_value(LSM6DSO_CTRL5, 0x80) == 0);
+		}
+		assert(host_bus_register(0x17) == (dso ? 0xf4 : 0x74));
+		size_t filter = write_index(dso ? LSM6DSO_TAP_CFG0 : LSM6DSM_TAP_CFG, 0x10);
+		size_t pin = write_index(0x12, 0x30);
+		size_t enable = write_index(0x58, dso ? 0x80 : 0x90);
+		size_t route = write_index(0x5e, 0x20);
+		assert(pin < enable && enable < route && filter < enable);
+		assert(host_bus_write_ms(enable) >= host_bus_write_ms(accel_on) + 80);
+		size_t cleared = host_bus_read_transaction(0x1b, 1);
+		assert(host_bus_write_transaction(filter) < cleared && cleared < host_bus_write_transaction(enable));
+		assert(host_bus_write_transaction(route) < host_bus_read_transaction(0x1b, 2));
 		assert(duration == 0); /* No extra wake duration or alternate scale. */
 		test_lsm_sensitivity(d, a_range, g_range);
 
@@ -284,63 +317,90 @@ static void test_lsm_wom(const struct lsm_wom_case *d)
 		 */
 		host_bus_reset();
 		assert(d->init(0, .0025f, .0025f, &a_period, &g_period) == 0);
-		assert(host_bus_register(d->ctrl1) == active_ctrl1);
-		assert(host_bus_register(d->ctrl2) == active_ctrl2);
-		assert(lsm_accel_range(host_bus_register(d->ctrl1)) == active_ranges[i]);
+		assert(host_bus_register(ctrl1_reg) == active_ctrl1);
+		assert(host_bus_register(ctrl2_reg) == active_ctrl2);
+		assert(lsm_accel_range(host_bus_register(ctrl1_reg)) == active_ranges[i]);
 		test_lsm_sensitivity(d, a_range, g_range);
 		printf("%s: active=%.0fg, WOM=%.2fmg, restored=%.0fg\n",
-		       d->name, active_ranges[i], threshold_mg,
-		       lsm_accel_range(host_bus_register(d->ctrl1)));
+		       chip->name, active_ranges[i], threshold_mg,
+		       lsm_accel_range(host_bus_register(ctrl1_reg)));
 	}
 }
 
 /* Bank 0 reset defaults from DS-000348 and DS-000347. */
 enum { ICM42686_INTF_CONFIG1_RESET = 0x51, ICM42688_INTF_CONFIG1_RESET = 0x91 };
 
-static void reset_wom_bus(uint8_t intf_config1_reset, bool applied_on_failure)
+static void reset_wom_bus(const struct wom_case *chip, bool applied_on_failure)
 {
 	host_bus_reset();
-	if (!intf_config1_reset)
+	if (!chip->intf_config1_reset) {
+		host_bus_set_register(0x0f, chip->who_am_i);
 		return;
+	}
 
 	host_bus_icm_banked(applied_on_failure);
 	host_bus_set_register(ICM42688_INT_STATUS, 0x10);
 	host_bus_set_register(ICM42688_INT_SOURCE0, 0x10);
 	host_bus_set_register(ICM42688_INT_CONFIG1, 0x10);
 	host_bus_set_register(ICM42688_ACCEL_CONFIG0, 0x06);
-	host_bus_set_register(ICM42688_INTF_CONFIG1, intf_config1_reset);
+	host_bus_set_register(ICM42688_INTF_CONFIG1, chip->intf_config1_reset);
 }
 
-static void test_icm_wom_clock(uint8_t (*setup)(void), uint8_t reset_value)
+static void test_icm_wom_clock(const struct wom_case *chip)
 {
+	uint8_t reset_value = chip->intf_config1_reset;
+	uint8_t config = reset_value == ICM42686_INTF_CONFIG1_RESET ? 0x4a : 0x2a;
 	for (unsigned clock_bits = 0; clock_bits <= 0x0c; clock_bits += 0x0c) {
-		reset_wom_bus(reset_value, false);
+		reset_wom_bus(chip, false);
 		host_bus_set_register(ICM42688_INTF_CONFIG1, reset_value | clock_bits);
-		assert(setup() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
-		uint8_t fs_8g = reset_value == ICM42686_INTF_CONFIG1_RESET ? 0x40 : 0x20;
-		assert(host_bus_register(ICM42688_ACCEL_CONFIG0) == (fs_8g | 0x07));
+		assert(chip->imu->setup_WOM() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
+		assert(host_bus_register(ICM42688_ACCEL_CONFIG0) == config);
 		uint8_t expected = reset_value | (clock_bits & 0x04);
 		assert(host_bus_register(ICM42688_INTF_CONFIG1) == expected);
 		assert(writes_value(ICM42688_INTF_CONFIG1, expected) == (clock_bits != 0));
+
+		size_t accel = write_index(ICM42688_ACCEL_CONFIG0, config);
+		size_t power = write_index(ICM42688_PWR_MGMT0, 0x02);
+		size_t bank4 = write_index(ICM42688_REG_BANK_SEL, 4);
+		size_t bank0 = write_index(ICM42688_REG_BANK_SEL, 0);
+		size_t route = write_index(ICM42688_INT_SOURCE1, 0x07);
+		size_t smd = write_index(ICM42688_SMD_CONFIG, 0x01);
+		assert(write_index(ICM42688_INT_SOURCE0, 0) < accel);
+		assert(write_index(ICM42688_INT_CONFIG1, 0) < accel);
+		assert(accel < power && power < bank4);
+		assert(host_bus_write_ms(power + 1) >= host_bus_write_ms(power) + 1);
+		if (clock_bits)
+			assert(write_index(ICM42688_INTF_CONFIG1, expected) < bank4);
+		for (uint8_t reg = ICM42688_ACCEL_WOM_X_THR; reg <= ICM42688_ACCEL_WOM_Z_THR; reg++) {
+			size_t threshold = write_index(reg, 0x08);
+			assert(bank4 < threshold && threshold < bank0 && host_bus_write_bank(threshold) == 4);
+			assert(host_bus_write_ms(bank0) >= host_bus_write_ms(threshold) + 1);
+		}
+		assert(bank0 < route && route < smd);
+		assert(host_bus_write_ms(route) >= host_bus_write_ms(bank0) + 80);
+		assert(host_bus_write_ms(smd) == host_bus_write_ms(route) + 50);
 	}
 }
 
-static void test_wom_bus_failures(void)
+static void test_wom(void)
 {
-	const struct {
-		const char *name;
-		uint8_t (*setup)(void);
-		uint8_t intf_config1_reset;
-	} drivers[] = {
-		{"ICM42686", icm42686_setup_WOM, ICM42686_INTF_CONFIG1_RESET},
-		{"ICM42688", icm_setup_WOM, ICM42688_INTF_CONFIG1_RESET},
-		{"LSM6DSM", lsm6dsm_setup_WOM, 0},
-		{"LSM6DSO", lsm6dso_setup_WOM, 0},
+	const struct wom_case drivers[] = {
+		{"ICM42686", &sensor_imu_icm42686, 0, ICM42686_INTF_CONFIG1_RESET},
+		{"ICM42688", &sensor_imu_icm42688, 0, ICM42688_INTF_CONFIG1_RESET},
+		{"LSM6DSM", &sensor_imu_lsm6dsm, 0x6a, 0},
+		{"LSM6DS3", &sensor_imu_lsm6dsm, 0x69, 0},
+		{"LSM6DSO", &sensor_imu_lsm6dso, 0x6c, 0},
+		{"LSM6DSR/ISM330DHCX", &sensor_imu_lsm6dso, 0x6b, 0},
 	};
 	for (size_t i = 0; i < sizeof(drivers) / sizeof(drivers[0]); i++) {
-		uint8_t intf_config1_reset = drivers[i].intf_config1_reset;
-		reset_wom_bus(intf_config1_reset, false);
-		assert(drivers[i].setup() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
+		const struct wom_case *chip = &drivers[i];
+		uint8_t intf_config1_reset = chip->intf_config1_reset;
+		if (intf_config1_reset)
+			test_icm_wom_clock(chip);
+		else
+			test_lsm_wom(chip);
+		reset_wom_bus(chip, false);
+		assert(chip->imu->setup_WOM() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
 		size_t transactions = host_bus_transaction_count();
 		assert(transactions > 0);
 		size_t select_bank4 = 0, restore_bank0 = 0;
@@ -363,9 +423,9 @@ static void test_wom_bus_failures(void)
 		for (size_t failure = 1; failure <= transactions; failure++) {
 			if (failure == select_bank4 || failure == restore_bank0)
 				continue;
-			reset_wom_bus(intf_config1_reset, false);
+			reset_wom_bus(chip, false);
 			host_bus_fail_transaction(failure);
-			assert(drivers[i].setup() == 0xFF);
+			assert(chip->imu->setup_WOM() == 0xFF);
 			if (intf_config1_reset) {
 				for (size_t j = 0; j < host_bus_write_count(); j++) {
 					uint8_t reg = host_bus_write_reg(j);
@@ -378,25 +438,25 @@ static void test_wom_bus_failures(void)
 		if (intf_config1_reset) {
 			const uint8_t rmw_regs[] = {ICM42688_INT_CONFIG1, ICM42688_INTF_CONFIG1};
 			for (size_t j = 0; j < sizeof(rmw_regs) / sizeof(rmw_regs[0]); j++) {
-				reset_wom_bus(intf_config1_reset, false);
+				reset_wom_bus(chip, false);
 				uint8_t reset_value = host_bus_register(rmw_regs[j]);
 				host_bus_fail_read(rmw_regs[j]);
-				assert(drivers[i].setup() == 0xFF);
+				assert(chip->imu->setup_WOM() == 0xFF);
 				assert(host_bus_register(rmw_regs[j]) == reset_value);
 				assert(writes_value(ICM42688_REG_BANK_SEL, 4) == 0);
 			}
 			for (unsigned applied = 0; applied < 2; applied++) {
-				reset_wom_bus(intf_config1_reset, applied);
+				reset_wom_bus(chip, applied);
 				host_bus_fail_transaction(select_bank4);
-				assert(drivers[i].setup() == 0xFF && host_bus_current_bank() == 0);
+				assert(chip->imu->setup_WOM() == 0xFF && host_bus_current_bank() == 0);
 				assert(writes_value(ICM42688_REG_BANK_SEL, 0) == 1);
 				for (size_t j = 0; j < host_bus_write_count(); j++) {
 					uint8_t reg = host_bus_write_reg(j);
 					assert(reg < ICM42688_ACCEL_WOM_X_THR || reg > ICM42688_ACCEL_WOM_Z_THR);
 				}
-				reset_wom_bus(intf_config1_reset, applied);
+				reset_wom_bus(chip, applied);
 				host_bus_fail_transaction(restore_bank0);
-				assert(drivers[i].setup() == 0xFF);
+				assert(chip->imu->setup_WOM() == 0xFF);
 				assert(host_bus_current_bank() == (applied ? 0 : 4));
 				assert(writes_value(ICM42688_INT_SOURCE1, 0x07) == 0);
 				assert(writes_value(ICM42688_SMD_CONFIG, 0x01) == 0);
@@ -567,19 +627,7 @@ int main(int argc, char **argv)
 		test_st_decode_isolation();
 	}
 	if (argc == 1 || !strcmp(argv[1], "wom")) {
-		test_icm_wom_clock(icm42686_setup_WOM, ICM42686_INTF_CONFIG1_RESET);
-		test_icm_wom_clock(icm_setup_WOM, ICM42688_INTF_CONFIG1_RESET);
-		test_wom_bus_failures();
-		const struct lsm_wom_case wom_drivers[] = {
-			{"LSM6DSM", lsm6dsm_init, lsm6dsm_update_fs, lsm6dsm_setup_WOM,
-			 LSM6DSM_CTRL1, LSM6DSM_CTRL2, LSM6DSM_WAKE_UP_THS, false,
-			 sensor_imu_lsm6dsm.accel_read, sensor_imu_lsm6dsm.gyro_read},
-			{"LSM6DSO", lsm6dso_init, lsm6dso_update_fs, lsm6dso_setup_WOM,
-			 LSM6DSO_CTRL1, LSM6DSO_CTRL2, LSM6DSO_WAKE_UP_THS, true,
-			 sensor_imu_lsm6dso.accel_read, sensor_imu_lsm6dso.gyro_read},
-		};
-		for (size_t i = 0; i < sizeof(wom_drivers) / sizeof(wom_drivers[0]); i++)
-			test_lsm_wom(&wom_drivers[i]);
+		test_wom();
 	}
 	puts("IMU I/O: failed probes, zero-only fallback, full-packet capacity and family behavior pass");
 	return 0;

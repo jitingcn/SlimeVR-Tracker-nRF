@@ -86,8 +86,6 @@ int lsm_init(
 	LOG_INF("Initializing LSM6DSV...");
 	sensor_interface_spi_configure(SENSOR_INTERFACE_DEV_IMU, MHZ(10), 0);
 
-	// sensor_init() already issued shutdown/reset before calling init.
-	// Continue from the post-reset state and rebuild runtime configuration below.
 	int err = 0;
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 	err = lsm_ext_reset_stream(SSI_REPORT);
@@ -117,6 +115,7 @@ int lsm_init(
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_INT1_CTRL, 0x00);
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_MD1_CFG, 0x00);
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_FUNCTIONS_ENABLE, 0x00);
+	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_TAP_CFG0, 0x00); // Fast wake retains SLOPE_FDS.
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_FIFO_CTRL3, 0x00);
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_FIFO_CTRL4, LSM6DSV_FIFO_MODE_BYPASS);
 
@@ -480,9 +479,16 @@ uint8_t lsm_setup_DRDY(uint16_t threshold)
 		? NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW : 0;
 }
 
+static int lsm_clear_wom_sources(void)
+{
+	uint8_t source;
+	int err = ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_WAKE_UP_SRC, &source);
+	err |= ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_ALL_INT_SRC, &source);
+	return err;
+}
+
 uint8_t lsm_setup_WOM(void)
 {
-
 	// Enter a clean WOM state explicitly. This path is exercised right before system-off,
 	// and if FIFO / BDR / sensor-hub state is left running, wake-up can boot into a state
 	// where FIFO no longer starts producing packets reliably.
@@ -525,7 +531,7 @@ uint8_t lsm_setup_WOM(void)
 	err |= ssi_reg_write_byte(
 		SENSOR_INTERFACE_DEV_IMU,
 		LSM6DSV_CTRL1,
-		OP_MODE_XL_LP1 << 4 | ODR_240Hz
+		OP_MODE_XL_LP1 << 4 | ODR_30Hz
 	); // set accel low power mode 1, set accel ODR (enable accel)
 	err |= ssi_reg_write_byte(
 		SENSOR_INTERFACE_DEV_IMU,
@@ -533,21 +539,20 @@ uint8_t lsm_setup_WOM(void)
 		0x50
 	); // enable HP_REF_MODE (set HP_REF_MODE_XL and HP_SLOPE_XL_EN)
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_TAP_CFG0, 0x10); // set SLOPE_FDS
-	err |= ssi_reg_write_byte(
-		SENSOR_INTERFACE_DEV_IMU,
-		LSM6DSV_WAKE_UP_THS,
-		0x04
-	);            // set threshold, 4 * 7.8125 mg is ~31.25 mg
-	k_msleep(11); // need to wait for accel to settle
-
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_FUNCTIONS_ENABLE, 0x80); // enable interrupts
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_MD1_CFG, 0x20);          // route wake-up to INT1
-	err |= ssi_reg_write_byte(
-		SENSOR_INTERFACE_DEV_IMU,
-		LSM6DSV_IF_CFG,
-		0x18
-	); // INT H_LACTIVE active low, PP_OD open-drain
+	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_WAKE_UP_THS, 0x04);
+	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_IF_CFG, 0x18); // Active-low, open-drain
 	if (err) {
+		return 0xFF;
+	}
+
+	k_msleep(100); // Three samples at 30 Hz before routing wake-up to INT1.
+	if (lsm_clear_wom_sources()
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_FUNCTIONS_ENABLE, 0x80)
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSV_MD1_CFG, 0x20)) {
+		return 0xFF;
+	}
+	k_msleep(40);
+	if (lsm_clear_wom_sources()) {
 		return 0xFF;
 	}
 	return NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW; // active low

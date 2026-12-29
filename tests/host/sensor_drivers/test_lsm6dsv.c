@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <hal/nrf_gpio.h>
 #include "sensor/imu/LSM6DSV.h"
 
 /* Link the complete production driver. DS13476 defines NACK bit 3, ENDOP
@@ -41,6 +42,13 @@ static struct {
 		uint8_t flags;
 	} fifo;
 	unsigned transactions, fail_transaction;
+	bool trace_wom;
+	unsigned event_count;
+	struct {
+		uint64_t time;
+		uint8_t reg;
+		int value;
+	} events[8];
 	const sensor_ext_ssi_t *ext;
 	struct {
 		bool armed, bank, any_bank, applied_write;
@@ -171,6 +179,14 @@ static int transfer(enum operation op, uint8_t reg, int value)
 		advance(delay); /* Model a poll whose bus return is delayed by preemption. */
 	}
 	advance(hw.latency);
+	if (hw.trace_wom && !hw.bank && (op == READ || reg == LSM6DSV_IF_CFG || reg == LSM6DSV_CTRL1 ||
+		(value && (reg == LSM6DSV_FUNCTIONS_ENABLE || reg == LSM6DSV_MD1_CFG)))) {
+		unsigned i = hw.event_count++;
+		assert(i < ARRAY_SIZE(hw.events));
+		hw.events[i].time = hw.now;
+		hw.events[i].reg = reg;
+		hw.events[i].value = value;
+	}
 	if (++hw.transactions == hw.fail_transaction)
 		return -ENXIO;
 	if (op == READ && !hw.bank && hw.fifo.fail_status &&
@@ -1199,6 +1215,51 @@ static void test_fifo_destructive_loss_notification(void)
 	assert(gyro_discontinuities == 4);
 }
 
+static void test_wom_recovery(bool fast_wake)
+{
+	reset_model(false, false);
+	hw.latency = 0;
+	hw.registers[LSM6DSV_INT1_CTRL] = 0x08;
+	hw.trace_wom = true;
+	assert(lsm_setup_WOM() == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
+	hw.trace_wom = false;
+	assert(!hw.master && !hw.bank);
+	assert(hw.registers[LSM6DSV_INT1_CTRL] == 0);
+	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == 0 && hw.registers[LSM6DSV_FIFO_CTRL4] == 0);
+	assert(hw.registers[LSM6DSV_CTRL2] == 0);
+	assert(hw.registers[LSM6DSV_CTRL8] == 0xE2 && hw.registers[LSM6DSV_CTRL9] == 0x50);
+	assert(hw.registers[LSM6DSV_TAP_CFG0] == 0x10 && hw.registers[LSM6DSV_WAKE_UP_THS] == 0x04);
+
+	static const struct {
+		uint8_t reg;
+		int value;
+		unsigned elapsed_us;
+	} expected[] = {
+		{LSM6DSV_CTRL1, 0x44, 0},
+		{LSM6DSV_IF_CFG, 0x18, 0},
+		{0x45, -1, 100000},
+		{0x1D, -1, 100000},
+		{LSM6DSV_FUNCTIONS_ENABLE, 0x80, 100000},
+		{LSM6DSV_MD1_CFG, 0x20, 100000},
+		{0x45, -1, 140000},
+		{0x1D, -1, 140000},
+	};
+	assert(hw.event_count == ARRAY_SIZE(expected));
+	for (unsigned i = 0; i < hw.event_count; i++) {
+		assert(hw.events[i].reg == expected[i].reg && hw.events[i].value == expected[i].value);
+		assert(hw.events[i].time - hw.events[0].time == expected[i].elapsed_us);
+	}
+
+	if (!fast_wake)
+		assert(lsm_shutdown() == 0);
+	initialize();
+	assert(hw.registers[LSM6DSV_TAP_CFG0] == 0 && hw.registers[LSM6DSV_MD1_CFG] == 0);
+	assert(hw.registers[LSM6DSV_FUNCTIONS_ENABLE] == 0 && hw.registers[LSM6DSV_IF_CFG] == 0x58);
+	assert(hw.registers[LSM6DSV_CTRL1] == 0x07 && hw.registers[LSM6DSV_CTRL2] == 0x07);
+	assert(hw.registers[LSM6DSV_CTRL8] == 0x03 && hw.registers[LSM6DSV_CTRL9] == 0x08);
+	assert(hw.registers[LSM6DSV_FIFO_CTRL3] == 0x77 && hw.registers[LSM6DSV_FIFO_CTRL4] == 0x06);
+}
+
 static void test_wom_bus_failures(void)
 {
 	reset_model(false, false);
@@ -1211,6 +1272,10 @@ static void test_wom_bus_failures(void)
 		hw.transactions = 0;
 		hw.fail_transaction = failure;
 		assert(lsm_setup_WOM() == 0xFF);
+		if (failure <= transactions - 2)
+			assert(hw.registers[LSM6DSV_MD1_CFG] == 0);
+		if (failure <= transactions - 3)
+			assert(hw.registers[LSM6DSV_FUNCTIONS_ENABLE] == 0);
 	}
 	printf("LSM6DSV WOM: %u individual bus failures rejected\n", transactions);
 }
@@ -1376,6 +1441,8 @@ int main(void)
 	test_prefetch_policy_lifecycle();
 	test_ambiguous_write_is_not_replayed();
 	test_shutdown_after_stop_failure();
+	test_wom_recovery(false);
+	test_wom_recovery(true);
 	test_wom_bus_failures();
 	test_fifo_destructive_loss_notification();
 	puts("LSM6DSV full-driver proxy regressions passed");

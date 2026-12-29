@@ -25,6 +25,7 @@
 
 #define LSM6DSV_FIFO_STATUS1 0x1B // FIFO word count [7:0]
 #define LSM6DSV_FIFO_STATUS2 0x1C // FIFO word count [9:8] + status flags
+#define LSM6DSV_ALL_INT_SRC 0x1D
 #define LSM6DSV_STATUS_REG 0x1E
 
 // FIFO_STATUS2 bit definitions (0x1C), DS13476 Rev5 Table 77/78
@@ -65,6 +66,7 @@
 #define LSM6DSV_OUTX_L_A 0x28
 #define LSM6DSV_OUTX_H_A 0x29
 
+#define LSM6DSV_WAKE_UP_SRC 0x45
 #define LSM6DSV_STATUS_MASTER_MAINPAGE 0x48
 #define LSM6DSV_INTERNAL_FREQ_FINE 0x4F
 

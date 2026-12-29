@@ -179,14 +179,14 @@ static uint8_t setup_wom(uint8_t wom_fs)
 	int err = ssi_reg_read_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INT_STATUS, &interrupts);
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INT_SOURCE0, 0);
 	err |= ssi_reg_update_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INT_CONFIG1, INT_ASYNC_RESET, 0);
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_ACCEL_CONFIG0, (wom_fs << 5) | AODR_200Hz);
+	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_ACCEL_CONFIG0, (wom_fs << 5) | AODR_25Hz);
 	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_PWR_MGMT0, aMode_LP);
+	k_msleep(1); // OFF to LP forbids writes for 200 us, including the WUOSC update.
 	err |= ssi_reg_update_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INTF_CONFIG1, ACCEL_LP_CLK_SEL, 0);
 	if (err) {
 		return 0xff;
 	}
 
-	k_msleep(1);
 	err = ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_REG_BANK_SEL, 4);
 	if (!err) {
 		err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_ACCEL_WOM_X_THR, 0x08);
@@ -198,9 +198,13 @@ static uint8_t setup_wom(uint8_t wom_fs)
 	if (err) {
 		return 0xff;
 	}
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INT_SOURCE1, 0x07);
+	k_msleep(80); // Two accelerometer samples at 25 Hz before routing WOM.
+	err = ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_INT_SOURCE1, 0x07);
+	if (err) {
+		return 0xff;
+	}
 	k_msleep(50);
-	err |= ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_SMD_CONFIG, 0x01);
+	err = ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, ICM42688_SMD_CONFIG, 0x01);
 	return err ? 0xff : NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW;
 }
 

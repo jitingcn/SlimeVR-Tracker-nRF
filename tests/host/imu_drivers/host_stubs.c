@@ -13,10 +13,17 @@ struct host_write {
 	uint8_t reg;
 	uint8_t value;
 	uint8_t bank;
+	uint32_t at_ms;
 };
 
 static struct host_write writes[128];
 static size_t write_count;
+static uint32_t elapsed_ms;
+static struct {
+	size_t transaction;
+	uint8_t reg;
+} reads[128];
+static size_t read_count;
 static uint8_t registers[256];
 static size_t transaction_count;
 static size_t fail_transaction;
@@ -73,8 +80,12 @@ void host_bus_fifo_load(const uint8_t *data, size_t bytes)
 }
 uint8_t host_bus_register(uint8_t reg) { return registers[reg]; }
 
+void host_k_msleep(int32_t msec) { elapsed_ms += msec; }
+
 void host_bus_reset(void)
 {
+	elapsed_ms = 0;
+	read_count = 0;
 	write_count = 0;
 	transaction_count = 0;
 	fail_transaction = 0;
@@ -89,6 +100,15 @@ void host_bus_reset(void)
 	memset(registers, 0, sizeof(registers));
 }
 
+size_t host_bus_read_transaction(uint8_t reg, unsigned occurrence)
+{
+	for (size_t i = 0; i < read_count; i++)
+		if (reads[i].reg == reg && --occurrence == 0)
+			return reads[i].transaction;
+	return 0;
+}
+
+uint32_t host_bus_write_ms(size_t index) { return writes[index].at_ms; }
 size_t host_bus_write_count(void) { return write_count; }
 size_t host_bus_write_transaction(size_t index) { return writes[index].transaction; }
 uint8_t host_bus_write_reg(size_t index) { return writes[index].reg; }
@@ -132,7 +152,7 @@ int ssi_reg_write_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t value
 		return -1;
 	registers[reg] = value;
 	if (write_count < sizeof(writes) / sizeof(writes[0]))
-		writes[write_count++] = (struct host_write){transaction_count, reg, value, icm_bank};
+		writes[write_count++] = (struct host_write){transaction_count, reg, value, icm_bank, elapsed_ms};
 	if (icm_banked && reg == 0x76)
 		icm_bank = value;
 	if (failed)
@@ -146,6 +166,10 @@ int ssi_reg_read_byte(enum sensor_interface_dev dev, uint8_t reg, uint8_t *value
 	transaction_count++;
 	if (fail_transaction == transaction_count || reg == fail_read_reg)
 		return -1;
+	if (read_count < sizeof(reads) / sizeof(reads[0])) {
+		reads[read_count].transaction = transaction_count;
+		reads[read_count++].reg = reg;
+	}
 	*value = registers[reg];
 	return 0;
 }
