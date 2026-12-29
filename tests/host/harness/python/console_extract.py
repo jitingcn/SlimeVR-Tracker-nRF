@@ -2,6 +2,7 @@
 import re
 
 from c_extract import (
+    CONSOLE_FILES,
     extract_declaration_from_files,
     extract_define_from_files,
     extract_from_files,
@@ -70,4 +71,10 @@ def console_table(source, handlers, fallback="console_unrelated_command"):
     redirects = [f"#define {name} {fallback}" for name in sorted(names - set(handlers))]
     lookup = extract_from_files(source, r"^(?:static )?const struct console_cmd \*console_find_command\([^;{]*\)\s*\{")
     classify = console_function(source, "console_command_mutates")
-    return "\n\n".join([callback, feedback, command, *redirects, table, lookup, classify])
+    parts = [callback, feedback, command, *redirects, table, lookup, classify]
+    if any(path.name in CONSOLE_FILES[1:] for path in source):
+        parts += [
+            extract_from_files(source, r"^struct console_line\s*\{", semicolon=True),
+            console_function(source, "console_execute_line"),
+        ]
+    return "\n\n".join(parts)
