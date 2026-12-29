@@ -87,7 +87,7 @@ int led_strip_update_rgb(const struct device *device, struct led_rgb *rgb, size_
 }
 int32_t k_msleep(int32_t duration_ms)
 {
-	assert(duration_ms == 2);
+	assert(duration_ms == 3);
 	slept_ms += duration_ms;
 	hw_advance(host_hw_ms + duration_ms);
 	return 0;
@@ -841,10 +841,9 @@ static void test_pixel_press_exit(void)
 					held += held_trace[begin + offset][channel];
 					ideal += ideal_peak * (1 - (begin + offset + 0.5L) / 1000);
 				}
-				/* The real pixel rail needs its unchanged 2ms settling edge
-				 * after the marker. Include that initial black hold explicitly. */
+				/* Include the 3 ms rail startup after the black marker. */
 				long double bound = 10.0L / window + 0.12L
-					+ (begin < 2 ? ideal_peak * (2 - begin) / window : 0);
+					+ (begin < 3 ? ideal_peak * (3 - begin) / window : 0);
 				assert(absolute_error(held - ideal) / window < bound);
 			}
 		}

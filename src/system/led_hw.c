@@ -1,5 +1,6 @@
 #include "globals.h"
 #include "led_internal.h"
+#include "led_pixel_nrf_pwm.h"
 #include "led_strip_fade.h"
 
 #include <errno.h>
@@ -34,6 +35,7 @@ BUILD_ASSERT(
 #define HW_KIND HW_KIND_no_led
 #endif
 #define HW_PIXEL (HW_KIND == HW_KIND_rgb_pixel)
+#define HW_STRIP (HW_PIXEL && DT_NODE_HAS_PROP(USER_NODE, led_pixel))
 /* zephyr,user pwms may belong to the heater on a pixel board. Capability, not
  * property presence, decides whether those PWM channels belong to this owner. */
 #define HW_PWM (!HW_PIXEL && HW_KIND != HW_KIND_no_led && DT_NODE_HAS_PROP(USER_NODE, pwms))
@@ -86,9 +88,16 @@ BUILD_ASSERT(DT_PROP_LEN(USER_NODE, pwms) == HW_CHANNELS, "Missing PWM channels"
 static const struct gpio_dt_spec channels[] = {DT_FOREACH_PROP_ELEM(USER_NODE, led_channel_gpios, GPIO_CHANNEL)};
 BUILD_ASSERT(DT_PROP_LEN(USER_NODE, led_channel_gpios) == HW_CHANNELS, "Missing GPIO channels");
 #elif HW_PIXEL
+BUILD_ASSERT(HW_STRIP != DT_NODE_HAS_PROP(USER_NODE, led_pixel_gpios),
+	     "rgb-pixel requires exactly one of led-pixel and led-pixel-gpios");
+#if HW_STRIP
 #include <zephyr/drivers/led_strip.h>
+BUILD_ASSERT(IS_ENABLED(CONFIG_LED_STRIP), "led-pixel requires CONFIG_LED_STRIP");
 static const struct device *const pixel = DEVICE_DT_GET(DT_PHANDLE(USER_NODE, led_pixel));
 BUILD_ASSERT(DT_PROP(DT_PHANDLE(USER_NODE, led_pixel), chain_length) == 1, "Only a single status pixel is supported");
+#else
+BUILD_ASSERT(LED_PIXEL_PWM, "led-pixel-gpios requires nRF52");
+#endif
 #endif
 #if HW_GATE
 static const struct gpio_dt_spec rail = GPIO_DT_SPEC_GET(USER_NODE, led_en_gpios);
@@ -144,7 +153,18 @@ static void remember_error(int error)
 	}
 }
 
-#if HW_PWM || HW_PIXEL
+#if HW_GATE
+static void cut_rail(void)
+{
+	int error = gpio_is_ready_dt(&rail) ? gpio_pin_set_dt(&rail, 0) : -ENODEV;
+	remember_error(error);
+	if (!error) {
+		hardware.powered = false;
+	}
+}
+#endif
+
+#if HW_PWM || HW_STRIP
 static int device_power(const struct device *device, enum pm_device_action action)
 {
 	if (!device_is_ready(device)) {
@@ -163,26 +183,20 @@ static int output_frame(const uint32_t frame[3], bool force)
 	}
 	int first_error = 0;
 #if HW_PIXEL
-	struct led_rgb rgb = {0};
+	uint8_t rgb[3] = {0};
 	for (size_t index = 0; index < HW_CHANNELS; index++) {
-		switch (channel_colors[index]) {
-		case 1:
-			rgb.r = frame[index];
-			break;
-		case 2:
-			rgb.g = frame[index];
-			break;
-		case 3:
-			rgb.b = frame[index];
-			break;
-		default:
+		unsigned color = channel_colors[index];
+		if (color < 1 || color > 3) {
 			return -EINVAL;
 		}
+		rgb[color - 1] = frame[index];
 	}
-	/* The single owner cannot contend on ws2812-i2s's mutex. Its TX slab
-	 * waits/retries are bounded by the one-pixel frame time in the pinned SDK.
-	 * GRB/RGB serialization is the driver's explicit DTS color-mapping. */
-	first_error = led_strip_update_rgb(pixel, &rgb, 1);
+#if HW_STRIP
+	struct led_rgb value = {.r = rgb[0], .g = rgb[1], .b = rgb[2]};
+	first_error = led_strip_update_rgb(pixel, &value, 1);
+#else
+	first_error = led_pixel_pwm_set_rgb(rgb[0], rgb[1], rgb[2]);
+#endif
 #else
 	for (size_t index = 0; index < HW_CHANNELS; index++) {
 #if HW_PWM
@@ -217,10 +231,10 @@ static bool power_on(void)
 		return false;
 	}
 #if HW_PIXEL
-	k_msleep(2); /* Only the actual rail off -> on edge; within admission bound. */
+	k_msleep(3);
 #endif
 #endif
-#if HW_PIXEL
+#if HW_STRIP
 	remember_error(device_power(pixel, PM_DEVICE_ACTION_RESUME));
 #elif HW_PWM
 	for (size_t index = 0; index < HW_CHANNELS; index++) {
@@ -426,8 +440,10 @@ void led_hw_init(void)
 		remember_error(pwm_is_ready_dt(&channels[index]) ? 0 : -ENODEV);
 #endif
 	}
-#if HW_PIXEL
+#if HW_STRIP
 	remember_error(device_is_ready(pixel) ? 0 : -ENODEV);
+#elif HW_PIXEL
+	led_pixel_pwm_init();
 #endif
 	if (HW_MIX && (color_channel(1) < 0 || color_channel(2) < 0 || (HW_RGB && color_channel(3) < 0))) {
 		remember_error(-EINVAL);
@@ -459,10 +475,11 @@ void led_hw_off(void)
 	}
 	/* Black failure never bypasses the independent rail cutoff. No retry loop. */
 #if HW_GATE
-	int rail_error = gpio_is_ready_dt(&rail) ? gpio_pin_set_dt(&rail, 0) : -ENODEV;
-	remember_error(rail_error);
+	cut_rail();
+#else
+	hardware.powered = false;
 #endif
-#if HW_PIXEL
+#if HW_STRIP
 	remember_error(device_power(pixel, PM_DEVICE_ACTION_SUSPEND));
 #elif HW_PWM
 	for (size_t index = 0; index < HW_CHANNELS; index++) {
@@ -470,13 +487,6 @@ void led_hw_off(void)
 			remember_error(device_power(channels[index].dev, PM_DEVICE_ACTION_SUSPEND));
 		}
 	}
-#endif
-#if HW_GATE
-	/* On a failed gate write retain the last known rail state, not a fictitious
-	 * successful cutoff. The terminal owner proceeds regardless of this error. */
-	hardware.powered = rail_error && hardware.powered;
-#else
-	hardware.powered = false;
 #endif
 #endif
 	publish_hardware();
@@ -595,6 +605,11 @@ bool led_hw_write(
 #endif
 	int error = output_frame(frame, false);
 	hardware.last_error = error;
+#if LED_PIXEL_PWM && HW_GATE
+	if (error) {
+		cut_rail();
+	}
+#endif
 #if HW_PIXEL
 	if (!error && fade) {
 		pixel_fade.carry = next_fade;

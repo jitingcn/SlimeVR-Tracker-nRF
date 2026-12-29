@@ -80,6 +80,15 @@
 #define DT_PATH(name) name
 #define DT_NODE_HAS_PROP(node, prop) CAT(HAS_, prop)
 #define HAS_led_capability 1
+#ifndef HOST_PIXEL_PWM
+#define HOST_PIXEL_PWM 0
+#endif
+#define HAS_led_pixel_gpios HOST_PIXEL_PWM
+#define HAS_led_pixel (HOST_KIND == 7 && !HOST_PIXEL_PWM)
+#if HAS_led_pixel
+#define CONFIG_LED_STRIP 1
+#endif
+#define IS_ENABLED(config) (config)
 #define HAS_pwms (HOST_PWM_TRANSPORT || HOST_KIND == 7) /* Pixel board's unrelated heater PWM. */
 #define HAS_led_channel_gpios HOST_GPIO_TRANSPORT
 #define HAS_led_en_gpios HOST_GATE

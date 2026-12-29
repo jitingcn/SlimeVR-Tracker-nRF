@@ -3,6 +3,7 @@ CFLAGS ?= -O2 -std=c11 -Wall -Wextra -Werror
 FLAGS = $(CFLAGS) -I.
 DEPS = test_led_hw.c globals.h Makefile ../../../src/system/led_hw.c ../../../src/system/led.h \
        ../../../src/system/led_internal.h ../../../src/system/led_strip_fade.h \
+       ../../../src/system/led_pixel_nrf_pwm.h zephyr/devicetree.h \
        ../../../src/system/led_timeline.c ../../../src/system/led_behavior.c \
        zephyr/kernel.h zephyr/drivers/gpio.h zephyr/drivers/pwm.h zephyr/drivers/led_strip.h zephyr/pm/device.h
 BINS = test_noled test_gpio test_gpio_ungated test_gpio_dim test_gpio_muted test_mono_pwm test_mono_pwm_muted \
