@@ -231,9 +231,17 @@ static struct led_token initialization_feedback;
 static void sensor_send_raw_metadata(void);
 #endif
 
-static float sensor_actual_time;
-static int16_t sensor_fifo_threshold;
+#define ZEPHYR_USER_NODE DT_PATH(zephyr_user)
+
+#if DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, int0_gpios)
+#define IMU_INT_EXISTS true
+static const struct gpio_dt_spec int0 = GPIO_DT_SPEC_GET(ZEPHYR_USER_NODE, int0_gpios);
 static bool sensor_fast_first_update_pending;
+static bool sensor_fifo_drain_pending;
+#endif
+
+static float sensor_actual_time;
+static uint16_t sensor_fifo_threshold;
 static bool sensor_wom_fast_wake_resume_pending;
 
 static bool sensor_fusion_init;
@@ -558,6 +566,22 @@ static struct {
 	float reference_q[4], previous_q[4];
 } sensor_motion_state = {.gyro_ms = -1, .accel_ms = -1, .frame_ms = -1};
 
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS && IMU_INT_EXISTS
+static uint8_t sensor_fifo_max_interval;
+static struct {
+	float bias[3];
+	uint32_t last_ms;
+	uint16_t quiet_ms;
+	uint8_t moving_samples;
+	bool tracking, fast_motion, bias_valid;
+} sensor_fifo_rest;
+
+static void sensor_fifo_rest_reset(void)
+{
+	memset(&sensor_fifo_rest, 0, sizeof(sensor_fifo_rest));
+}
+#endif
+
 static bool sensor_motion_take_discontinuity(void)
 {
 	if (!atomic_get(&sensor_motion_discontinuity_pending)) {
@@ -569,6 +593,10 @@ static bool sensor_motion_take_discontinuity(void)
 
 static void sensor_motion_reset(void)
 {
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS && IMU_INT_EXISTS
+	/* Suspend, restart and rescan invalidate the epoch before the next batch. */
+	sensor_fifo_rest_reset();
+#endif
 	memset(&sensor_motion_state, 0, sizeof(sensor_motion_state));
 	sensor_motion_state.gyro_ms = sensor_motion_state.accel_ms = sensor_motion_state.frame_ms = -1;
 	sensor_rest_detector_reset(&rest_detector);
@@ -844,13 +872,6 @@ K_THREAD_DEFINE(
 	0,
 	0
 );
-
-#define ZEPHYR_USER_NODE DT_PATH(zephyr_user)
-
-#if DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, int0_gpios)
-#define IMU_INT_EXISTS true
-static const struct gpio_dt_spec int0 = GPIO_DT_SPEC_GET(ZEPHYR_USER_NODE, int0_gpios);
-#endif
 
 const char *sensor_get_sensor_imu_name(void)
 {
@@ -1620,24 +1641,96 @@ static void sensor_apply_calibration_frame(void)
 	}
 }
 
-static uint8_t set_update_time_ms(int time_ms)
-{
-	sensor_update_time_ms = time_ms;
 #if IMU_INT_EXISTS
-	float fifo_threshold = (float)time_ms / 1000.0f / sensor_actual_time; // target loop rate
-	sensor_fifo_threshold = MAX(1, (int16_t)fifo_threshold);
-	uint16_t setup_threshold = sensor_fast_first_update_pending ? 1 : sensor_fifo_threshold;
-	LOG_INF(
-		"FIFO THS/WM/WTM: %.2f -> %d%s",
-		(double)fifo_threshold,
-		sensor_fifo_threshold,
-		setup_threshold != sensor_fifo_threshold ? " (startup 1)" : ""
-	);
-	return binding.imu->setup_DRDY(setup_threshold);
-#else
-	return 0;
-#endif
+static uint16_t sensor_fifo_watermark(int time_ms)
+{
+	float records = (float)time_ms / 1000.0f / sensor_actual_time;
+	return MAX(1, (int)records);
 }
+
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS
+static bool sensor_fifo_fits(int time_ms)
+{
+	if (time_ms > CONFIG_SENSOR_REST_FIFO_MAX_MS || time_ms <= CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS
+		|| sensor_interface_get_spec(SENSOR_INTERFACE_DEV_IMU) != SENSOR_INTERFACE_SPEC_SPI
+		|| !v_finite(&gyro_actual_time, 1) || gyro_actual_time <= 0.0f
+		|| !v_finite(&accel_actual_time, 1) || accel_actual_time <= 0.0f) {
+		return false;
+	}
+
+	/* Include the missed-edge polling timeout and 2 ms of scheduling slack. */
+	const float horizon_ms = time_ms + 10 + 2;
+	const float fg = 1.0f / gyro_actual_time, fa = 1.0f / accel_actual_time;
+	const float hz = MAX(fg, fa);
+	const size_t bytes = sizeof(sensor_fifo_raw_buffer);
+	switch (binding.imu_id) {
+	case IMU_ICM45686:
+	case IMU_ICM45688:
+	case IMU_ICM56686:
+		return ceilf(hz * horizon_ms / 1000.0f) <= MIN(bytes / 20, 102);
+	case IMU_ICM42688:
+	case IMU_ICM42686: {
+		float extra = fg != fa ? 0.0001f * hz : 0.0f;
+		return ceilf(hz * horizon_ms / 1000.0f) * (1.0f + extra) <= MIN(bytes / 20, 101);
+	}
+	case IMU_LSM6DSV:
+	case IMU_ISM330BX:
+	case IMU_LSM6DSO:
+	case IMU_LSM6DSR: {
+		size_t capacity = binding.imu_id == IMU_LSM6DSV || binding.imu_id == IMU_ISM330BX ? 256 : 512;
+		float records = ceilf(fg * horizon_ms / 1000.0f) + ceilf(fa * horizon_ms / 1000.0f);
+		return records <= MIN(bytes / 7, capacity) && sensor_fifo_watermark(time_ms) <= 1023;
+	}
+	default:
+		/* LSM6DSM also routes per-sample gyro DRDY to INT1. */
+		return false;
+	}
+}
+#endif
+
+static uint8_t sensor_fifo_start(void)
+{
+	uint8_t pin_config = binding.imu->setup_DRDY(1);
+	if (!pin_config) {
+		return 0;
+	}
+	sensor_fifo_threshold = 1;
+	sensor_fast_first_update_pending = true;
+	sensor_fifo_drain_pending = false;
+	sensor_int_during_loop = false;
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS
+	sensor_update_time_ms = CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS;
+	sensor_fifo_max_interval = sensor_fifo_fits(24) ? 24 : sensor_fifo_fits(16) ? 16 : 0;
+#endif
+	return pin_config;
+}
+#endif
+
+#if IMU_INT_EXISTS || !CONFIG_SENSOR_REST_FIFO_MAX_MS
+static bool set_update_time_ms(int time_ms)
+{
+#if IMU_INT_EXISTS
+	uint16_t threshold = sensor_fifo_watermark(time_ms);
+	if (threshold != sensor_fifo_threshold) {
+		uint8_t pin_config = binding.imu->setup_DRDY(threshold);
+		sys_interface_idle();
+		if (!pin_config) {
+			LOG_ERR("Failed to set FIFO watermark to %u", threshold);
+			main_ok = false;
+			sensor_calibration_set_consumer_ready(false);
+			set_sensor_fault(SYS_SENSOR_FAULT_OTHER);
+			atomic_set(&sensor_recovery_pending, 1);
+			return false;
+		}
+		/* An equality-triggered INT may already be past the lower watermark. */
+		sensor_fifo_drain_pending = threshold < sensor_fifo_threshold;
+		sensor_fifo_threshold = threshold;
+	}
+#endif
+	sensor_update_time_ms = time_ms;
+	return true;
+}
+#endif
 
 /* FIFO watermark INT wakeup. A counting semaphore cannot lose a wakeup
  * between the "check flag" and "k_msleep" window in sensor_loop_wait(),
@@ -1680,7 +1773,9 @@ enum sensor_sensor_mode {
 };
 
 static enum sensor_sensor_mode sensor_mode = SENSOR_SENSOR_MODE_LOW_NOISE;
+#if !CONFIG_SENSOR_REST_FIFO_MAX_MS
 static enum sensor_sensor_mode last_sensor_mode = SENSOR_SENSOR_MODE_LOW_NOISE;
+#endif
 
 enum sensor_sensor_timeout {
 	SENSOR_SENSOR_TIMEOUT_IMU,
@@ -1857,6 +1952,9 @@ static void sensor_update_sensor_state(enum sensor_rest_state rest)
 
 static int sensor_init(void)
 {
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS && IMU_INT_EXISTS
+	sensor_fifo_rest_reset();
+#endif
 	sys_cancel_WOM();
 	tracker_events_sensor_invalidate(TRACKER_REST_INITIALIZING);
 	tracker_events_notify();
@@ -2015,11 +2113,9 @@ static int sensor_init(void)
 	}
 
 #if IMU_INT_EXISTS
-	// Setup interrupt
-	sensor_fast_first_update_pending = true;
-	uint8_t pin_config = set_update_time_ms(sensor_update_time_ms);
-	if (pin_config == 0) {
-		return -1;
+	uint8_t pin_config = sensor_fifo_start();
+	if (!pin_config) {
+		return -EIO;
 	}
 	{
 		uint32_t int0_abs = NRF_DT_GPIOS_TO_PSEL(ZEPHYR_USER_NODE, int0_gpios);
@@ -2158,6 +2254,9 @@ static bool sensor_mag_gravity(const float accel_sum[3], int accel_count, float 
 
 typedef struct {
 	uint32_t sensor_epoch;
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS && IMU_INT_EXISTS
+	enum sensor_rest_state rest;
+#endif
 #if CONFIG_CONNECTION_RAW_COLLECTION
 	bool dc_active;
 #endif
@@ -2347,6 +2446,35 @@ static void sensor_reject_gyro_sample(void)
 	sensor_discard_gyro_window();
 }
 
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS && IMU_INT_EXISTS
+static void sensor_fifo_observe_gyro(const float g[3], bool reference_changed)
+{
+	if (!sensor_fifo_rest.tracking || sensor_fifo_rest.fast_motion) {
+		return;
+	}
+	/* Freeze the residual for one batch unless calibration changes its reference. */
+	if (!sensor_fifo_rest.bias_valid || reference_changed) {
+		if (sensor_fusion && sensor_fusion->get_gyro_bias) {
+			sensor_fusion->get_gyro_bias(sensor_fifo_rest.bias);
+		} else {
+			memset(sensor_fifo_rest.bias, 0, sizeof(sensor_fifo_rest.bias));
+		}
+		sensor_fifo_rest.bias_valid = true;
+	}
+	float x = g[0] - sensor_fifo_rest.bias[0];
+	float y = g[1] - sensor_fifo_rest.bias[1];
+	float z = g[2] - sensor_fifo_rest.bias[2];
+	float g2 = x*x + y*y + z*z;
+	if (!v_finite(&g2, 1) || g2 > 100.0f) {
+		sensor_fifo_rest.fast_motion = true;
+	} else if (g2 > 9.0f) {
+		sensor_fifo_rest.fast_motion = ++sensor_fifo_rest.moving_samples * gyro_actual_time >= 0.005f;
+	} else {
+		sensor_fifo_rest.moving_samples = 0;
+	}
+}
+#endif
+
 static void feed_gyro_sample(
 	float *raw_g,
 	int *g_count
@@ -2406,6 +2534,11 @@ static void feed_gyro_sample(
 		}
 #endif
 	}
+
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS && IMU_INT_EXISTS
+	sensor_fifo_observe_gyro(g, measured_reset || reference_delta[0] != 0.0f
+		|| reference_delta[1] != 0.0f || reference_delta[2] != 0.0f);
+#endif
 
 #if CONFIG_SENSOR_GYRO_OVERSAMPLING > 1
 	/* I2C runs at the fusion ODR: match the non-oversampled feed exactly. */
@@ -2524,22 +2657,86 @@ static void sensor_loop_handle_data_collection(bool *dc_active)
 }
 #endif
 
-static void sensor_loop_apply_mode(void)
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS && IMU_INT_EXISTS
+static bool sensor_fifo_veto(const sensor_loop_frame_t *frame)
 {
-	switch (sensor_mode) {
-	case SENSOR_SENSOR_MODE_LOW_NOISE:
-		set_update_time_ms(CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS);
-		LOG_INF("Switching sensors to low noise");
-		break;
-	case SENSOR_SENSOR_MODE_LOW_POWER:
-		set_update_time_ms(33);
-		LOG_INF("Switching sensors to low power");
-		break;
-	case SENSOR_SENSOR_MODE_LOW_POWER_2:
-		set_update_time_ms(100);
-		LOG_INF("Switching sensors to low power 2");
-		break;
-	};
+	return !sensor_fifo_max_interval || frame->rest == SENSOR_REST_INACTIVE
+		|| sensor_motion_state.motion_ms || sensor_fifo_rest.fast_motion
+		|| !main_ok || !sensor_motion_frame_current(frame->sensor_epoch)
+		|| sensor_motion_state.frame_invalid || atomic_get(&sensor_motion_discontinuity_pending)
+		|| atomic_get(&sensor_recovery_pending) || sensor_fast_first_update_pending
+		|| !sensor_calibration_imu_ready() || k_uptime_get() < sensor_startup_discard_until_ms
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+		|| (binding.mag_available && mag_enabled)
+#endif
+		|| get_status(SYS_STATUS_CALIBRATION_RUNNING | SYS_STATUS_SENSOR_ERROR)
+		|| sensor_calibration_sampling_pending()
+#if CONFIG_SENSOR_USE_TCAL
+		|| sensor_tcal_get_auto_calibration() || sensor_tcal_boot_calibration_pending()
+#endif
+#if CONFIG_SENSOR_TCAL_HEATED
+		|| sensor_tcal_heated_busy()
+#endif
+		|| test_mode_get() || connection_get_data_collection() || connection_get_data_collection_batch()
+		|| esb_ota_is_active() || connection_get_ota_suppressed()
+		|| tdma_profile_get() != 0 || sys_WOM_manual_pending();
+}
+
+static int sensor_fifo_rest_interval(const sensor_loop_frame_t *frame)
+{
+	if (sensor_fifo_veto(frame)) {
+		if (sensor_fifo_rest.tracking) {
+			sensor_fifo_rest_reset();
+		}
+		return CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS;
+	}
+	uint32_t now = (uint32_t)sensor_motion_state.frame_ms;
+	uint32_t elapsed = now - sensor_fifo_rest.last_ms;
+	sensor_fifo_rest.last_ms = now;
+	sensor_fifo_rest.bias_valid = false;
+	if (frame->rest == SENSOR_REST_HELD) {
+		return sensor_update_time_ms;
+	}
+	if (sensor_fifo_rest.tracking) {
+		sensor_fifo_rest.quiet_ms = MIN(5000U, sensor_fifo_rest.quiet_ms + elapsed);
+	}
+	sensor_fifo_rest.tracking = true;
+	if (sensor_fifo_rest.quiet_ms >= 5000 && sensor_fifo_max_interval >= 24) {
+		return 24;
+	}
+	if (sensor_fifo_rest.quiet_ms >= 1000 && sensor_fifo_max_interval >= 16
+		&& CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS < 16) {
+		return 16;
+	}
+	return CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS;
+}
+#endif
+
+static void sensor_loop_apply_mode(const sensor_loop_frame_t *frame)
+{
+#if !CONFIG_SENSOR_REST_FIFO_MAX_MS
+	ARG_UNUSED(frame);
+	if (!main_ok || last_sensor_mode == sensor_mode) {
+		return;
+	}
+#if IMU_INT_EXISTS
+	if (sensor_fast_first_update_pending) {
+		return;
+	}
+#endif
+	int next_ms = sensor_mode == SENSOR_SENSOR_MODE_LOW_POWER_2 ? 100
+		: sensor_mode == SENSOR_SENSOR_MODE_LOW_POWER ? 33 : CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS;
+	if (set_update_time_ms(next_ms)) {
+		last_sensor_mode = sensor_mode;
+	}
+#elif IMU_INT_EXISTS
+	int next_ms = sensor_fifo_rest_interval(frame);
+	if (main_ok && !sensor_fast_first_update_pending && next_ms != sensor_update_time_ms) {
+		set_update_time_ms(next_ms);
+	}
+#else
+	ARG_UNUSED(frame);
+#endif
 }
 
 static void sensor_loop_acquire(sensor_loop_frame_t *frame)
@@ -2566,10 +2763,6 @@ static void sensor_loop_acquire(sensor_loop_frame_t *frame)
 	}
 #endif
 
-	// Trigger reconfig on sensor mode change
-	bool reconfig = last_sensor_mode != sensor_mode;
-	last_sensor_mode = sensor_mode;
-
 	// Reading IMUs will take between 2.5ms (~7 samples, low noise) - 7ms (~33 samples, low power)
 	// Magneto sample will take ~400us
 	// Fusing data will take between 100us (~7 samples, low noise) - 500us (~33 samples, low power)
@@ -2595,15 +2788,10 @@ static void sensor_loop_acquire(sensor_loop_frame_t *frame)
 #endif
 #if IMU_INT_EXISTS
 	if (sensor_fast_first_update_pending && frame->packets > 0) {
-		sensor_fast_first_update_pending = false;
-		if (sensor_fifo_threshold > 1) {
-			uint8_t restored_pin_config = binding.imu->setup_DRDY(sensor_fifo_threshold);
-			if (!restored_pin_config) {
-				LOG_WRN("Failed to restore FIFO THS/WM/WTM to %d", sensor_fifo_threshold);
-			} else {
-				LOG_INF("Restored FIFO THS/WM/WTM to %d", sensor_fifo_threshold);
-			}
+		if (!set_update_time_ms(sensor_update_time_ms)) {
+			return;
 		}
+		sensor_fast_first_update_pending = false;
 	}
 #endif
 
@@ -2659,13 +2847,6 @@ static void sensor_loop_acquire(sensor_loop_frame_t *frame)
 	}
 #endif
 #endif
-
-	if (reconfig) // TODO: get rid of reconfig?
-	{
-		// Apply the next loop's watermark after acquisition; drivers may retain FIFO records.
-		// TODO: causing warnings since packet processing and loop timing still expects previous update_time
-		sensor_loop_apply_mode();
-	}
 
 	/* Keep the IMU interface enabled across iterations; suspend/resume
 	 * churn is pure overhead at 400 Hz. Other power paths still suspend it
@@ -2841,7 +3022,7 @@ static void sensor_loop_check_packets(sensor_loop_frame_t *frame, int64_t time_b
 				}
 			}
 		}
-		if (!sensor_int_during_loop && ++packet_errors == 10) {
+		if ((frame->packets || !sensor_int_during_loop) && ++packet_errors == 10) {
 			LOG_ERR("Packet error threshold exceeded");
 			set_sensor_fault(SYS_SENSOR_FAULT_OTHER);
 			atomic_set(&sensor_recovery_pending, 1);
@@ -3013,6 +3194,9 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 #endif
 	}
 	sensor_update_sensor_state(rest_state);
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS && IMU_INT_EXISTS
+	frame->rest = rest_state;
+#endif
 	if (!valid_q || !sensor_motion_frame_current(frame->sensor_epoch)) {
 		atomic_clear(&output_ready);
 		sensor_calibration_set_tcal_resting(false);
@@ -3115,7 +3299,7 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 #endif
 }
 
-static void sensor_loop_wait(int64_t time_begin)
+static void sensor_loop_wait(int64_t time_begin, int acquisition_ms)
 {
 	/* Feed watchdog at end of each loop iteration */
 	watchdog_feed(WDT_CHANNEL_SENSOR);
@@ -3132,7 +3316,7 @@ static void sensor_loop_wait(int64_t time_begin)
 		}
 	}
 
-	if (time_delta > sensor_update_time_ms && time_delta > max_loop_time) {
+	if (time_delta > acquisition_ms && time_delta > max_loop_time) {
 		max_loop_time = time_delta;
 	}
 
@@ -3142,7 +3326,7 @@ static void sensor_loop_wait(int64_t time_begin)
 			/* Only warn when the processing EMA shows the loop is
 			 * genuinely falling behind; single preempted iterations are
 			 * absorbed by the FIFO/catch-up. */
-			if (processing_work_time_ema_ms > (float)sensor_update_time_ms * 1.5f) {
+			if (processing_work_time_ema_ms > (float)acquisition_ms * 1.5f) {
 				LOG_WRN("Last update steps took up to %lld ms", max_loop_time);
 			} else {
 				LOG_DBG("Slow loop step %lld ms ignored (EMA %.2f ms)", max_loop_time, (double)processing_work_time_ema_ms);
@@ -3239,10 +3423,9 @@ static void sensor_loop_wait(int64_t time_begin)
 #if DEBUG
 	int64_t wait_begin_ticks = k_uptime_ticks();
 #endif
-	if (k_sem_take(&sensor_int_sem, K_NO_WAIT) == 0) {
-		/* INT arrived while the loop was still processing: loop immediately to catch up. */
-		LOG_DBG("FIFO THS/WM/WTM triggered during loop");
+	if (k_sem_take(&sensor_int_sem, K_NO_WAIT) == 0 || sensor_fifo_drain_pending) {
 		sensor_int_during_loop = true;
+		sensor_fifo_drain_pending = false;
 		k_yield();
 	} else if (k_sem_take(&sensor_int_sem, K_MSEC(sensor_update_time_ms + 10)) != 0) {
 		/* No INT in the window - FIFO watermark edge was missed or not produced. */
@@ -3327,15 +3510,14 @@ static void sensor_loop(void)
 			return;
 		}
 		int64_t time_begin = k_uptime_get();
+		int acquisition_ms = sensor_update_time_ms;
+		sensor_loop_frame_t frame = {0};
 #if DEBUG
 		sensor_window_iters++;
 #endif
 		if (main_ok && sensor_calibration_imu_ready()) {
 #if DEBUG
 			int64_t proc_begin_ticks = k_uptime_ticks();
-#endif
-			sensor_loop_frame_t frame = {0};
-#if DEBUG
 			frame.loop_begin = k_uptime_ticks();
 #endif
 
@@ -3347,9 +3529,7 @@ static void sensor_loop(void)
 #if CONFIG_CONNECTION_RAW_COLLECTION
 			sensor_loop_handle_data_collection(&frame.dc_active);
 			if (!main_ok) {
-				sensor_loop_wait(time_begin);
-				sensor_loop_leave();
-				continue;
+				goto wait;
 			}
 #endif
 #if DEBUG
@@ -3357,9 +3537,7 @@ static void sensor_loop(void)
 #endif
 			sensor_loop_acquire(&frame);
 			if (!main_ok) {
-				sensor_loop_wait(time_begin);
-				sensor_loop_leave();
-				continue;
+				goto wait;
 			}
 #if DEBUG
 			uint64_t acq_us = k_ticks_to_us_near64(k_uptime_ticks() - acq_begin_ticks);
@@ -3381,11 +3559,7 @@ static void sensor_loop(void)
 #endif
 				sensor_motion_prepare(frame.sensor_epoch, k_uptime_get());
 				if (!sensor_motion_frame_current(frame.sensor_epoch)) {
-					/* Finish the iteration and release the activity lock
-					 * before the suspension owner uses the sensor bus. */
-					sensor_loop_wait(time_begin);
-					sensor_loop_leave();
-					continue;
+					goto wait;
 				}
 				sensor_loop_process_fifo(&frame);
 #if DEBUG
@@ -3409,7 +3583,9 @@ static void sensor_loop(void)
 #endif
 		}
 
-		sensor_loop_wait(time_begin);
+wait:
+		sensor_loop_apply_mode(&frame);
+		sensor_loop_wait(time_begin, acquisition_ms);
 		sensor_loop_leave();
 	}
 }

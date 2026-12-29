@@ -42,7 +42,7 @@ else:
     'sensor_release_failed_restart',
     'sensor_shutdown', 'sensor_setup_WOM']))
 (dest / 'sensor_loop.inc').write_text(pieces(sensor, ['sensor_loop']))
-(dest / 'sensor_wait.inc').write_text(pieces(sensor, ['sensor_loop_wait']))
+(dest / 'sensor_wait.inc').write_text(pieces(sensor, ['sensor_loop_apply_mode', 'sensor_loop_wait']))
 suspend = sensor_function(sensor, 'main_imu_suspend')
 signature = extract_match(suspend, r'\A(?:static\s+)?int\s+main_imu_suspend\s*\(\s*void\s*\)')
 heated_suspend = 'static int sensor_suspend_heated(void)' + suspend[len(signature):]

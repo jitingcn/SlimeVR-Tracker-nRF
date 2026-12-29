@@ -82,6 +82,7 @@ static void sensor_calibration_imu_release_heated(void) { imu_heated=false; }
 TEST = r'''
 int main(void) {
  assert(sensor_calibration_request(CAL_REQUEST_IMU,CAL_REQUEST_USER)==0);
+ assert(!running && sensor_calibration_sampling_pending());
  uint16_t first=sensor_calibration_current_operation(); assert(first && accepted==1);
  assert(led_results[LED_ACCEPTED]==1 && led_results[LED_SUCCESS]==0);
  uint32_t first_generation=sensor_calibration_current_generation();
@@ -96,16 +97,20 @@ int main(void) {
  assert(rejected==1 && last_reason==CAL_REASON_BUSY && sensor_calibration_current_operation()==first);
  assert(sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER)==0);
  assert(sensor_calibration_current_operation()==0 && sample_ends==1);
+ assert(!sensor_calibration_sampling_pending());
  assert(sensor_calibration_request(CAL_REQUEST_IMU,CAL_REQUEST_AUTO_SILENT)==0);
+ assert(sensor_calibration_sampling_pending());
  assert(sensor_calibration_current_operation()==0 && accepted==1);
  assert(!requested_feedback.session && led_results[LED_ACCEPTED]==1 && led_results[LED_SUCCESS]==0);
  sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER);
  assert(sensor_calibration_request(CAL_REQUEST_TCAL_BOOT,CAL_REQUEST_AUTO)==0);
  assert(last_kind==(CAL_KIND_TCAL_BOOT|CAL_EVENT_ORIGIN_AUTO));
+ assert(sensor_calibration_sampling_pending());
  uint32_t boot_generation=sensor_calibration_current_generation();
  unsigned boot_events=accepted, boot_leds=led_results[LED_ACCEPTED], boot_ends=sample_ends, boot_wakes=wakes;
  calibration_finish_boot(BOOT_CAL_FALLBACK_IMU);
  assert(requested_calibration==CAL_REQUEST_IMU && calibration_kind==CAL_REQUEST_IMU);
+ assert(sensor_calibration_sampling_pending());
  assert(!sensor_calibration_generation_valid(boot_generation));
  assert(sensor_calibration_generation_valid(sensor_calibration_current_generation()));
  assert(!requested_operation && !requested_feedback.session);
@@ -116,12 +121,14 @@ int main(void) {
  assert(requested_feedback.session);
  calibration_finish_boot(-2);
  assert(!requested_calibration && !requested_feedback.session);
+ assert(!sensor_calibration_sampling_pending());
  assert(sensor_calibration_request(CAL_REQUEST_TCAL_BOOT,CAL_REQUEST_AUTO)==0);
  calibration_next_generation();
  calibration_finish_boot(BOOT_CAL_FALLBACK_IMU);
  assert(!requested_calibration);
  assert(sensor_request_calibration_mag()==0); first=sensor_calibration_current_operation();
  assert(first && requested_calibration==CAL_REQUEST_MAG && !sensor_manual_mag_collecting());
+ assert(sensor_calibration_sampling_pending());
  unsigned before=accepted; unsigned refused=rejected;
  assert(sensor_request_calibration_mag()==-EBUSY);
  assert(accepted==before && rejected==refused+1 && sensor_calibration_current_operation()==first);
@@ -130,11 +137,20 @@ int main(void) {
  assert(sensor_calibration_current_operation()!=first && requested_calibration==CAL_REQUEST_MAG);
  sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER);
  assert(sensor_request_calibration_sens(3,5)==-EINVAL);
+ assert(!sensor_calibration_sampling_pending());
  assert(last_reason==CAL_REASON_INVALID_ARGUMENT && sensor_calibration_current_operation()==0);
  assert(sensor_request_calibration_sens(2,0)==0);
+ assert(sensor_calibration_sampling_pending());
  assert(sens_cal_axis==2 && sens_cal_revolutions==CONFIG_SENSOR_SENS_REV);
  assert(sensor_calibration_current_operation()!=0);
  sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER);
+ assert(sensor_calibration_request(CAL_REQUEST_ACCEL_POSES,CAL_REQUEST_USER)==0);
+ assert(sensor_calibration_sampling_pending());
+ sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER);
+ assert(sensor_calibration_request(CAL_REQUEST_TCAL_RUNTIME,CAL_REQUEST_AUTO)==0);
+ assert(sensor_calibration_sampling_pending());
+ sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER);
+ assert(!sensor_calibration_sampling_pending());
 #if CONFIG_SENSOR_TCAL_HEATED
  assert(sensor_calibration_request(CAL_REQUEST_TCAL_HEATED,CAL_REQUEST_USER)==-EINVAL);
  assert(sensor_calibration_request(CAL_REQUEST_MAINTENANCE,CAL_REQUEST_USER)==-EINVAL);
@@ -146,6 +162,7 @@ int main(void) {
  imu_candidate=false;
  sensor_tcal_heated_lock();
  assert(sensor_calibration_heated_reserve_locked()==0);
+ assert(sensor_calibration_sampling_pending());
  sensor_tcal_heated_unlock();
  assert(imu_heated && requested_calibration==CAL_REQUEST_TCAL_HEATED);
  unsigned ends=sample_ends;
@@ -158,9 +175,11 @@ int main(void) {
  assert(sensor_calibration_maintenance_begin()==-EBUSY);
  sensor_tcal_heated_lock();
  sensor_calibration_heated_release_locked();
+ assert(!sensor_calibration_sampling_pending());
  sensor_tcal_heated_unlock();
  assert(!imu_heated && requested_calibration==0);
  assert(sensor_calibration_maintenance_begin()==0);
+ assert(!sensor_calibration_sampling_pending());
  assert(sensor_calibration_request(CAL_REQUEST_CLEAR,CAL_REQUEST_USER)==-EBUSY);
  sensor_tcal_heated_lock();
  assert(sensor_calibration_heated_reserve_locked()==-EBUSY);
@@ -185,6 +204,7 @@ int main(void) {
 
 def main():
     names = ("calibration_next_generation", "sensor_calibration_generation_valid",
+             "sensor_calibration_sampling_pending",
              "calibration_led_owner", "calibration_led_accept", "calibration_request_kind",
              "sensor_calibration_current_generation", "sensor_calibration_current_operation",
              "calibration_request_locked", "sensor_calibration_request", "calibration_finish_boot",

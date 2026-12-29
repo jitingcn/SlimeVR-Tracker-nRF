@@ -12,7 +12,8 @@ import tempfile
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
 from c_extract import (
     extract_block, extract_declaration_from_files, extract_define_from_files,
-    extract_from_files, extract_match, extract_span, sensor_function, sensor_sources,
+    extract_from_files, extract_match, extract_match_from_files, extract_span,
+    extract_typedef_from_files, sensor_function, sensor_sources,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -46,20 +47,20 @@ publish_policy = extract_span(
 transmit_policy = extract_span(
     publish, r'^[ \t]*bool\s+send_quat_data\s*=',
     r'^[ \t]*if\s*\(\s*now\s*-\s*last_retained_save_time\s*>=')
-watermark_init = extract_match(
-    function('sensor_init'),
-    r'^[ \t]*sensor_fast_first_update_pending\s*=\s*true\s*;\s*'
-    r'uint8_t\s+pin_config\s*=\s*set_update_time_ms\s*\(\s*sensor_update_time_ms\s*\)\s*;')
-watermark_restore = extract_block(
-    function('sensor_loop_acquire'),
-    r'^[ \t]*if\s*\(\s*sensor_fast_first_update_pending\s*&&\s*frame->packets\s*>\s*0\s*\)\s*\{')
+loop_tail = extract_match(function('sensor_loop'), r'^wait:\s*sensor_loop_apply_mode\(&frame\);\s*'
+                          r'sensor_loop_wait\([^;]+\);\s*sensor_loop_leave\(\);')
+watermark_init = extract_match(function('sensor_init'), r'^\s*uint8_t pin_config = sensor_fifo_start\(\);')
+fifo_read = extract_span(function('sensor_loop_acquire'), r'^[ \t]*uint8_t \*rawData = sensor_fifo_raw_buffer;',
+                         r'^[ \t]*sensor_loop_read_temperature\(')
+packet_check = extract_span(function('sensor_loop_check_packets'), r'\bint64_t now_ms = k_uptime_get\(\);',
+                            r'\bsensor_int_during_loop = false;', include_last=True)
 fixture = r'''
 #include <errno.h>
 #include <math.h>
 #include "util.h"
 #include "sensor/motion_state.h"
+#include "sensor/sensors_enum.h"
 #define CONFIG_DYNAMIC_ACTIVE_TIMEOUT 1
-#define CONFIG_SENSOR_GYRO_OVERSAMPLING 1
 #define CONFIG_SENSOR_ACCEL_OVERSAMPLING 1
 #define CONFIG_USE_ACTIVE_TIMEOUT 1
 #define CONFIG_SLEEP_ON_ACTIVE_TIMEOUT 1
@@ -71,8 +72,11 @@ fixture = r'''
 #define CONFIG_ACTIVE_TIMEOUT_IDLE_WAKE_DELAY 15000
 #define CONFIG_SENSOR_LP_TIMEOUT 500
 #define CONFIG_DELAY_SLEEP_ON_STATUS 1
-#define CONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS 13
 #define IMU_INT_EXISTS 1
+#define ARG_UNUSED(x) ((void)(x))
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#define K_NO_WAIT 0
+#define STATUS_INTERVAL_MS 10000
 #define K_FOREVER (-1)
 struct host_mutex { int held; };
 #define K_MUTEX_DEFINE(name) struct host_mutex name
@@ -86,11 +90,22 @@ static void k_sem_give(struct k_sem *p) {if(p->count<p->limit) p->count++;}
 #include "system/status.h"
 static int status_state;
 int get_status(enum sys_status mask) {return (status_state&mask)!=0;}
-static bool test_mode_get(void) {return false;}
-static bool esb_ota_is_active(void) {return false;}
-static bool connection_get_ota_suppressed(void) {return false;}
+static bool test_mode, ota_active, ota_suppressed, raw_batch, mag_enabled;
+static bool sampling, auto_cal, boot_cal, heated, imu_ready=true;
+static uint8_t relay;
+static bool test_mode_get(void) {return test_mode;}
+static bool esb_ota_is_active(void) {return ota_active;}
+static bool connection_get_ota_suppressed(void) {return ota_suppressed;}
 static bool esb_ready(void) {return true;}
-static uint8_t tdma_profile_get(void) {return 0;}
+static uint8_t tdma_profile_get(void) {return relay;}
+static bool sensor_calibration_sampling_pending(void) {return sampling;}
+static bool sensor_tcal_boot_calibration_pending(void) {return boot_cal;}
+static bool sensor_tcal_heated_busy(void) {return heated;}
+static bool sensor_calibration_imu_ready(void) {return imu_ready;}
+void set_sensor_fault(enum sys_sensor_fault fault) {
+    assert(fault==SYS_SENSOR_FAULT_OTHER);
+    status_state |= SYS_STATUS_SENSOR_ERROR;
+}
 #ifndef MAX
 #define MAX(a,b) ((a)>(b)?(a):(b))
 #endif
@@ -131,7 +146,7 @@ static void connection_signal_wake(void) {assert(!lock_depth); motion_wakes++;}
 static uint16_t connection_pose_rate_tps(void) {return 0;}
 static bool raw_collection_active;
 static bool connection_get_data_collection(void) { return raw_collection_active; }
-static bool connection_get_data_collection_batch(void) { return false; }
+static bool connection_get_data_collection_batch(void) { return raw_batch; }
 static void sensor_compute_device_and_reported_quat(float *src,float *device,float *reported) {
     memcpy(device,src,4*sizeof(float));memcpy(reported,src,4*sizeof(float));
 }
@@ -146,6 +161,7 @@ static unsigned auto_calibrations, tcal_motion_resets;
 static float temp=20;
 static int64_t last_data_time;
 static float gyro_actual_time=.006f,accel_actual_time=.01f;
+static float gyro_effective_time=.006f;
 static bool sensor_session_woke_from_wom=true,sensor_session_meaningful_motion;
 static struct sensor_activity_score sensor_session_activity_score={.last_update_ms=-1};
 static struct {unsigned wom_idle_wake_streak;} retained_data;
@@ -162,8 +178,10 @@ static void get_quat6(float *out) {
     if(invalid_6d) out[0]=NAN;
 }
 static void update_gyro(float *g,float dt) {(void)g;(void)dt;}
-static struct {bool (*take_rest_observation)(bool*); void (*get_quat)(float*); void (*update_gyro)(float*,float); void (*get_quat6)(float*); bool (*get_quats)(float*,float*);}
-    backend={take_observation,get_quat,update_gyro,get_quat6,NULL};
+static void get_bias(float *out) {memset(out,0,3*sizeof(float));}
+static void fusion_init(float g,float a,float m) {assert(g>0 && a>0 && (m>0)==mag_enabled);}
+static struct {bool (*take_rest_observation)(bool*); void (*get_quat)(float*); void (*update_gyro)(float*,float); void (*get_quat6)(float*); bool (*get_quats)(float*,float*); void (*get_gyro_bias)(float*); void (*init)(float,float,float);}
+    backend={take_observation,get_quat,update_gyro,get_quat6,NULL,get_bias,fusion_init};
 static const typeof(backend) *sensor_fusion=&backend;
 static int fusion_id=FUSION_VQF;
 static void sensor_diagnostics_on_cal_gyro(float *g) {(void)g;}
@@ -177,8 +195,8 @@ static void sensor_update_sensor_state(enum sensor_rest_state rest);
 static void sensor_tcal_continuous_motion_detected(void) {tcal_motion_resets++;}
 static void sensor_tcal_boot_calibration_check(void) {}
 static void sensor_tcal_check_auto_calibration(float t) {(void)t;auto_calibrations++;}
-static bool sensor_tcal_get_auto_calibration(void) {return false;}
-typedef struct {uint32_t sensor_epoch; bool dc_active, new_mag_data; uint16_t packets; int g_count,a_count;} sensor_loop_frame_t;
+static bool sensor_tcal_get_auto_calibration(void) {return auto_cal;}
+''' + extract_typedef_from_files(sources, 'sensor_loop_frame_t') + r'''
 static void sensor_apply_calibration_frame(void) {}
 static bool collection_failure, acquisition_failure;
 static unsigned frame_waits, frame_acquires, frame_publishes;
@@ -186,10 +204,23 @@ static void sensor_loop_handle_data_collection(bool *active) {
     (void)active;
     if(collection_failure) main_ok=false;
 }
-static void sensor_loop_wait(int64_t time_begin) {
-    assert(time_begin<=now_ms);
-    frame_waits++;
+static unsigned timed_waits, yields, idle_calls;
+static int last_wait_ms;
+static int k_sem_take(struct k_sem *p, int timeout) {
+    if (timeout) {timed_waits++; last_wait_ms=timeout;}
+    if (!p->count) return -EAGAIN;
+    p->count--;
+    return 0;
 }
+static void k_yield(void) {yields++;}
+static void watchdog_feed(int channel) {assert(channel==WDT_CHANNEL_SENSOR); frame_waits++;}
+static void sensor_life_mark_idle(void) {}
+static void sensor_life_mark_busy(void) {}
+static bool sensor_debug_is_active(void) {return false;}
+static void sys_interface_idle(void) {idle_calls++;}
+static float mag_feed_hz, processing_work_time_ema_ms;
+static uint32_t mag_vqf_updates_since_status;
+static int64_t last_status_time, max_loop_time;
 static void sensor_loop_leave(void) {}
 '''
 fixture += '''
@@ -211,46 +242,77 @@ for name in ('sys_cancel_WOM_locked', 'sys_cancel_WOM', 'sys_power_policy_lock',
     fixture += function(name, power) + '\n'
 for name in ('sensor_sensor_mode', 'sensor_sensor_timeout'):
     fixture += extract_from_files(sources, rf'^enum\s+{name}\s*\{{', semicolon=True) + '\n'
-for name in ('sensor_mode', 'sensor_timeout', 'was_ota_suppressed', 'sensor_actual_time',
-             'sensor_fifo_threshold', 'sensor_fast_first_update_pending', 'sensor_update_time_ms'):
+fixture += extract_match_from_files(sources, r'^#if CONFIG_SENSOR_USE_LOW_POWER_2\s+'
+                                     r'#define SENSOR_FIFO_RAW_BUFFER_SIZE [\s\S]*?^#endif') + '\n'
+fixture += extract_match_from_files(sources, r'^static uint8_t sensor_fifo_raw_buffer\[[^;]+;') + '\n'
+fixture += extract_define_from_files(sources, 'NO_PACKETS_TIMEOUT_MS') + '\n'
+for name in ('sensor_mode', 'last_sensor_mode', 'sensor_timeout', 'was_ota_suppressed', 'sensor_actual_time',
+             'sensor_fifo_threshold', 'sensor_fast_first_update_pending', 'sensor_update_time_ms',
+             'sensor_fifo_max_interval', 'sensor_fifo_rest', 'sensor_fifo_drain_pending',
+             'sensor_startup_discard_until_ms', 'sensor_int_timeouts', 'sensor_int_during_loop', 'packet_errors',
+             'sensor_progress', 'sensor_recovery_pending', 'no_packets_since_ms', 'no_packets_timeout_logged'):
     fixture += extract_declaration_from_files(sources, name) + '\n'
 fixture += r'''
-static uint16_t watermarks[4];
-static unsigned watermark_writes;
+enum { SENSOR_INTERFACE_DEV_IMU, SENSOR_INTERFACE_SPEC_SPI, SENSOR_INTERFACE_SPEC_I2C };
+static int bus = SENSOR_INTERFACE_SPEC_SPI;
+static int sensor_interface_get_spec(int dev) {assert(dev==SENSOR_INTERFACE_DEV_IMU); return bus;}
+static uint16_t watermarks[16], fifo_records;
+static unsigned watermark_writes, records_read;
+static bool write_error, irq_during_write;
 static uint8_t fake_setup_drdy(uint16_t threshold) {
     assert(watermark_writes < sizeof(watermarks)/sizeof(watermarks[0]));
     watermarks[watermark_writes++] = threshold;
-    return 3;
+    if (irq_during_write) sensor_interrupt_handler(NULL,NULL,0);
+    return write_error ? 0 : 3;
 }
-static const struct { uint8_t (*setup_DRDY)(uint16_t); } imu = {fake_setup_drdy};
+static uint16_t fifo_read(uint8_t *data,uint16_t bytes) {
+    assert(data==sensor_fifo_raw_buffer && bytes==sizeof(sensor_fifo_raw_buffer));
+    uint16_t count=fifo_records;
+    assert(count*20<=bytes);
+    fifo_records=0;
+    records_read+=count;
+    return count;
+}
+static const struct { uint8_t (*setup_DRDY)(uint16_t); uint16_t (*fifo_read)(uint8_t*,uint16_t); }
+    imu = {fake_setup_drdy, fifo_read};
+static struct { typeof(imu) *imu; int imu_id; bool mag_available; } binding = {&imu,IMU_ICM45686,true};
 '''
-if sources.has(r'^static int sensor_bind_devices\(void\)\s*\{'):
-    fixture += 'static struct { typeof(imu) *imu; } binding = {&imu};\n'
-else:
-    fixture += 'static const typeof(imu) *sensor_imu = &imu;\n'
 if split_temperature:
     fixture += function('sensor_last_imu_temperature') + '\n'
-fixture += function('set_update_time_ms') + '\n' + function('sensor_loop_apply_mode') + '\n'
-fixture += 'static uint8_t init_watermark(void) {\n' + watermark_init + '\nreturn pin_config;\n}\n'
-fixture += 'static void restore_watermark(sensor_loop_frame_t *frame) {\n' + watermark_restore + '\n}\n'
+for name in ('sensor_fifo_rest_reset', 'sensor_fifo_watermark', 'sensor_fifo_fits', 'sensor_fifo_start',
+             'set_update_time_ms', 'sensor_fifo_observe_gyro', 'sensor_loop_wait'):
+    fixture += function(name) + '\n'
+fixture += 'static uint8_t init_watermark(void) {\n' + extract_match(
+    function('sensor_init'), r'^\s*sensor_fifo_rest_reset\(\);') + watermark_init + '\nreturn pin_config;\n}\n'
+fixture += 'static void read_fifo(sensor_loop_frame_t *frame) {\n' + fifo_read + '\n}\n'
+fixture += 'static void check_packets(sensor_loop_frame_t *frame) {\n' + packet_check + '\n}\n'
 fixture += r'''
+static void sensor_loop_apply_mode(const sensor_loop_frame_t *frame);
 static void watermark_contracts(void) {
     sensor_actual_time = .002f;
     assert(sensor_update_time_ms == 13);
     assert(init_watermark() == 3 && watermark_writes == 1 && watermarks[0] == 1);
     sensor_loop_frame_t frame = {0};
-    restore_watermark(&frame);
+    read_fifo(&frame);
     assert(watermark_writes == 1);
-    frame.packets = 1;
-    restore_watermark(&frame);
-    restore_watermark(&frame);
+    fifo_records = 1;
+    read_fifo(&frame);
+    read_fifo(&frame);
     assert(watermark_writes == 2 && watermarks[1] == 6);
     sensor_mode = SENSOR_SENSOR_MODE_LOW_POWER;
-    sensor_loop_apply_mode();
+    sensor_loop_apply_mode(&frame);
     assert(sensor_update_time_ms == 33 && watermark_writes == 3 && watermarks[2] == 16);
     sensor_mode = SENSOR_SENSOR_MODE_LOW_NOISE;
-    sensor_loop_apply_mode();
+    sensor_loop_apply_mode(&frame);
     assert(sensor_update_time_ms == 13 && watermark_writes == 4 && watermarks[3] == 6);
+    write_error = true;
+    sensor_mode = SENSOR_SENSOR_MODE_LOW_POWER;
+    sensor_loop_apply_mode(&frame);
+    assert(!main_ok && sensor_recovery_pending && last_sensor_mode == SENSOR_SENSOR_MODE_LOW_NOISE);
+    assert(sensor_update_time_ms == 13 && sensor_fifo_threshold == 6);
+    main_ok = true; write_error = false; sensor_recovery_pending = 0; status_state = 0;
+    sensor_mode = SENSOR_SENSOR_MODE_LOW_NOISE;
+    watermark_writes = 0;
 }
 '''
 fixture += function('connection_pose_min_send_interval_ms', (ROOT / 'src/connection/connection.c').read_text()) + '\n'
@@ -271,6 +333,22 @@ for name in ('sensor_motion_take_discontinuity', 'sensor_motion_reset', 'sensor_
 fixture += function('sensor_lifecycle_lock_take') + '\n' + function('sensor_activity_quiesce') + '\n'
 fixture += function('main_imu_suspend') + '\n' + function('main_imu_resume') + '\n'
 fixture += r'''
+#define CONFIG_SENSOR_MAG_ODR 50
+static float mag_actual_time=.02f;
+static int gyro_oversample_n=CONFIG_SENSOR_GYRO_OVERSAMPLING;
+static void sensor_discard_partial_samples(void) {}
+static void sensor_calibration_reset_gyro_reference(void) {}
+static void sensor_mag_timing_reset(void) {}
+static bool sensor_fusion_get_mag_ref(float *norm,float *dip) {(void)norm;(void)dip;return false;}
+static void sensor_fusion_set_mag_ref(float norm,float dip) {(void)norm;(void)dip;}
+static void sensor_finish_mag_fusion_restart(bool restart) {assert(restart);}
+'''
+fixture += extract_from_files(sources, r'^struct fusion_periods\s*\{', semicolon=True) + '\n'
+fixture += function('sensor_fusion_periods') + '\n' + function('main_imu_restart') + '\n'
+fixture += '#if CONFIG_SENSOR_REST_FIFO_MAX_MS\n#define CONFIG_SENSOR_TCAL_HEATED 1\n'
+fixture += function('sensor_fifo_veto') + '\n#undef CONFIG_SENSOR_TCAL_HEATED\n'
+fixture += function('sensor_fifo_rest_interval') + '\n#endif\n' + function('sensor_loop_apply_mode') + '\n'
+fixture += r'''
 static uint64_t sensor_window_acq_us, sensor_window_acq_max_us;
 #define k_ticks_to_us_near64(x) (x)
 static bool interrupt_acquire;
@@ -289,13 +367,12 @@ static void publish_observation(sensor_loop_frame_t *frame) {
     local_rest=false;
 '''
 fixture += publish_policy + 'local_rest=resting;\n' + transmit_policy + '\n}\n'
-fixture += 'static void frame_once(void) { for(unsigned iteration=0;iteration<1;iteration++) { int64_t time_begin=now_ms; sensor_loop_frame_t frame={0};\n' + acquire
+fixture += 'static void frame_once(void) { int64_t time_begin=now_ms; int acquisition_ms=sensor_update_time_ms; sensor_loop_frame_t frame={0};\n' + acquire
 fixture += r'''
     sensor_motion_prepare(frame.sensor_epoch,now_ms);
     sensor_rest_detector_update_accel(&rest_detector,sensor_loop_avg_a,accel_actual_time);
     publish_observation(&frame);
-    sensor_loop_wait(time_begin);
-    }
+''' + loop_tail + r'''
 }
 static unsigned known,unknown,unavailable;
 static void drain(unsigned duration) {
@@ -344,6 +421,9 @@ static bool sample(uint32_t at,int gyro,int accel,float degrees) {
     if(accel) sensor_rest_detector_update_accel(&rest_detector,sensor_loop_avg_a,accel_actual_time);
     detector_pending=gyro||accel;
     publish_observation(&frame);
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS
+    sensor_loop_apply_mode(&frame);
+#endif
     return local_rest;
 }
 static float active_yaw_fixture(void) {
@@ -581,6 +661,9 @@ static void pm_frame_failure_contracts(void) {
     frame_once();
     assert(frame_waits==waits+3 && frame_acquires==acquires+2 && frame_publishes==publishes+1);
 }
+#if CONFIG_SENSOR_REST_FIFO_MAX_MS
+#include "test_fifo.c"
+#else
 int main(void) {
     assert(host_init()==0);
     watermark_contracts();
@@ -608,6 +691,7 @@ int main(void) {
     magnetic_heading_sleep_contracts();
     puts("PASS actual sensor rest/activity/freshness/local eligibility and epoch publication contracts");
 }
+#endif
 '''
 with tempfile.TemporaryDirectory(prefix='sensor-events-') as tmp:
     tmp = Path(tmp)
@@ -619,9 +703,12 @@ with tempfile.TemporaryDirectory(prefix='sensor-events-') as tmp:
     c = tmp / 'sensor.c'
     c.write_text('#include "leaves.h"\n#include "' + str(ROOT / 'src/connection/tracker_events.c') + '"\n' + fixture + '\n#include "' + str(ROOT / 'src/util.c') + '"\n')
     binary = tmp / 'sensor'
-    for tcal in (0, 1):
+    for tcal, maximum, low, oversampling in ((0, 0, 13, 1), (1, 0, 13, 1), (1, 24, 6, 1),
+                                             (1, 24, 6, 4), (1, 16, 6, 1), (0, 24, 20, 1)):
         subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
-            '-std=gnu11', '-O0', '-g', '-DCONFIG_CONNECTION_RAW_COLLECTION=1',
+            '-std=gnu11', '-O0', '-g', '-DCONFIG_CONNECTION_RAW_COLLECTION=1', '-I', str(HERE),
+            f'-DCONFIG_SENSOR_REST_FIFO_MAX_MS={maximum}', f'-DCONFIG_SENSOR_UPDATE_TIME_LOW_NOISE_MS={low}',
+            f'-DCONFIG_SENSOR_GYRO_OVERSAMPLING={oversampling}',
             '-DCONFIG_SENSOR_USE_MAGNETOMETER=1', f'-DCONFIG_SENSOR_USE_TCAL={tcal}',
             '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-variable',
             '-I', str(tmp), '-I', str(ROOT / 'src'), str(c),

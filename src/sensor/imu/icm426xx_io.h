@@ -76,8 +76,10 @@ static inline float icm426xx_temp_read(uint8_t reg, float temperature, bool temp
 static inline uint8_t icm426xx_setup_DRDY(uint8_t watermark_reg, uint8_t source_reg, uint16_t threshold)
 {
 	uint8_t buf[2] = {threshold & 0xFF, (threshold >> 8) & 0x0F};
-	ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, watermark_reg, buf, sizeof(buf));
-	ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, source_reg, 0x04);
+	if (ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, watermark_reg, buf, sizeof(buf))
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, source_reg, 0x04)) {
+		return 0;
+	}
 	return NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW;
 }
 

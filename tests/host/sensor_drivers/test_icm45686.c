@@ -1289,9 +1289,16 @@ static void test_icm45686_fifo_failures(void)
 
 static void test_icm45686_watermark_progress(void)
 {
+	const uint8_t regs[] = {ICM45686_FIFO_CONFIG1_0, ICM45686_INT1_CONFIG0};
+	for (size_t i = 0; i < ARRAY_SIZE(regs); i++) {
+		reset_model(false);
+		fail_on(WRITE, regs[i], 0, false);
+		assert(icm45_setup_DRDY(2) == 0);
+		expect_failure_stopped();
+	}
 	for (unsigned batch = 1; batch <= 2; batch++) {
 		reset_model(false);
-		icm45_setup_DRDY(batch);
+		assert(icm45_setup_DRDY(batch) != 0);
 		uint8_t data[40];
 		unsigned next_id = 1;
 		for (unsigned cycle = 0; cycle < 3; cycle++) {
@@ -1308,7 +1315,7 @@ static void test_icm45686_watermark_progress(void)
 		}
 	}
 	reset_model(false);
-	icm45_setup_DRDY(0);
+	assert(icm45_setup_DRDY(0) != 0);
 	append_frame(1);
 	append_frame(2);
 	assert(hw.fifo_events == 0);

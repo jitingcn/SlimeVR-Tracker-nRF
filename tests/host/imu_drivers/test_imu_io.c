@@ -52,6 +52,16 @@ static size_t write_index(uint8_t reg, uint8_t value)
 	return 0;
 }
 
+static void test_drdy_write_failures(uint8_t (*setup)(uint16_t), size_t writes)
+{
+	for (size_t i = 1; i <= writes; i++) {
+		size_t failed = host_bus_transaction_count() + i;
+		host_bus_fail_transaction(failed);
+		assert(setup(0x123) == 0);
+		assert(host_bus_transaction_count() == failed);
+	}
+}
+
 struct icm_case {
 	int (*init)(float, float, float, float *, float *);
 	uint16_t (*fifo_read)(uint8_t *, uint16_t);
@@ -101,6 +111,7 @@ static void test_icm(const struct icm_case *d)
 	d->gyro_read(v);
 	assert(v[0] == 0 && v[1] == 0 && v[2] == 0);
 	host_bus_fail_read(-1);
+	test_drdy_write_failures(d->drdy, 2);
 	assert(d->drdy(0xFAB) == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
 	assert(host_bus_register(d->watermark) == 0xAB);
 	assert(host_bus_register(d->watermark + 1) == 0x0F);
@@ -205,8 +216,7 @@ static void test_icm56686_interrupts(void)
 	const uint8_t active_low = NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW;
 	host_bus_reset();
 	host_bus_set_register(0x1d, 0x80);
-	host_bus_fail_transaction(1);
-	assert(imu->setup_DRDY(0x123) == 0);
+	test_drdy_write_failures(imu->setup_DRDY, 2);
 	assert(imu->setup_DRDY(0x123) == active_low);
 	assert(host_bus_register(0x22) == 0x23 && host_bus_register(0x23) == 1);
 	assert(host_bus_register(0x1a) == 0x02);
@@ -568,6 +578,7 @@ static void test_lsm_gyro_sleep(const sensor_imu_t *imu, uint8_t ctrl2, uint8_t 
 	uint8_t active_batching = host_bus_register(fifo_ctrl3);
 	uint8_t gyro_odr = host_bus_register(ctrl2) & gyro_odr_mask;
 	assert(gyro_odr != 0 && (active_batching & 0xf0) && (active_batching & 0x0f));
+	test_drdy_write_failures(imu->setup_DRDY, 2);
 	assert(imu->setup_DRDY(0x123) == (NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW));
 	assert(host_bus_register(LSM6DSV_COUNTER_BDR_REG1) == 0x21);
 
@@ -610,6 +621,7 @@ int main(int argc, char **argv)
 
 	if (argc == 1 || !strcmp(argv[1], "lsm")) {
 		test_lsm_gyro_standby_from_off(&sensor_imu_lsm6dsm, LSM6DSM_CTRL2, LSM6DSM_CTRL4, LSM6DSM_FIFO_CTRL3);
+		test_drdy_write_failures(lsm6dsm_setup_DRDY, 3);
 		test_lsm_gyro_standby_from_off(&sensor_imu_lsm6dso, LSM6DSO_CTRL2, LSM6DSO_CTRL4, LSM6DSO_FIFO_CTRL3);
 		test_dso_fifo_discontinuity();
 		float a = -42, g = -43;

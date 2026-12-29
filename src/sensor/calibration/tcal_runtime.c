@@ -1395,24 +1395,26 @@ static void sensor_boot_cal_abandon(uint8_t reason)
 	tracker_events_notify();
 }
 
+static bool sensor_boot_cal_due(int64_t *uptime)
+{
+	if (!retained->bootCalState.enabled || retained->bootCalState.completed || !sensor_tcal_get_enabled()) {
+		return false;
+	}
+	*uptime = system_uptime_since_boot_ms();
+	return *uptime >= BOOT_CAL_TIME_WINDOW_START_MS;
+}
+
+bool sensor_tcal_boot_calibration_pending(void)
+{
+	int64_t uptime;
+	return sensor_boot_cal_due(&uptime) && uptime < BOOT_CAL_TIME_WINDOW_END_MS;
+}
+
 /* The worker collects bias; the sensor loop only admits attempts. */
 void sensor_tcal_boot_calibration_check(void)
 {
-	// Check if feature is enabled
-	if (!retained->bootCalState.enabled || !sensor_tcal_get_enabled()) {
-		return;
-	}
-
-	// Check if already completed or requested
-	if (retained->bootCalState.completed) {
-		return;
-	}
-
-	// Check time window using uptime
-	int64_t uptime = system_uptime_since_boot_ms();
-
-	// Before window starts
-	if (uptime < BOOT_CAL_TIME_WINDOW_START_MS) {
+	int64_t uptime;
+	if (!sensor_boot_cal_due(&uptime)) {
 		return;
 	}
 

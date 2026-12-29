@@ -172,6 +172,11 @@ def main():
 
         header = config("defaults", {})
         defaults_text = header.read_text()
+        assert "#define CONFIG_SENSOR_REST_FIFO_MAX_MS 0" in defaults_text
+        for maximum in (16, 24):
+            config(f"rest-fifo-{maximum}", {"SENSOR_REST_FIFO_MAX_MS": maximum})
+        for maximum in (-1, 25):
+            config(f"rest-fifo-{maximum}", {"SENSOR_REST_FIFO_MAX_MS": maximum}, success=False)
         assert "CONFIG_CLOCK_CONTROL_NRF_K32SRC_RC_CALIBRATION" not in defaults_text
         assert "#define CONFIG_LOG_SPEED 1" in defaults_text
         assert "#define CONFIG_LOG_MAX_LEVEL 4" in defaults_text

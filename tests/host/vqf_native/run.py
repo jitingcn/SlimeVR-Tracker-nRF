@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the production VQF wrapper and native filter lifecycle on host."""
+"""Exercise native VQF lifecycle and VQF/EqF FIFO batch equivalence."""
 import importlib.util
 import os
 from pathlib import Path
@@ -11,20 +11,21 @@ import tempfile
 ROOT = Path(os.environ.get('SOURCE_ROOT', Path(__file__).resolve().parents[3]))
 
 
-def translation_unit():
-    source = (ROOT / 'src/sensor/fusion/vqf/vqf.c').read_text()
-    helper = ROOT / 'tests/host/harness/python/c_extract.py'
-    spec = importlib.util.spec_from_file_location('vqf_host_c_extract', helper)
-    extract = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(extract)
-    for pattern, semicolon in (
-        (r'^void vqf_get_debug_info\([^;{}]*\)\s*\{', False),
-        (r'^const sensor_fusion_t sensor_fusion_vqf\s*=\s*\{', True),
-    ):
-        block = extract.extract_block(source, pattern, semicolon=semicolon)
-        source = source.replace(block, '', 1)
+helper = ROOT / 'tests/host/harness/python/c_extract.py'
+spec = importlib.util.spec_from_file_location('vqf_host_c_extract', helper)
+extract = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(extract)
+
+
+def fusion_wrapper(name):
+    source = (ROOT / f'src/sensor/fusion/{name}/{name}.c').read_text()
+    if name == 'vqf':
+        debug = extract.extract_block(source, r'^void vqf_get_debug_info\([^;{}]*\)\s*\{')
+        source = source.replace(debug, '', 1)
     source = re.sub(r'^#include[^\n]*\n', '', source, flags=re.M)
-    return r'''
+    interface = extract.SourceBundle([ROOT / 'src/sensor/sensor.h'])
+    fusion_type = extract.extract_typedef_from_files(interface, 'sensor_fusion_t')
+    preamble = r'''
 #include <assert.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -32,7 +33,6 @@ def translation_unit():
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
-#include "vqf.h"
 #define IS_ENABLED(x) (x)
 #define ARG_UNUSED(x) ((void)(x))
 #define ALWAYS_INLINE inline
@@ -40,11 +40,20 @@ def translation_unit():
 #define printk(...) ((void)0)
 #define CONST_EARTH_GRAVITY 9.80665f
 struct retained_data { unsigned char fusion_data[904]; };
+''' + fusion_type + '\n'
+    if name == 'eqf':
+        return preamble + '#include "util.h"\n' + source
+    return preamble + r'''
+#include "vqf.h"
 static bool host_mag_available, host_mag_enabled;
 bool sensor_get_mag_available(void) { return host_mag_available; }
 bool sensor_get_mag_enabled(void) { return host_mag_enabled; }
 void vqf_get_quat(float *q);
-''' + source + r'''
+''' + source
+
+
+def translation_unit():
+    return fusion_wrapper('vqf') + r'''
 _Static_assert(VQF_MEM_SIZE <= 904, "Persisted VQF payload exceeds retained capacity");
 _Static_assert(sizeof(((struct retained_data *)0)->fusion_data) == 904,
                "Retained VQF storage capacity changed");
@@ -619,6 +628,30 @@ int main(void) {
 '''
 
 
+def check_batches(directory, cc, common, core):
+    sensor = extract.sensor_sources(ROOT)
+    feed = [extract.extract_block((ROOT / 'src/util.c').read_text(),
+                                  r'^bool v_finite\([^;{}]*\)\s*\{')]
+    feed += [extract.sensor_function(sensor, name) for name in (
+        'sensor_discard_gyro_window', 'sensor_reject_gyro_sample',
+        'feed_calibrated_gyro', 'feed_gyro_sample', 'feed_calibrated_accel',
+        'feed_accel_sample', 'sensor_loop_process_fifo')]
+    (directory / 'batch_feed.h').write_text('\n\n'.join(feed))
+    test = Path(__file__).with_name('test_batch.c').read_text()
+    for name in ('vqf', 'eqf'):
+        source = directory / f'batch-{name}.c'
+        source.write_text(fusion_wrapper(name) +
+                          f'\nstatic const sensor_fusion_t *const sensor_fusion = &sensor_fusion_{name};\n'
+                          + test)
+        binary = directory / f'batch-{name}'
+        objects = [str(core)] if name == 'vqf' else []
+        subprocess.run(cc + common + ['-DCONFIG_SENSOR_GYRO_OVERSAMPLING=1',
+                                      '-I' + str(ROOT / 'src'), str(source),
+                                      str(ROOT / 'src/sensor/motion_state.c'),
+                                      *objects, '-lm', '-o', str(binary)], check=True)
+        subprocess.run(['rtk', 'proxy', str(binary), name], check=True)
+
+
 def main():
     with tempfile.TemporaryDirectory(prefix='vqf-native-') as tmp:
         directory = Path(tmp)
@@ -644,6 +677,8 @@ def main():
                                           '-c', str(ROOT/'vqf-c/src/vqf.c'), '-o', str(core)], check=True)
             subprocess.run(cc + common + [str(source), str(core), '-lm', '-o', str(binary)], check=True)
             subprocess.run(['rtk', 'proxy', str(binary)], check=True)
+            if name == '90-mag0':
+                check_batches(directory, cc, common, core)
             # Only the application uses fast-math; preserve native NaN startup arithmetic.
             fast_source = directory / 'fast-wrapper.c'
             fast_source.write_text(translation_unit().split('static void scalar_filter_native(void)', 1)[0]

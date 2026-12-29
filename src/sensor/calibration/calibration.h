@@ -148,6 +148,7 @@ enum cal_request_origin {
 /* QUERY returns the pending request ID, or 0 when idle. CLEAR ends sample
  * admission and clears the slot, not a candidate already handed to its owner. */
 int sensor_calibration_request(int id, enum cal_request_origin origin);
+bool sensor_calibration_sampling_pending(void);
 /* Reserve the request slot without starting a collector, in every build. */
 int sensor_calibration_maintenance_begin(void);
 void sensor_calibration_maintenance_end(void);
@@ -236,6 +237,7 @@ bool sensor_tcal_assess_quality(float current_temp, tcal_quality_t *quality);
 
 // Boot calibration functions
 bool sensor_tcal_boot_quality(float current_temp, tcal_quality_t *quality);
+bool sensor_tcal_boot_calibration_pending(void);
 void sensor_tcal_boot_calibration_check(void);
 int sensor_boot_cal_set_enabled(bool enabled);
 void sensor_boot_cal_get_doffset(float offset[3]);

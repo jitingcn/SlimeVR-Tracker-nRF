@@ -17,6 +17,7 @@
 #define CONFIG_CONNECTION_RAW_COLLECTION 0
 #define CONFIG_SENSOR_STARTUP_DISCARD_MS 100
 #define IMU_INT_EXISTS 0
+#define CONFIG_SENSOR_REST_FIFO_MAX_MS 24
 #define DEBUG 0
 #define STATUS_INTERVAL_MS 10000
 #define SENSOR_IMU_SPI_EXISTS 0
@@ -226,14 +227,11 @@ static bool recoverable_failure;
 static bool allow_frames, hold_old_publish;
 static int heater_stop_error, heater_stop_attempts;
 static int scan_suspend_error, shutdown_result, result1, result2, result3, self_scan_result, self_suspend_result;
-static float processing_work_time_ema_ms, sensor_window_fused_angle_rad;
+static float processing_work_time_ema_ms;
 static int64_t max_loop_time, last_status_time, sensor_startup_discard_until_ms;
 static bool sensor_startup_discard_logged;
 static int sensor_update_time_ms = 5;
-static uint32_t sensor_int_timeouts, sensor_window_iters, sensor_window_publishes, sensor_window_ints;
-static uint64_t sensor_window_proc_us, sensor_window_wait_us, sensor_window_acq_us, sensor_window_vqf_us;
-static uint64_t sensor_window_packets, sensor_window_acq_max_us, sensor_window_proc_max_us;
-static uint64_t sensor_window_resume_max_us, sensor_window_fifo_max_us;
+static uint32_t sensor_int_timeouts;
 typedef struct { uint32_t sensor_epoch; int packets; } sensor_loop_frame_t;
 
 static void sensor_scan_thread(void);
@@ -356,9 +354,9 @@ static int sensor_init(void)
 }
 
 #include "sensor_wait.inc"
-static void observed_loop_wait(int64_t time_begin)
+static void observed_loop_wait(int64_t time_begin, int acquisition_ms)
 {
-    sensor_loop_wait(time_begin);
+    sensor_loop_wait(time_begin, acquisition_ms);
     k_sem_give(&loop_progress);
 }
 static void observed_loop_leave(void)

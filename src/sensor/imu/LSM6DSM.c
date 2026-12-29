@@ -336,11 +336,12 @@ uint8_t lsm6dsm_setup_DRDY(uint16_t threshold)
 	uint8_t buf[2];
 	buf[0] = words & 0xFF;
 	buf[1] = (words >> 8) & 0x07;
-	ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, LSM6DSM_FIFO_CTRL1, buf, 2);
-	/* LSM6DSM has no COUNTER_BDR (unlike LSM6DSV); use pulsed INT1_DRDY_G for
-	 * per-sample wakeup, with INT1_FTH as the burst/catch-up backup. */
-	ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSM_INT1_CTRL, 0x0A);      // INT1_FTH | INT1_DRDY_G
-	ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSM_DRDY_PULSE_CFG, 0x80); // pulsed DRDY (75 us)
+	/* LSM6DSM has no COUNTER_BDR; INT1_FTH backs up pulsed INT1_DRDY_G. */
+	if (ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, LSM6DSM_FIFO_CTRL1, buf, sizeof(buf))
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSM_INT1_CTRL, 0x0A)
+		|| ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, LSM6DSM_DRDY_PULSE_CFG, 0x80)) {
+		return 0;
+	}
 	return NRF_GPIO_PIN_PULLUP << 4 | NRF_GPIO_PIN_SENSE_LOW; // active low
 }
 

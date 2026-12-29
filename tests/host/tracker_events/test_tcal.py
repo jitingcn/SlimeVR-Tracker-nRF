@@ -610,13 +610,16 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(scenario, "boot_enabled_commit")) {
         assert(sensor_boot_cal_set_enabled(false) == 0 && !retained->bootCalState.enabled);
+        assert(sensor_tcal_get_enabled() && !sensor_tcal_boot_calibration_pending());
         expect_warm_commit(1);
         assert(sensor_boot_cal_set_enabled(false) == 0);
         expect_warm_commit(1);
         assert(sensor_boot_cal_set_enabled(true) == 0 && retained->bootCalState.enabled);
+        assert(sensor_tcal_boot_calibration_pending());
         expect_warm_commit(2);
     } else if (!strcmp(scenario, "boot_disabled")) {
         sensor_tcal_set_enabled(false);
+        assert(!sensor_tcal_boot_calibration_pending());
         sensor_tcal_boot_calibration_check();
         assert(request_count == 0 && event_count == 0);
         assert(sensor_perform_boot_calibration() == 0);
@@ -763,13 +766,17 @@ int main(int argc, char **argv) {
             temperature = 10.0f;
             sensor_tcal_boot_calibration_check();
             assert(!retained->bootCalState.completed && request_count == 0 && event_count == 0);
+            assert(sensor_tcal_boot_calibration_pending());
             clock_ms++;
+            assert(!sensor_tcal_boot_calibration_pending());
+            assert(!retained->bootCalState.completed && event_count == 0);
         } else {
             retained->tempCalState.count = 0;
             memset(retained->tempCalPoints, 0, sizeof(retained->tempCalPoints));
         }
         for (unsigned i = 0; i < 1000; ++i) sensor_tcal_boot_calibration_check();
         assert(retained->bootCalState.completed && begin_count == 1);
+        assert(!sensor_tcal_boot_calibration_pending());
         expect_warm_commit(1);
         assert(last_kind == (CAL_KIND_TCAL_BOOT | CAL_EVENT_ORIGIN_AUTO));
         expect_terminal(CAL_OUTCOME_SKIPPED, CAL_PHASE_WAIT_STILL, expired ? CAL_REASON_EXPIRED : CAL_REASON_NO_TCAL_COVERAGE);
@@ -788,9 +795,11 @@ int main(int argc, char **argv) {
         expect_terminal(CAL_OUTCOME_SKIPPED, CAL_PHASE_WAIT_STILL, CAL_REASON_NO_TCAL_COVERAGE);
     } else if (!strcmp(scenario, "gate_warmup")) {
         clock_ms = BOOT_CAL_TIME_WINDOW_START_MS - 1;
+        assert(!sensor_tcal_boot_calibration_pending());
         sensor_tcal_boot_calibration_check();
         assert(!retained->bootCalState.completed && request_count == 0);
         clock_ms++;
+        assert(sensor_tcal_boot_calibration_pending());
         temperature = 10.0f;
         sensor_tcal_boot_calibration_check();
         assert(!retained->bootCalState.completed && request_count == 0 && event_count == 0);
@@ -944,6 +953,7 @@ parts.extend(function(name) for name in (
     "sensor_tcal_assess_quality", "sensor_tcal_boot_quality", "sensor_tcal_calculate_doffset_locked",
     "sensor_tcal_calculate_doffset", "sensor_boot_cal_abandon",
     "sensor_boot_cal_failed", "sensor_boot_cal_set_enabled",
+    "sensor_boot_cal_due", "sensor_tcal_boot_calibration_pending",
     "sensor_tcal_boot_calibration_check", "sensor_perform_boot_calibration",
     "sensor_perform_runtime_calibration",
     "sensor_tcal_check_auto_calibration",

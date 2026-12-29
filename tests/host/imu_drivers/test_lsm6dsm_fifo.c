@@ -62,7 +62,9 @@ static void configure(float a, float g)
 
 static void watermark(uint16_t samples, uint16_t words)
 {
-	lsm6dsm_setup_DRDY(samples);
+	assert(lsm6dsm_setup_DRDY(samples) != 0);
+	assert(host_bus_register(LSM6DSM_INT1_CTRL) == 0x0a);
+	assert(host_bus_register(LSM6DSM_DRDY_PULSE_CFG) == 0x80);
 	assert(host_bus_register(LSM6DSM_FIFO_CTRL1) == (words & 255));
 	assert(host_bus_register(LSM6DSM_FIFO_CTRL1 + 1) == (words >> 8));
 }

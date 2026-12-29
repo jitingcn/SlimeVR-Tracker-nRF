@@ -213,8 +213,8 @@ typedef struct sensor_imu {
 	float (*temp_read)(void); // deg C; failure sentinel is driver-specific
 
 	/* Return packed nRF GPIO pull (high nibble) and sense (low nibble)
-	 * settings. Zero means unavailable; some drivers only log I/O failures
-	 * and still return pin settings. Watermark encoding is chip-specific. */
+	 * settings. DRDY returns zero if the watermark could not be configured.
+	 * Watermark encoding is chip-specific. */
 	uint8_t (*setup_DRDY)(uint16_t threshold);
 	uint8_t (*setup_WOM)(void);
 

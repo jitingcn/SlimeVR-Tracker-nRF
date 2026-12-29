@@ -76,6 +76,11 @@ static uint32_t calibration_next_generation(void)
 	return generation;
 }
 
+bool sensor_calibration_sampling_pending(void)
+{
+	return atomic_get(&calibration_kind) != 0;
+}
+
 bool sensor_calibration_generation_valid(uint32_t generation)
 {
 	return !generation || generation == (uint32_t)atomic_get(&calibration_generation);
@@ -155,6 +160,7 @@ int sensor_calibration_heated_reserve_locked(void)
 	if (!err) {
 		requested_calibration = CAL_REQUEST_TCAL_HEATED;
 		requested_operation = 0;
+		atomic_set(&calibration_kind, CAL_REQUEST_TCAL_HEATED);
 		calibration_signal_wake();
 	}
 	return err;
@@ -165,6 +171,7 @@ void sensor_calibration_heated_release_locked(void)
 	if (requested_calibration == CAL_REQUEST_TCAL_HEATED) {
 		requested_calibration = 0;
 		sensor_calibration_imu_release_heated();
+		atomic_set(&calibration_kind, 0);
 	}
 }
 

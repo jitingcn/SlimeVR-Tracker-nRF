@@ -92,9 +92,8 @@ static inline bool lsm6dsx_setup_drdy(uint16_t threshold, uint8_t accel_odr, uin
 
 	/* Keep the shared 10-bit threshold; DSO also supports an 11th bit. */
 	uint8_t buf[] = {((threshold >> 8) & 0x03) | (gyro_odr > accel_odr ? 0x20 : 0), threshold & 0xff};
-	ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, counter_bdr_reg1, buf, sizeof(buf));
-	ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, int1_ctrl, 0x40);
-	return true;
+	return !ssi_burst_write(SENSOR_INTERFACE_DEV_IMU, counter_bdr_reg1, buf, sizeof(buf))
+		&& !ssi_reg_write_byte(SENSOR_INTERFACE_DEV_IMU, int1_ctrl, 0x40);
 }
 
 #endif

@@ -37,6 +37,8 @@ typedef atomic_int atomic_t;
 static inline int atomic_get(const atomic_t *p) { return atomic_load(p); }
 static inline int atomic_inc(atomic_t *p) { return atomic_fetch_add(p, 1); }
 #define CONFIG_SENSOR_USE_SENS_CALIBRATION 1
+#define CONFIG_SENSOR_REST_FIFO_MAX_MS 24
+#define IMU_INT_EXISTS 1
 #define CONFIG_SENSOR_SENS_REV 1
 #define CONFIG_SENSOR_TCAL_HEATED 0
 #define DEBUG 1
@@ -175,7 +177,8 @@ gyro_feed = [sensor_function(sensor, name) for name in (
 parts += [calibrated_gyro, '#if CONFIG_SENSOR_GYRO_OVERSAMPLING > 1']
 parts += [sensor_function(sensor, name) for name in (
     'gyro_dq_mul', 'gyro_dq_accumulate_sample', 'gyro_dq_to_feed_gyro')]
-parts += ['#endif', *gyro_feed]
+parts += ['#endif', extract_declaration_from_files(sensor, 'sensor_fifo_rest'),
+          sensor_function(sensor, 'sensor_fifo_observe_gyro'), *gyro_feed]
 main = r'''
 
 static void feed_raw(float raw[3], int *count, bool valid_acquisition) {
@@ -279,6 +282,29 @@ int main(int argc, char **argv) {
     gyro_effective_time = gyro_actual_time * n;
     gyro_dq_acc[0] = 1.0f;
 #endif
+    if (argc > 2 && !strcmp(argv[2], "fifo")) {
+        const float fast[] = {11.35f, -.75f, .5f};
+        const float quiet[] = {4.20f, -.75f, .5f};
+        const float forward[] = {6.25f, -.75f, .5f};
+        const float reverse[] = {-3.75f, -.75f, .5f};
+        feed_desired(fast, &count);
+        assert(!sensor_fifo_rest.fast_motion && !sensor_fifo_rest.bias_valid);
+        sensor_fifo_rest.tracking = true;
+        feed_desired(forward, &count);
+        assert(!sensor_fifo_rest.fast_motion && sensor_fifo_rest.moving_samples == 1);
+        feed_desired(quiet, &count);
+        assert(!sensor_fifo_rest.moving_samples);
+        feed_desired(forward, &count);
+        assert(!sensor_fifo_rest.fast_motion);
+        feed_desired(reverse, &count);
+        assert(sensor_fifo_rest.fast_motion);
+        sensor_fifo_rest.fast_motion = false;
+        feed_desired(quiet, &count);
+        feed_desired(fast, &count);
+        assert(sensor_fifo_rest.fast_motion);
+        printf("FIFO N=%d: calibrated residual detects opposing rates before merge and single-sample turns\n", n);
+        return 0;
+    }
     if (argc > 2 && !strcmp(argv[2], "invalid")) {
         invalid_gyro(n, &count);
         return 0;
@@ -526,7 +552,7 @@ with tempfile.TemporaryDirectory(prefix='sensor-fast-') as directory:
     for compiled, runtime in scenarios:
         binary = tmp/f'gyro-{compiled}'
         subprocess.run(shlex.split(os.environ.get('CC','cc')) + ['-std=gnu11','-Wall','-Wextra','-Werror','-Wno-unused-function','-g','-O1','-fsanitize=address,undefined','-fno-omit-frame-pointer','-fno-pie','-no-pie',f'-DCONFIG_SENSOR_GYRO_OVERSAMPLING={compiled}','-DCONFIG_CONNECTION_RAW_COLLECTION=1','-DCONFIG_SENSOR_USE_MAGNETOMETER=1','-I',str(tmp),'-I',str(ROOT/'src'),str(unit),str(ROOT/'src/sensor/motion_state.c'),str(ROOT/'src/util.c'),'-lm','-o',str(binary)],check=True)
-        cases = (None, "rebase", "physical", "sensitivity", "invalid")
+        cases = (None, "rebase", "physical", "sensitivity", "invalid", "fifo")
         for scenario in cases:
             result = subprocess.run([str(binary), str(runtime)] + ([scenario] if scenario else []))
             if result.returncode:
