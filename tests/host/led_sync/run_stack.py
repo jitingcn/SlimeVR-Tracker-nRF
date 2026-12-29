@@ -264,7 +264,9 @@ class Replay:
             self.kind = 'pixel' if image.config.get('CONFIG_WS2812_STRIP_I2S') == 'y' else 'pixel_pwm'
         if self.kind == 'pixel_pwm':
             self.cpu.hook_add(UC_HOOK_MEM_READ, self.tick_rtc, begin=RTC1_COUNTER, end=RTC1_COUNTER)
+            self.pixel_words = image.symbol('pixel_words')
             self.pixel_running = False
+            self.pixel_stops = Counter()
             self.quiesce_ack = False
         self.phases = ['startup', 'ready', 'charging', 'charging_fade', 'charging_same_slot', 'charging_down',
                        'event', 'event_gap1', 'event_second', 'event_gap2', 'event_third',
@@ -505,23 +507,39 @@ class Replay:
                 self.put(owner, 'led_owner_state', key, value)
 
     def tick_rtc(self, cpu, access, address, size, value, user_data):
-        self.put_word(address, self.word(address) + 1)
+        ticks = self.word(address) + 1
+        self.put_word(address, ticks)
+        if self.pixel_running and ticks == self.pixel_end:
+            phase = self.phases[self.phase]
+            if phase != 'error_recoverable':
+                self.put_word(PWM0 + 0x110, 1)  # SEQEND[0]
+            if phase in ('error_recoverable', 'error_exhausted'):
+                self.injected += 1
+                self.phase_injected[phase] += 1
+            else:
+                self.put_word(PWM0 + 0x104, 1)  # SEQEND0_STOP
+                self.pixel_running = False
 
     def pixel_task(self, task):
         phase = self.phases[self.phase]
         if task == 0x008:  # TASKS_SEQSTART[0]
             if self.pixel_running or self.word(PWM0 + 0x500) != 1 or self.word(PWM0 + 0x560) != 36:
                 raise RuntimeError('Expected enabled idle PWM0 on P1.04')
-            if self.word(PWM0 + 0x508) != 20 or self.word(PWM0 + 0x50C):
-                raise RuntimeError('Expected 20 ticks per pixel bit at 16 MHz')
+            if self.word(PWM0 + 0x200) != 1 or any(self.word(PWM0 + off) for off in (0x104, 0x110, 0x11C)):
+                raise RuntimeError('Expected SEQEND0_STOP and cleared PWM0 events')
+            if self.word(PWM0 + 0x508) != 23 or any(
+                    self.word(PWM0 + off) for off in (0x504, 0x50C, 0x510, 0x514, 0x528, 0x52C)):
+                raise RuntimeError('Expected 23 ticks per pixel bit at 16 MHz, UP, common, no repeats')
             ptr, count = struct.unpack('<II', self.cpu.mem_read(PWM0 + 0x520, 8))
-            if ptr & 3 or not 0x20000000 <= ptr <= 0x20040000 - 480 or count != 240:
+            if (count != 472 or ptr & 3 or not 0x20000000 <= ptr <= 0x20040000 - count * 2
+                    or (ptr, count * 2) != self.pixel_words):
                 raise RuntimeError(f'Invalid pixel EasyDMA sequence: {ptr:#x}, {count} words')
-            words = struct.unpack('<240H', self.cpu.mem_read(ptr, 480))
-            if any(words[:96]) or any(words[120:]) or any(w not in (5, 12) for w in words[96:120]):
+            words = struct.unpack('<472H', self.cpu.mem_read(ptr, count * 2))
+            data = words[224:248]
+            if any(words[:224]) or any(words[248:]) or any(w not in (5, 12) for w in data):
                 raise RuntimeError('Invalid inverted pixel reset or data words')
             grb = 0
-            for word in words[96:120]:
+            for word in data:
                 grb = (grb << 1) | (word == 12)
             rgb = [(grb >> 8) & 255, grb >> 16, grb & 255]
             self.phase_pixel_frames.setdefault(phase, []).append(rgb)
@@ -530,24 +548,24 @@ class Replay:
             self.nonzero_outputs += bool(grb)
             self.phase_nonzero_outputs[phase] += bool(grb)
             self.pixel_running = True
-            event, fault = 0x110, 'error_recoverable'
+            self.pixel_end = self.word(RTC1_COUNTER) + (count * 23 * 32768 + 15_999_999) // 16_000_000
         else:  # TASKS_STOP
-            if not self.pixel_running:
-                raise RuntimeError('PWM0 STOP without SEQSTART')
-            self.pixel_running = False
-            event, fault = 0x104, 'error_exhausted'
-        if self.word(PWM0 + event):
-            raise RuntimeError(f'Stale PWM0 completion event at {event:#x}')
-        if phase == fault:
-            self.injected += 1
-            self.phase_injected[phase] += 1
-        else:
-            self.put_word(PWM0 + event, 1)
+            if not self.pixel_running or self.word(PWM0 + 0x200) or not self.phase_injected[phase]:
+                raise RuntimeError('Expected PWM0 STOP only after timeout with SHORTS cleared')
+            self.pixel_stops[phase] += 1
+            if phase == 'error_recoverable':
+                self.put_word(PWM0 + 0x104, 1)
+                self.pixel_running = False
 
     def mmio(self, cpu, access, address, size, value, user_data):
-        if self.kind == 'pixel_pwm' and address in (PWM0 + 4, PWM0 + 8) and value:
-            self.pixel_task(address - PWM0)
-            return
+        if self.kind == 'pixel_pwm':
+            if address in (PWM0 + 4, PWM0 + 8) and value:
+                self.pixel_task(address - PWM0)
+                return
+            if address == PWM0 + 0x500 and not value and self.pixel_running:
+                if not self.pixel_stops[self.phases[self.phase]]:
+                    raise RuntimeError('PWM0 disabled before automatic or fallback STOP')
+                self.pixel_running = False
         # nRF52 PWM TASKS_STOP=0x004, EVENTS_STOPPED=0x104. Keep actual
         # stop/stopped-check/playback code, replacing only peripheral response.
         for base in self.pwm_regs:
@@ -739,6 +757,8 @@ class Replay:
             failures.append('Required worker scenario did not complete')
         if used > self.budget:
             failures.append(f'Measured {used} bytes exceeds linked usable budget {self.budget}')
+        if self.kind == 'pixel_pwm' and used > 512:
+            failures.append(f'Measured {used} bytes exceeds the 512-byte pixel PWM limit')
         if self.completed:
             if not self.nonzero_outputs or not self.outputs:
                 failures.append('No actual nonzero driver output visited')
@@ -821,6 +841,8 @@ class Replay:
             if self.kind == 'pixel_pwm':
                 required = ['led_pixel_pwm_set_rgb']
                 for phase in ('error_recoverable', 'error_exhausted'):
+                    if self.pixel_stops[phase] != 1:
+                        failures.append(f'Expected one fallback PWM0 STOP in {phase}')
                     if self.phase_outputs[phase] != 1 or not self.phase_nonzero_outputs[phase]:
                         failures.append(f'Expected one nonblack pixel transfer in {phase}')
                     if self.phase_errors[phase] != (-ETIMEDOUT & 0xFFFFFFFF) or self.phase_powered[phase]:
