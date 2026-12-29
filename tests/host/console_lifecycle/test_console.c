@@ -340,13 +340,13 @@ static void empty(void)
 }
 
 #ifndef CONSOLE_TEST_UART
-#define SYS_STATUS_SERIAL_ACTIVE 1
+#define SYS_STATUS_SERIAL_ACTIVE 128
 #define UART_LINE_CTRL_DTR 1
 #define UART_LINE_CTRL_BAUD_RATE 2
 #define CONFIG_LOG_MAX_LEVEL 4
 #define ADAFRUIT_DFU_MAGIC_SERIAL_ONLY_RESET 0x4E
 #define DFU_EXISTS 1
-#define SYS_STATUS_USB_CONNECTED 2
+#define SYS_STATUS_USB_CONNECTED 8
 #define K_MUTEX_DEFINE(name) bool name
 #define __noinline __attribute__((noinline))
 #define LOG_DBG(...) ((void)0)
@@ -355,6 +355,7 @@ static uint32_t dtr, baudrate;
 static bool serial_active, backend_active, connected, usb_wake;
 static bool raw_pressed, filtered_pressed, ota_busy, ota_suppressed;
 static unsigned raw_reads, filtered_reads, button_dfu, usb_setups;
+static unsigned serial_status_sets, backend_enables;
 static unsigned dfu_reboots;
 static struct { uint32_t GPREGRET; } power;
 #define NRF_POWER (&power)
@@ -374,6 +375,7 @@ static void log_backend_enable(const struct log_backend *backend, void *ctx, uin
 {
     assert(backend == &uart_log && ctx == uart_log_cb.ctx && level == CONFIG_LOG_MAX_LEVEL);
     backend_active = true;
+    backend_enables++;
 }
 static void log_backend_disable(const struct log_backend *backend)
 {
@@ -382,7 +384,7 @@ static void log_backend_disable(const struct log_backend *backend)
 }
 static void k_mutex_lock(bool *locked, int timeout) { assert(!*locked); *locked = true; }
 static void k_mutex_unlock(bool *locked) { assert(*locked); *locked = false; }
-static bool get_status(int status) { assert(status == SYS_STATUS_SERIAL_ACTIVE); return serial_active; }
+static int get_status(int status) { assert(status == SYS_STATUS_SERIAL_ACTIVE); return serial_active ? SYS_STATUS_SERIAL_ACTIVE : 0; }
 static void set_status(int status, bool active)
 {
     if (status == SYS_STATUS_USB_CONNECTED) {
@@ -390,6 +392,7 @@ static void set_status(int status, bool active)
     } else {
         assert(status == SYS_STATUS_SERIAL_ACTIVE);
         serial_active = active;
+        serial_status_sets++;
     }
 }
 static int uart_line_ctrl_get(const struct device *dev, int control, uint32_t *value)
@@ -548,8 +551,17 @@ static void usb_lifecycle(void)
 
         baudrate = 115200;
         dtr = 1;
+        unsigned sets_before = serial_status_sets;
+        unsigned enables_before = backend_enables;
         usb_ctrl_step();
         assert(serial_active && rx_enabled && backend_active == (uart_backend != NULL));
+        assert(serial_status_sets == sets_before + 1);
+        assert(backend_enables == enables_before + (uart_backend != NULL ? 1U : 0U));
+        /* Steady-state 1000 ms reconciliation polls must not re-enable active serial. */
+        now_ms += 1000;
+        usb_ctrl_step();
+        assert(serial_status_sets == sets_before + 1);
+        assert(backend_enables == enables_before + (uart_backend != NULL ? 1U : 0U));
         receive("info\n");
         dtr = 0;
         usb_ctrl_step();

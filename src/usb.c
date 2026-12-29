@@ -471,7 +471,8 @@ static bool usb_serial_service_locked(void)
 		return false;
 	}
 	bool high = dtr != 0;
-	if (usb_ctrl.dtr_known && high == usb_ctrl.dtr_high && high == get_status(SYS_STATUS_SERIAL_ACTIVE)) {
+	bool serial_active = get_status(SYS_STATUS_SERIAL_ACTIVE) != 0;
+	if (usb_ctrl.dtr_known && high == usb_ctrl.dtr_high && high == serial_active) {
 		return false;
 	}
 #if ADAFRUIT_BOOTLOADER
