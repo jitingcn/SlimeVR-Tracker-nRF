@@ -463,7 +463,7 @@ config SENSOR_UPDATE_TIME_LOW_NOISE_MS
 
 config SENSOR_REST_FIFO_MAX_MS
     int "Maximum resting FIFO update interval (ms)"
-    default 0
+    default 24
     range 0 24
     help
         Allow 16 ms batches after one second of confirmed rest and 24 ms
