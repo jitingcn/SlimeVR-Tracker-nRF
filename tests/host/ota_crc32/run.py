@@ -46,6 +46,7 @@ for name in ("esb_ota_get_status", "esb_ota_is_active", "ota_update_led", "esb_o
 
 with tempfile.TemporaryDirectory(prefix="tracker-ota-crc32-") as directory:
     temporary = Path(directory)
+    (temporary / "globals.h").touch()
     (temporary / "production.inc").write_text("\n\n".join(parts))
     # Independent known vectors check the host CRC primitive, including chunking.
     vectors = f"#define LONG_IMAGE_CRC UINT32_C(0x{zlib.crc32(bytes([0xFF]) * 4100):08x})\n"

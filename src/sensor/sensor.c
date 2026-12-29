@@ -1058,14 +1058,16 @@ static void sensor_scan_thread(void)
 		return;
 	}
 
-	int err = sys_interface_resume();
-	if (!err) {
-		err = sensor_scan();
-	}
+	int resume_err = sys_interface_resume();
+	int scan_err = resume_err ? 0 : sensor_scan();
 	int suspend_err = sys_interface_suspend();
-	if (err || suspend_err) {
+	if (resume_err || scan_err || suspend_err) {
 		sensor_sensor_init = false;
-		set_sensor_fault(SYS_SENSOR_FAULT_OTHER);
+		if (scan_err) {
+			set_sensor_fault_if_unset(SYS_SENSOR_FAULT_OTHER);
+		} else {
+			set_sensor_fault(SYS_SENSOR_FAULT_OTHER);
+		}
 	}
 
 	/* Handoff: sensor_loop re-registers WDT_CHANNEL_SENSOR. Remove this

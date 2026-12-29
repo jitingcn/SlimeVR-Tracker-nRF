@@ -108,6 +108,10 @@ void esb_ota_flash_copy_and_reset(uint32_t base, uint32_t target, uint32_t size)
 }
 #endif
 
+#define BOARD_TARGET_STRING "host-tracker"
+#if __has_include("system/ota_bootloader.h")
+#include "system/ota_bootloader.h"
+#endif
 #include "production.inc"
 
 static void fixture(uint32_t size, uint32_t expected)

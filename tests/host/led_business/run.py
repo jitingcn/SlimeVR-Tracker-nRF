@@ -80,9 +80,9 @@ scan = function(sensor, "sensor_scan")
 decision_end = scan.index("\n#if CONFIG_SENSOR_USE_MAGNETOMETER\n\tint mag_id = -1;")
 decision_start = scan.rindex("\tif (imu_id >= 0) {", 0, decision_end)
 sensor_fault_production = "static int host_sensor_scan_result(int imu_id) {\n"
-sensor_fault_production += scan[decision_start:decision_end] + "\n\treturn 0;\n}\n"
-sensor_fault_production += "static int host_sensor_scan_success(void) {\n"
+sensor_fault_production += scan[decision_start:decision_end]
 sensor_fault_production += scan[scan.index("\tsensor_sensor_init = true;"):] + "\n"
+sensor_fault_production += function(sensor, "sensor_scan_thread") + "\n"
 loop = function(sensor, "sensor_loop")
 error_start = loop.index("\tif (err) {", loop.index("\terr = sensor_init();"))
 error_end = loop.index("\t} else {", error_start)

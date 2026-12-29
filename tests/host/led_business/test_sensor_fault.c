@@ -63,7 +63,47 @@ struct host_sensor_frame { int packets, processed_packets; };
 static void sensor_scan_clear(void) { ++scan_clears; }
 static void sensor_retained_write(void) { ++retained_writes; }
 static int sys_request_system_reboot(void) { ++reboot_requests; return reboot_result; }
+enum { WDT_CHANNEL_SCAN, SYS_REBOOT_COLD };
+static int scan_id, resume_error, suspend_error;
+static unsigned scan_calls, suspend_calls;
+static bool scan_watchdog, cold_reboot;
+static int watchdog_error;
+static int watchdog_register_thread(int channel, unsigned timeout)
+{
+    assert(channel == WDT_CHANNEL_SCAN && !scan_watchdog);
+    if (watchdog_error) return watchdog_error;
+    scan_watchdog = true;
+    return 0;
+}
+static void watchdog_pause(int channel)
+{
+    assert(channel == WDT_CHANNEL_SCAN && scan_watchdog);
+    scan_watchdog = false;
+}
+static void sys_reboot(int kind) { assert(kind == SYS_REBOOT_COLD); cold_reboot = true; }
+static int sys_interface_resume(void) { assert(scan_watchdog); return resume_error; }
+static int sys_interface_suspend(void) { assert(scan_watchdog); ++suspend_calls; return suspend_error; }
+static int sensor_scan(void);
 #include "sensor_fault_production.inc"
+
+static int sensor_scan(void)
+{
+    ++scan_calls;
+    int result = host_sensor_scan_result(scan_id);
+    assert(result == (scan_id == 1 ? 0 : -1));
+    return result;
+}
+
+static void run_scan(int imu_id, int resume, int suspend)
+{
+    scan_id = imu_id;
+    resume_error = resume;
+    suspend_error = suspend;
+    scan_calls = suspend_calls = 0;
+    sensor_scan_thread();
+    assert(scan_calls == (resume == 0));
+    assert(suspend_calls == 1 && !scan_watchdog);
+}
 
 static void reset(void)
 {
@@ -75,6 +115,8 @@ static void reset(void)
     transmitted_status = 0;
     sensor_imu = &sensor_imu_none;
     sensor_sensor_init = false;
+    watchdog_error = 0;
+    cold_reboot = false;
     scan_clears = retained_writes = reboot_requests = 0;
     reboot_result = 0;
     atomic_store(&sensor_progress, 0);
@@ -104,8 +146,8 @@ static void fault_glyph(enum led_semantic semantic)
 static void scan_classification_and_init_fallback(void)
 {
     reset();
-    assert(host_sensor_scan_result(-1) == -1);
-    assert(scan_clears == 1);
+    run_scan(-1, 0, 0);
+    assert(!sensor_sensor_init && scan_clears == 1);
     assert(get_status(SYS_STATUS_SENSOR_ERROR) == SYS_STATUS_SENSOR_ERROR);
     led_changed.count = 0;
     host_sensor_outer_init_failure(-EIO);
@@ -115,8 +157,8 @@ static void scan_classification_and_init_fallback(void)
     const int unsupported_ids[] = {0, 2, 7};
     for (unsigned i = 0; i < ARRAY_SIZE(unsupported_ids); ++i) {
         reset();
-        assert(host_sensor_scan_result(unsupported_ids[i]) == -1);
-        assert(scan_clears == 1);
+        run_scan(unsupported_ids[i], 0, 0);
+        assert(!sensor_sensor_init && scan_clears == 1);
         publish();
         assert(engine.winner.semantic == LED_SENSOR_FAULT);
     }
@@ -124,10 +166,10 @@ static void scan_classification_and_init_fallback(void)
 
     /* An unsupported rescan must replace a previously precise missing cause. */
     reset();
-    assert(host_sensor_scan_result(-1) == -1);
+    run_scan(-1, 0, 0);
     publish();
     led_changed.count = 0;
-    assert(host_sensor_scan_result(0) == -1);
+    run_scan(0, 0, 0);
     assert(led_changed.count == 1);
     publish();
     assert(engine.winner.semantic == LED_SENSOR_FAULT);
@@ -140,14 +182,37 @@ static void scan_classification_and_init_fallback(void)
     assert(engine.winner.semantic == LED_SENSOR_FAULT);
     assert(transmitted_status == SYS_STATUS_SENSOR_ERROR);
 }
+static void scan_interface_failures(void)
+{
+    reset();
+    watchdog_error = -EIO;
+    sensor_scan_thread();
+    assert(cold_reboot && !scan_watchdog);
+
+    reset();
+    run_scan(-1, 0, -EIO);
+    host_sensor_outer_init_failure(-EIO);
+    publish();
+    assert(!sensor_sensor_init && engine.winner.semantic == LED_SENSOR_MISSING);
+
+    run_scan(1, -EIO, 0);
+    publish();
+    assert(!sensor_sensor_init && engine.winner.semantic == LED_SENSOR_FAULT);
+
+    reset();
+    run_scan(1, 0, -EIO);
+    assert(sensor_imu == &supported_imu && !sensor_sensor_init);
+    publish();
+    assert(engine.winner.semantic == LED_SENSOR_FAULT);
+}
 static void successful_rescan_clears_cause(void)
 {
     reset();
-    assert(host_sensor_scan_result(-1) == -1);
+    run_scan(-1, 0, 0);
     set_status(SYS_STATUS_USB_CONNECTED, true);
     set_status(SYS_STATUS_SYSTEM_ERROR, true);
-    assert(host_sensor_scan_result(1) == 0 && sensor_imu == &supported_imu);
-    assert(host_sensor_scan_success() == 0 && sensor_sensor_init);
+    run_scan(1, 0, 0);
+    assert(sensor_imu == &supported_imu && sensor_sensor_init);
     assert(get_status(SYS_STATUS_SENSOR_ERROR) == 0);
     assert(get_status(SYS_STATUS_ALL) == (SYS_STATUS_USB_CONNECTED | SYS_STATUS_SYSTEM_ERROR));
     publish();
@@ -181,7 +246,7 @@ static void runtime_faults_preserve_recovery_policy(void)
     host_sensor_packet_check(&good);
     assert(packet_errors == 0 && no_packets_since_ms == 0 && !no_packets_timeout_logged);
     assert(get_status(SYS_STATUS_SENSOR_ERROR) != 0); /* Runtime success is not an auto-clear. */
-    assert(host_sensor_scan_success() == 0);
+    run_scan(1, 0, 0);
     publish();
     assert(engine.owners[LED_OWNER_SENSOR].fault == LED_FAULT_NONE);
 
@@ -277,6 +342,7 @@ static void coherent_bridge_snapshot(void)
 int main(void)
 {
     scan_classification_and_init_fallback();
+    scan_interface_failures();
     successful_rescan_clears_cause();
     runtime_faults_preserve_recovery_policy();
     mixed_records_reset_no_progress();
