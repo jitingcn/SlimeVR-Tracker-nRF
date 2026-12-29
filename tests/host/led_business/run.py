@@ -10,7 +10,9 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block
+from c_extract import (
+    extract_block, extract_define_from_files, extract_match, extract_span, sensor_function, sensor_sources,
+)
 
 HERE = Path(__file__).resolve().parent
 SRC = HERE.parents[2] / "src"
@@ -19,7 +21,7 @@ parser.add_argument("--fixture", help="Run only the named C fixture (all its pro
 args = parser.parse_args()
 system = (SRC / "system/system.c").read_text()
 status = (SRC / "system/status.c").read_text()
-sensor = (SRC / "sensor/sensor.c").read_text()
+sensor = sensor_sources(SRC.parent)
 power = (SRC / "system/power.c").read_text()
 main = (SRC / "main.c").read_text()
 heated = (SRC / "sensor/calibration/tcal_heated.c").read_text()
@@ -76,23 +78,23 @@ status_fault_production += "\n" + "\n".join(function(status, name) for name in (
     "status_update", "set_status", "set_sensor_fault", "set_sensor_fault_if_unset",
     "get_status", "status_ready",
 ))
-scan = function(sensor, "sensor_scan")
-decision_end = scan.index("\n#if CONFIG_SENSOR_USE_MAGNETOMETER\n\tint mag_id = -1;")
-decision_start = scan.rindex("\tif (imu_id >= 0) {", 0, decision_end)
+scan = sensor_function(sensor, "sensor_scan")
+detected = extract_block(scan, r"\bif\s*\(\s*imu_id\s*>=\s*0\s*\)\s*\{")
+missing = extract_block(scan, r"\belse\s*\{(?=\s*sensor_scan_clear\s*\()")
+success = extract_match(scan, r"\bsensor_sensor_init\s*=\s*true\s*;[^{}]*\}\Z")
 sensor_fault_production = "static int host_sensor_scan_result(int imu_id) {\n"
-sensor_fault_production += scan[decision_start:decision_end]
-sensor_fault_production += scan[scan.index("\tsensor_sensor_init = true;"):] + "\n"
-sensor_fault_production += function(sensor, "sensor_scan_thread") + "\n"
-loop = function(sensor, "sensor_loop")
-error_start = loop.index("\tif (err) {", loop.index("\terr = sensor_init();"))
-error_end = loop.index("\t} else {", error_start)
+sensor_fault_production += detected + " " + missing + "\n" + success + "\n"
+sensor_fault_production += sensor_function(sensor, "sensor_scan_thread") + "\n"
+loop = sensor_function(sensor, "sensor_loop")
 sensor_fault_production += "static void host_sensor_outer_init_failure(int err) {\n"
-sensor_fault_production += loop[error_start:error_end] + "\t}\n}\n"
-sensor_fault_production += re.search(r"^#define NO_PACKETS_TIMEOUT_MS .*?$", sensor, re.MULTILINE).group() + "\n"
-packet_start = sensor.index("\t// Check packet processing")
-packet_end = sensor.index("\tsensor_int_during_loop = false;", packet_start) + len("\tsensor_int_during_loop = false;")
+sensor_fault_production += extract_block(loop, r"\bif\s*\(\s*err\s*\)\s*\{") + "\n}\n"
+sensor_fault_production += extract_define_from_files(sensor, "NO_PACKETS_TIMEOUT_MS") + "\n"
+packets = sensor_function(sensor, "sensor_loop_check_packets")
 sensor_fault_production += "static void host_sensor_packet_check(const struct host_sensor_frame *frame) {\n"
-sensor_fault_production += sensor[packet_start:packet_end] + "\n}\n"
+sensor_fault_production += extract_span(
+    packets, r"\bint64_t\s+now_ms\s*=\s*k_uptime_get\s*\(\s*\)\s*;",
+    r"\bsensor_int_during_loop\s*=\s*false\s*;", include_last=True,
+) + "\n}\n"
 with tempfile.TemporaryDirectory(prefix="tracker-led-business-") as directory:
     temporary = Path(directory)
     (temporary / "production.inc").write_text(production)

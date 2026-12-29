@@ -4,7 +4,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block
+from c_extract import extract_block, sensor_function, sensor_sources
 
 root = Path(__file__).resolve().parents[3]
 
@@ -18,7 +18,7 @@ out = Path(sys.argv[1])
 out.mkdir(parents=True, exist_ok=True)
 (out / "clear_resume.inc").write_text(
     function("src/system/system.c", "sys_clear")
-    + function("src/sensor/sensor.c", "main_imu_resume")
+    + sensor_function(sensor_sources(root), "main_imu_resume") + "\n"
 )
 system = (root / "src/system/system.c").read_text()
 (out / "button.inc").write_text(

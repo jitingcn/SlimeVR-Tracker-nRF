@@ -1,17 +1,23 @@
 """Exercise the production failed-discovery loop without a sensor or scheduler."""
 from pathlib import Path
-import os, subprocess, tempfile
-src = (Path(__file__).resolve().parents[3] / 'src/sensor/sensor.c').read_text()
-start = src.index('\tfor (unsigned retry = 0; imu_id < 0 && retry < 2; retry++)')
-end = src.index('\n\tif (imu_id >= (int)ARRAY_SIZE(dev_imu_names))', start)
-boot_start = src.index('\tunsigned delay_ms = 2000;')
-boot_end = src.index('\n}', boot_start)
-boot = src[boot_start:boot_end]
+import os, subprocess, sys, tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
+from c_extract import extract_block, sensor_function, sensor_sources
+
+sources = sensor_sources(Path(__file__).resolve().parents[3])
+retry = extract_block(
+    sensor_function(sources, 'sensor_scan'),
+    r'\bfor\s*\(\s*unsigned\s+retry\b[^{}]*\)\s*\{',
+)
+boot = sensor_function(sources, 'sensor_startup_thread')
 code = r'''
 #include <assert.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <setjmp.h>
+#define ARG_UNUSED(arg) ((void)(arg))
 typedef int atomic_t;
 static atomic_t sensor_progress, sensor_recovery_pending, main_suspended;
 static int atomic_get(atomic_t *p) { return *p; }
@@ -39,7 +45,7 @@ static int sensor_scan_imu_once(void) {
  return ++calls == succeed ? 7 : -1;
 }
 static int retry(int imu_id) {
-''' + src[start:end] + r'''
+''' + retry + r'''
 return imu_id;
 }
 static unsigned scan_calls, scan_success;
@@ -50,8 +56,9 @@ static int sensor_request_scan(bool force, bool feedback) {
  if (++scan_calls >= scan_success) { sensor_progress = 1; sensor_recovery_pending = 0; return 0; }
  return scan_error;
 }
-static void startup(void) {
 ''' + boot + r'''
+static void startup(void) {
+ sensor_startup_thread(NULL, NULL, NULL);
 }
 int main(void) {
  assert(retry(7) == 7 && calls == 0 && delay == 0);

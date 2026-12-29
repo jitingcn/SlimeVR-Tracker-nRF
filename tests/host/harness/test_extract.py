@@ -8,7 +8,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "python"))
 from c_extract import (
     SourceBundle, console_sources, esb_sources, extract_block,
     extract_declaration_from_files, extract_define_from_files, extract_from_files,
-    extract_match, extract_match_from_files, extract_typedef_from_files, sensor_sources,
+    extract_match, extract_match_from_files, extract_span, extract_typedef_from_files,
+    sensor_function, sensor_sources,
 )
 
 
@@ -160,6 +161,16 @@ class ExtractFilesTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             extract_match(text + "\ncase A: break;", r"case A:")
 
+    def test_inner_span_checks_both_boundaries_independently(self):
+        body = 'if (ready) { begin(); log("end();"); /* begin(); */ end(); }'
+        first, last = r'begin\(\);', r'end\(\);'
+        expected = 'begin(); log("end();"); /* begin(); */ '
+        self.assertEqual(extract_span(body, first, last), expected)
+        self.assertEqual(extract_span(body, first, last, include_last=True), expected + 'end();')
+        for text in ('begin();', 'end(); begin();', 'begin();' + body, body + 'end();'):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                extract_span(text, first, last)
+
     def test_block_and_semicolon_must_end_in_same_file(self):
         item = 'struct item { int x; } /* ; */'
         for text, sibling, pattern, semicolon in (
@@ -247,6 +258,28 @@ class SourceManifestTests(unittest.TestCase):
             for path in (primary, sibling, folder / 'esb.c'):
                 path.touch()
             self.assertEqual(tuple(esb_sources(primary=primary)), (primary, sibling))
+
+    def test_sensor_override_uses_only_the_snapshot_and_its_siblings(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            primary = folder / 'snapshot.c'
+            body = 'static int sensor_scan(void) { return 1; }'
+            primary.write_text(body)
+            (folder / 'sensor.c').write_text('int sensor_scan(void) { return 0; }')
+            self.assertEqual(sensor_function(sensor_sources(primary=primary), 'sensor_scan'), body)
+
+            primary.write_text('static int sensor_scan(void);\n')
+            (folder / 'sensor_scan.c').write_text(body)
+            (folder / 'sensor_internal.h').write_text('uint32_t read_epoch(void);')
+            epoch = 'static inline uint32_t read_epoch(\n    void) { return 42; }'
+            (folder / 'sensor_temp.c').write_text(epoch)
+            sources = sensor_sources(primary=str(primary))
+            self.assertEqual(sensor_function(sources, 'sensor_scan'), body)
+            self.assertEqual(sensor_function(sources, 'read_epoch'), epoch)
+
+            primary.write_text(body)
+            with self.assertRaisesRegex(ValueError, 'found 2'):
+                sensor_function(sensor_sources(primary=primary), 'sensor_scan')
 
 
 if __name__ == '__main__':

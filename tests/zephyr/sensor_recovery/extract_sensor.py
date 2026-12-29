@@ -1,28 +1,12 @@
 """Compile actual lifecycle bodies, preserving the production scheduler calls."""
 from pathlib import Path
-import re
 import sys
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "host/harness/python"))
+from c_extract import sensor_function, sensor_sources
 
-def function(source, name):
-    match = re.search(rf"^(?:static )?(?:void|int|bool) {name}\([^;]*?\)\s*\{{", source, re.M)
-    if not match:
-        raise RuntimeError(f"Cannot find {name}")
-    body = source.index("{", match.start())
-    depth = 0
-    tokens = re.compile(r'/\*.*?\*/|//[^\n]*|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'|[{}]', re.S)
-    for token in tokens.finditer(source, body):
-        if token.group() == "{":
-            depth += 1
-        elif token.group() == "}":
-            depth -= 1
-            if depth == 0:
-                return source[match.start():token.end()] + "\n"
-    raise RuntimeError(f"Unclosed function {name}")
-
-
-source = Path(sys.argv[1]).read_text()
-Path(sys.argv[2]).write_text(
-    function(source, "sensor_loop_enter") + function(source, "sensor_loop_leave")
-    + function(source, "main_imu_resume")
-)
+sources = sensor_sources(primary=sys.argv[1])
+Path(sys.argv[2]).write_text("".join(
+    sensor_function(sources, name) + "\n"
+    for name in ("sensor_loop_enter", "sensor_loop_leave", "main_imu_resume")
+))

@@ -7,11 +7,16 @@ set(CAL_SAMPLE_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/../../../src/sensor/calibrati
 get_filename_component(CAL_SAMPLE_SOURCE_DIR "${CAL_SAMPLE_SOURCE}" DIRECTORY)
 get_filename_component(TRACKER_SOURCE_ROOT "${CAL_SAMPLE_SOURCE_DIR}/../../.." ABSOLUTE)
 set(GENERATED_SAMPLE "${CMAKE_CURRENT_BINARY_DIR}/cal_sample.inc")
+set(SENSOR_DIR "${TRACKER_SOURCE_ROOT}/src/sensor")
+set(SENSOR_SOURCE "${SENSOR_DIR}/sensor.c")
+file(GLOB SENSOR_SIBLINGS CONFIGURE_DEPENDS
+  "${SENSOR_DIR}/sensor_scan.c" "${SENSOR_DIR}/sensor_temp.c" "${SENSOR_DIR}/sensor_internal.h")
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/sensor_sources.txt" CONTENT "${SENSOR_SOURCE};${SENSOR_SIBLINGS}\n")
 add_custom_command(
   OUTPUT ${GENERATED_SAMPLE}
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_sample.py ${CAL_SAMPLE_SOURCE} ${GENERATED_SAMPLE}
   DEPENDS ${CAL_SAMPLE_SOURCE} ${CMAKE_CURRENT_SOURCE_DIR}/extract_sample.py
-    ${TRACKER_SOURCE_ROOT}/src/sensor/sensor.c
+    ${SENSOR_SOURCE} ${SENSOR_SIBLINGS} ${CMAKE_CURRENT_BINARY_DIR}/sensor_sources.txt
     ${TRACKER_SOURCE_ROOT}/src/sensor/calibration/cal_sens.c
     ${TRACKER_SOURCE_ROOT}/src/sensor/calibration/bias_collect.c
     ${TRACKER_SOURCE_ROOT}/src/sensor/imu/LSM6DSV.c

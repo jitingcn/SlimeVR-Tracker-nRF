@@ -22,7 +22,11 @@ check: test_imu_calibration test_lifecycle test_button test_button_extra test_im
 test_imu_calibration: $(SOURCES) $(HEADERS)
 	$(CC) $(CFLAGS) -o $@ $(SOURCES) $(LDLIBS)
 
-.generated.stamp: extract_lifecycle.py ../../../src/system/system.c ../../../src/sensor/sensor.c ../../../src/sensor/calibration/cal_imu.c
+SENSOR_DIR := ../../../src/sensor
+SENSOR_SPLIT := $(wildcard $(addprefix $(SENSOR_DIR)/,sensor_scan.c sensor_temp.c sensor_internal.h))
+
+.generated.stamp: extract_lifecycle.py ../harness/python/c_extract.py ../../../src/system/system.c \
+                  $(SENSOR_DIR) $(SENSOR_DIR)/sensor.c $(SENSOR_SPLIT) $(SENSOR_DIR)/calibration/cal_imu.c
 	python3 extract_lifecycle.py .generated
 	touch $@
 

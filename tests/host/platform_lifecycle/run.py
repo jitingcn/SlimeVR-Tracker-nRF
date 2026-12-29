@@ -10,7 +10,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import esb_sources, extract_block, extract_from_files
+from c_extract import esb_sources, extract_block, extract_from_files, sensor_function, sensor_sources
 from esb_extract import boot_section, clock_section
 
 HERE = Path(__file__).resolve().parent
@@ -47,7 +47,6 @@ for path, names in (
     ("system/clock_control.c", ("normalize_source", "lfclk_running_source_get", "lfclk_start_source", "clock_switch", "clock_pre_shutdown", "clock_init_external")),
     ("system/watchdog.c", ("watchdog_init", "watchdog_register_thread", "watchdog_feed", "watchdog_pause", "watchdog_resume")),
     ("system/power.c", ("sys_interface_action", "sys_interface_suspend", "sys_interface_resume")),
-    ("sensor/sensor.c", ("sensor_transfer_suspension_to_power", "sensor_shutdown", "sensor_setup_WOM")),
 ):
     source_path = args.clock_source if path == "system/clock_control.c" and args.clock_source else SRC / path
     source = source_path.read_text()
@@ -64,6 +63,9 @@ for path, names in (
         if name in ("lfclk_start_source", "sys_interface_action") and not re.search(rf"\b{name}\(", source):
             continue
         parts.append(function(source, name))
+sensor = sensor_sources(SRC.parent)
+for name in ("sensor_transfer_suspension_to_power", "sensor_shutdown", "sensor_setup_WOM"):
+    parts.append(sensor_function(sensor, name))
 esb = esb_sources(SRC.parent)
 owner = extract_from_files(esb, r"^(?:static\s+)?void\s+esb_thread\s*\(void\)\s*\{")
 boot = boot_section(owner)

@@ -11,7 +11,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("TRACKER_SOURCE_ROOT", HERE.parents[2]))
 sys.path.insert(0, str(HERE.parent / "harness/python"))
-from c_extract import console_sources, extract_block
+from c_extract import console_sources, extract_block, sensor_function, sensor_sources
 from console_extract import console_function, console_table
 
 
@@ -21,7 +21,7 @@ def function(text, name):
 
 system = (ROOT / "src/system/system.c").read_text()
 power = (ROOT / "src/system/power.c").read_text()
-sensor = (ROOT / "src/sensor/sensor.c").read_text()
+sensor = sensor_sources(ROOT)
 console = console_sources(ROOT)
 parts = [system[system.index("#if CONFIG_USE_ACTIVE_TIMEOUT\n#define WOM_TIMEOUT_DEFAULT_MS"):
                 system.index("static bool ram_retention_valid")]]
@@ -31,8 +31,8 @@ parts += [function(power, name) for name in
            "sys_wom_timeout_change_begin", "sys_wom_timeout_change_end")]
 parts += [function(system, "sys_clear")]
 parts.append("#if CONFIG_USE_ACTIVE_TIMEOUT && CONFIG_SLEEP_ON_ACTIVE_TIMEOUT && CONFIG_USE_IMU_WAKE_UP\n" +
-             function(sensor, "sensor_uses_normal_timeout") + "\n#endif")
-parts += [function(sensor, name) for name in
+             sensor_function(sensor, "sensor_uses_normal_timeout") + "\n#endif")
+parts += [sensor_function(sensor, name) for name in
           ("sensor_get_active_timeout_delay", "sensor_update_session_motion")]
 parts += [function((ROOT / "src/parse_args.c").read_text(), name)
           for name in ("parse_args", "parse_long_bounded")]

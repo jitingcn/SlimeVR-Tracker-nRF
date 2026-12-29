@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block
+from c_extract import extract_block, extract_from_files, sensor_function, sensor_sources
 
 ROOT = Path(os.environ.get('SOURCE_ROOT', Path(__file__).resolve().parents[3]))
 
@@ -505,7 +505,7 @@ int main(void) {
     puts("EqF rebase preserves attitude/bias/covariance and waits for independent reacquisition");
 }
 '''
-sensor = (ROOT / 'src/sensor/sensor.c').read_text()
+sensor = sensor_sources(ROOT)
 gravity_test = preamble + r'''
 static float quaternion[4]={1,0,0,0};
 static bool resting;
@@ -513,7 +513,7 @@ static void get_q(float *q) { memcpy(q,quaternion,sizeof(quaternion)); }
 static bool get_rest(void) { return resting; }
 static struct {void (*get_quat6)(float*); bool (*get_rest_detected)(void);} backend={get_q,get_rest};
 static const typeof(backend) *sensor_fusion=&backend;
-''' + function(sensor, 'sensor_mag_gravity') + r'''
+''' + sensor_function(sensor, 'sensor_mag_gravity') + r'''
 int main(void) {
     float up[3], a[3]={0,0,1};
     assert(sensor_mag_gravity(a,1,up));
@@ -536,14 +536,15 @@ int main(void) {
     puts("Gravity evidence: signed inverse mapping, freshness, angle/norm and EqF rest gate");
 }
 '''
+fusion_periods = extract_from_files(sensor, r'^struct fusion_periods\s*\{', semicolon=True) + '\n' + \
+    sensor_function(sensor, 'sensor_fusion_periods')
 period_test = preamble + r'''
 #define CONFIG_SENSOR_ACCEL_OVERSAMPLING 2
 #define CONFIG_SENSOR_MAG_ODR 50
 static float gyro_actual_time=.0025f, accel_actual_time=.005f, mag_actual_time=.04f;
 static unsigned gyro_oversample_n=4;
 static bool mag_available=true, mag_enabled=true;
-''' + extract_block(sensor, r'^struct fusion_periods\s*\{', semicolon=True) + '\n' + \
-    extract_block(sensor, r'^static struct fusion_periods sensor_fusion_periods\([^;{}]*\)\s*\{') + r'''
+''' + fusion_periods + r'''
 int main(void) {
     struct fusion_periods p=sensor_fusion_periods();
     assert(p.gyro==.01f && p.accel==.01f && p.mag==.04f);
@@ -556,11 +557,15 @@ int main(void) {
     puts("Current sensor periods match merge and magnetometer mode");
 }
 '''
-mag_acquire_start = sensor.index('\t// Read magnetometer\n')
 # Transition and acquisition bodies are production code; hardware, PM, storage,
 # scheduling and LED leaves are modeled below.
-mag_acquire_end = sensor.index('#if CONFIG_CONNECTION_RAW_COLLECTION', mag_acquire_start)
-transition_test = preamble + extract_block(sensor, r'^enum mag_fusion_state\s*\{', semicolon=True) + '\n' + r'''
+mag_acquire = 'static void acquire(sensor_loop_frame_t *frame) {\n' + extract_block(
+    sensor_function(sensor, 'sensor_loop_acquire'),
+    r'^[ \t]*frame->raw_m\[0\]\s*=\s*0;\s*frame->raw_m\[1\]\s*=\s*0;\s*'
+    r'frame->raw_m\[2\]\s*=\s*0;\s*frame->new_mag_data\s*=\s*false;\s*'
+    r'if\s*\(\s*mag_available\s*&&\s*mag_enabled\s*\)\s*\{',
+) + '\n}\n'
+transition_test = preamble + extract_from_files(sensor, r'^enum mag_fusion_state\s*\{', semicolon=True) + '\n' + r'''
 #include <errno.h>
 #define CONFIG_SENSOR_TCAL_HEATED 1
 #define CONFIG_SENSOR_USE_TCAL 0
@@ -671,18 +676,13 @@ static typeof(mag_driver) *sensor_mag=&mag_driver;
 static bool sensor_interface_mag_frame_ready(void) { return false; }
 static int64_t k_uptime_ticks(void) { return 10; }
 typedef struct {float raw_m[3]; bool new_mag_data;} sensor_loop_frame_t;
-''' + extract_block(sensor, r'^struct fusion_periods\s*\{', semicolon=True) + '\n' + \
-    extract_block(sensor, r'^static struct fusion_periods sensor_fusion_periods\([^;{}]*\)\s*\{') + '\n' + \
-    '\n'.join(function(sensor, name) for name in (
+''' + fusion_periods + '\n' + \
+    '\n'.join(sensor_function(sensor, name) for name in (
         'sensor_fusion_set_mag_ref', 'sensor_fusion_reset_mag_ref', 'sensor_service_mag_ref',
         'sensor_finish_mag_fusion_restart', 'sensor_service_pending_mag_fusion',
-        'sensor_retained_write', 'sensor_invalidate_mag_fusion')) + '\n' + \
-    function(sensor, 'sensor_discard_gyro_window') + '\n' + \
-    function(sensor, 'sensor_discard_partial_samples') + '\n' + \
-    function(sensor, 'main_imu_restart') + '\n' + \
-    function(sensor, 'main_imu_is_suspended') + '\n' + \
-    function(sensor, 'sensor_set_mag_enabled') + '\n' + \
-    'static void acquire(sensor_loop_frame_t *frame) {\n' + sensor[mag_acquire_start:mag_acquire_end] + '\n}\n' + r'''
+        'sensor_retained_write', 'sensor_invalidate_mag_fusion',
+        'sensor_discard_gyro_window', 'sensor_discard_partial_samples',
+        'main_imu_restart', 'main_imu_is_suspended', 'sensor_set_mag_enabled')) + '\n' + mag_acquire + r'''
 static void pending_samples(void) {
 #if CONFIG_SENSOR_GYRO_OVERSAMPLING > 1
     gyro_oversample_count=2; gyro_dq_acc[0]=.5f; gyro_merge_bias_dps[2]=3;
@@ -793,7 +793,7 @@ static struct {bool (*mag_read)(float *); bool cached_poll_safe;} mag_driver={
 static typeof(mag_driver) *sensor_mag=&mag_driver;
 typedef struct {float raw_m[3]; bool new_mag_data;} sensor_loop_frame_t;
 static void publish(int id) { cache_id=id; cache_ready=true; }
-''' + 'static void acquire(sensor_loop_frame_t *frame) {\n' + sensor[mag_acquire_start:mag_acquire_end] + '\n}\n' + r'''
+''' + mag_acquire + r'''
 int main(void) {
     sensor_loop_frame_t frame={0};
     /* Frame 2 arrives early and would be replaced by frame 3 before the old

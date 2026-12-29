@@ -9,15 +9,18 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block
+from c_extract import (
+    extract_block, extract_declaration_from_files, extract_define_from_files,
+    extract_match, extract_typedef_from_files, sensor_function, sensor_sources,
+)
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get('SOURCE_ROOT', HERE.parents[2]))
-source = (ROOT / 'src/sensor/sensor.c').read_text()
+sensor = sensor_sources(ROOT)
 sensitivity = (ROOT / 'src/sensor/calibration/cal_sens.c').read_text()
 calibration = (ROOT / 'src/sensor/calibration/calibration.c').read_text()
 
-def function(name, text=source):
+def function(name, text):
     return extract_block(text, rf'^(?:static )?(?:void|int|float|bool) {re.escape(name)}\([^;{{]*\)\s*\{{')
 
 preamble = r'''
@@ -150,7 +153,6 @@ static const struct {
 static const typeof(backend) *sensor_fusion = &backend;
 static bool sensor_fusion_init = true;
 '''
-state = source[source.index('static uint8_t gyro_oversample_n'):source.index('\n#if CONFIG_SENSOR_ACCEL_OVERSAMPLING > 1', source.index('static uint8_t gyro_oversample_n'))]
 snapshot_start = sensitivity.index('static struct sensitivity_snapshot {')
 snapshot_state = sensitivity[snapshot_start:sensitivity.index('\nstatic void sensitivity_replace_locked', snapshot_start)]
 parts = [preamble, snapshot_state, function('sensor_calibration_sensitivity_valid', calibration)]
@@ -161,12 +163,19 @@ parts += [function(name, sensitivity) for name in (
     'sensor_calibration_sensitivity_init', 'sensor_calibration_apply_sensitivity',
     'sensor_calibration_sensitivity_clear_begin',
     'sensor_calibration_sensitivity_clear_end')]
-parts += [state, 'static struct {bool frame_invalid;} sensor_motion_state;']
-parts += [function('feed_calibrated_gyro')]
-parts += ['#if CONFIG_SENSOR_GYRO_OVERSAMPLING > 1']
-parts += [function(name) for name in ('gyro_dq_mul', 'gyro_dq_accumulate_sample', 'gyro_dq_to_feed_gyro')]
-parts += ['#endif', function('sensor_discard_gyro_window'),
-          function('sensor_reject_gyro_sample'), function('feed_gyro_sample')]
+parts += [extract_declaration_from_files(sensor, 'gyro_oversample_n'),
+          '#if CONFIG_SENSOR_GYRO_OVERSAMPLING > 1']
+parts += [extract_define_from_files(sensor, name) for name in ('GYRO_DQ_EPS', 'GYRO_DQ_HALF_TAYLOR')]
+parts += [extract_declaration_from_files(sensor, name) for name in (
+    'gyro_dq_acc', 'gyro_oversample_count', 'gyro_effective_time', 'gyro_merge_bias_dps')]
+parts += ['#endif', 'static struct {bool frame_invalid;} sensor_motion_state;']
+calibrated_gyro = sensor_function(sensor, 'feed_calibrated_gyro')
+gyro_feed = [sensor_function(sensor, name) for name in (
+    'sensor_discard_gyro_window', 'sensor_reject_gyro_sample', 'feed_gyro_sample')]
+parts += [calibrated_gyro, '#if CONFIG_SENSOR_GYRO_OVERSAMPLING > 1']
+parts += [sensor_function(sensor, name) for name in (
+    'gyro_dq_mul', 'gyro_dq_accumulate_sample', 'gyro_dq_to_feed_gyro')]
+parts += ['#endif', *gyro_feed]
 main = r'''
 
 static void feed_raw(float raw[3], int *count, bool valid_acquisition) {
@@ -361,13 +370,12 @@ int main(int argc, char **argv) {
 }
 '''
 
-temperature_start = source.index('\tframe->raw_collect_temp_c = NAN;')
-temperature_selection = source[
-    source.rfind('#if CONFIG_CONNECTION_RAW_COLLECTION', 0, temperature_start):
-    source.index('\n}', temperature_start)
-]
-frame_end = source.index('} sensor_loop_frame_t;') + len('} sensor_loop_frame_t;')
-frame_start = source.rfind('typedef struct {', 0, frame_end)
+temperature_selection = extract_match(
+    sensor_function(sensor, 'sensor_loop_read_temperature'),
+    r'^[ \t]*#if\s+CONFIG_CONNECTION_RAW_COLLECTION\s+frame->raw_collect_temp_c\s*=\s*NAN;'
+    r'[^#]*#if\s+CONFIG_SENSOR_USE_TCAL\b[^#]*#else\b[^#]*#endif\s+'
+    r'#else\s+ARG_UNUSED\s*\(\s*frame\s*\);\s*#endif\b',
+)
 temperature_fixture = r'''
 #include <assert.h>
 #include <stdbool.h>
@@ -441,10 +449,10 @@ static void feed_accel_sample(float *a, float *sum, int *count) {
     (*count)++;
 }
 '''
-temperature_fixture += source[frame_start:frame_end] + '\n'
+temperature_fixture += extract_typedef_from_files(sensor, 'sensor_loop_frame_t') + '\n'
 temperature_fixture += 'static void select_temperature(sensor_loop_frame_t *frame) {\n'
 temperature_fixture += temperature_selection + '\n}\n'
-temperature_fixture += function('sensor_loop_process_fifo') + '\n'
+temperature_fixture += sensor_function(sensor, 'sensor_loop_process_fifo') + '\n'
 temperature_fixture += r'''
 static void batch(float expected, uint16_t packets) {
     sensor_loop_frame_t frame = {.packets = packets, .dc_active = true};
@@ -533,8 +541,7 @@ with tempfile.TemporaryDirectory(prefix='sensor-fast-') as directory:
             'sensor_calibration_apply_sensitivity', 'sensor_calibration_set_sensitivity',
             'sensor_calibration_reset_sensitivity')),
         function('sensor_calibration_read', calibration),
-        function('feed_calibrated_gyro'), function('sensor_discard_gyro_window'),
-        function('sensor_reject_gyro_sample'), function('feed_gyro_sample'),
+        calibrated_gyro, *gyro_feed,
         '#define TEST_CACHE_GENERATION (sensitivity_cache.generation)',
     ]
     (tmp/'sensitivity_contention_sources.inc').write_text('\n\n'.join(contention_parts))

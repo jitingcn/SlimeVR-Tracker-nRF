@@ -10,37 +10,48 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import extract_block
+from c_extract import (
+    extract_block, extract_declaration_from_files, extract_define_from_files,
+    extract_from_files, extract_match, extract_span, sensor_function, sensor_sources,
+)
 
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get('SOURCE_ROOT', HERE.parents[2]))
 spec = importlib.util.spec_from_file_location('event_leaves', HERE / 'run.py')
 leaves = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(leaves)
-source = Path(os.environ.get('SENSOR_SOURCE', ROOT / 'src/sensor/sensor.c')).read_text()
+sources = sensor_sources(ROOT, primary=os.environ.get('SENSOR_SOURCE'))
 power = (ROOT / 'src/system/power.c').read_text()
 
 
-def function(name, source=source):
+def function(name, source=None):
+    if source is None:
+        return sensor_function(sources, name)
     return extract_block(source, r'^(?:static )?(?:void|int|int64_t|bool|float|uint8_t|uint32_t) ' + re.escape(name) + r'\([^;]*?\)\s*\{')
 
 
-loop = function('sensor_loop')
-begin = loop.index('sensor_apply_calibration_frame();')
-acquire = loop[begin:loop.index('if (sensor_startup_discard_until_ms', begin)]
+def default_define(name):
+    return f'#ifndef {name}\n{extract_define_from_files(sources, name)}\n#endif\n'
+
+
+acquire = extract_span(
+    function('sensor_loop'),
+    r'^[ \t]*sensor_apply_calibration_frame\s*\(\s*\)\s*;',
+    r'^[ \t]*if\s*\(\s*sensor_startup_discard_until_ms\s*>')
 publish = function('sensor_loop_publish')
-begin = publish.index('// Get updated quaternion from fusion')
-publish_policy = publish[begin:publish.index('sensor_diagnostics_output(', begin)]
-begin = publish.index('// Update orientation')
-transmit_policy = publish[begin:publish.index('// Periodic retained save', begin)]
-rest = source[source.index('static struct sensor_rest_detector rest_detector;'):source.index('static int sensor_scan(void);')]
-dwell = source[source.index('#ifndef SENSOR_REST_ENTER_STABLE_MS'):source.index('#define SENSOR_ACTIVITY_STARTUP_GUARD_MS')]
-init = function('sensor_init')
-startup = init.index('\tsensor_fast_first_update_pending = true;')
-watermark_init = init[startup:init.index('\n\tif (pin_config == 0)', startup)]
-acquisition = function('sensor_loop_acquire')
-startup = acquisition.index('\tif (sensor_fast_first_update_pending && frame->packets > 0)')
-watermark_restore = acquisition[startup:acquisition.index('\n#endif', startup)]
+publish_policy = extract_span(
+    publish, r'^[ \t]*float\s+q6\s*\[\s*4\s*\]\s*;',
+    r'^[ \t]*sensor_diagnostics_output\s*\(')
+transmit_policy = extract_span(
+    publish, r'^[ \t]*bool\s+send_quat_data\s*=',
+    r'^[ \t]*if\s*\(\s*now\s*-\s*last_retained_save_time\s*>=')
+watermark_init = extract_match(
+    function('sensor_init'),
+    r'^[ \t]*sensor_fast_first_update_pending\s*=\s*true\s*;\s*'
+    r'uint8_t\s+pin_config\s*=\s*set_update_time_ms\s*\(\s*sensor_update_time_ms\s*\)\s*;')
+watermark_restore = extract_block(
+    function('sensor_loop_acquire'),
+    r'^[ \t]*if\s*\(\s*sensor_fast_first_update_pending\s*&&\s*frame->packets\s*>\s*0\s*\)\s*\{')
 fixture = r'''
 #include <errno.h>
 #include <math.h>
@@ -197,11 +208,10 @@ for name in ('sys_cancel_WOM_locked', 'sys_cancel_WOM', 'sys_power_policy_lock',
              'sys_power_policy_unlock', 'sys_WOM_manual_pending', 'sys_wom_ready', 'sys_plan_WOM'):
     fixture += function(name, power) + '\n'
 for name in ('sensor_sensor_mode', 'sensor_sensor_timeout'):
-    fixture += extract_block(source, rf'^enum {name} \{{', semicolon=True) + '\n'
-for name in ('sensor_mode', 'sensor_timeout', 'was_ota_suppressed'):
-    fixture += re.search(rf'^static [^\n]* {name}[^;]*;', source, re.MULTILINE).group() + '\n'
-for name in ('sensor_actual_time', 'sensor_fifo_threshold', 'sensor_fast_first_update_pending', 'sensor_update_time_ms'):
-    fixture += re.search(rf'^(?:static )?\w+ {name}[^;]*;', source, re.MULTILINE).group() + '\n'
+    fixture += extract_from_files(sources, rf'^enum\s+{name}\s*\{{', semicolon=True) + '\n'
+for name in ('sensor_mode', 'sensor_timeout', 'was_ota_suppressed', 'sensor_actual_time',
+             'sensor_fifo_threshold', 'sensor_fast_first_update_pending', 'sensor_update_time_ms'):
+    fixture += extract_declaration_from_files(sources, name) + '\n'
 fixture += r'''
 static uint16_t watermarks[4];
 static unsigned watermark_writes;
@@ -239,7 +249,17 @@ fixture += function('connection_pose_min_send_interval_ms', (ROOT / 'src/connect
 fixture += 'static int64_t wom_timeout_get_delay_ms(void) { return CONFIG_ACTIVE_TIMEOUT_DELAY; }\n'
 fixture += function('sensor_uses_normal_timeout') + '\n'
 fixture += function('sensor_get_active_timeout_delay') + '\n' + function('sensor_update_sensor_state') + '\n'
-fixture += dwell + '\n' + rest + '\n' + function('feed_calibrated_gyro') + '\n' + function('sensor_update_session_motion') + '\n'
+fixture += default_define('SENSOR_REST_ENTER_STABLE_MS') + default_define('SENSOR_REST_EXIT_MOTION_MS')
+for name in ('rest_detector', 'sensor_motion_discontinuity_pending', 'sensor_rest_epoch', 'sensor_motion_state'):
+    fixture += extract_declaration_from_files(sources, name) + '\n'
+fixture += extract_from_files(sources, r'^struct\s+sensor_motion_freshness_cache\s*\{', semicolon=True) + '\n'
+for name in ('sensor_motion_take_discontinuity', 'sensor_motion_reset', 'sensor_motion_frame_current',
+             'sensor_rest_confirmed', 'sensor_motion_freshness_ms', 'sensor_motion_freshness_cached',
+             'sensor_motion_gyro_freshness_ms', 'sensor_motion_accel_freshness_ms',
+             'sensor_motion_channel_expired', 'sensor_motion_prepare', 'sensor_motion_quat_delta_sq',
+             'sensor_motion_quat_angle', 'sensor_motion_observe', 'feed_calibrated_gyro',
+             'sensor_update_session_motion'):
+    fixture += function(name) + '\n'
 fixture += function('sensor_lifecycle_lock_take') + '\n' + function('sensor_activity_quiesce') + '\n'
 fixture += function('main_imu_suspend') + '\n' + function('main_imu_resume') + '\n'
 fixture += r'''
@@ -626,9 +646,14 @@ static bool sensor_tcal_heated_busy(void) {return busy;}
 static void sensor_tcal_heated_check_safety(void) {safety_checks++;}
 #endif
 '''
-temperature_fixture += source[source.index('static float temp;'):source.index('static bool main_ok =')]
-temperature_fixture += source[source.index('#ifndef SENSOR_TCAL_TEMP_FILTER_TAU_MS'):
-                              source.index('\n#endif', source.index('static int64_t sensor_tcal_temp_filter_last_ms'))]
+temperature_fixture += extract_define_from_files(sources, 'SENSOR_TEMP_REG_READ_INTERVAL_MS') + '\n'
+for name in ('temp', 'next_temp_read_ms', 'last_temp_time'):
+    temperature_fixture += extract_declaration_from_files(sources, name) + '\n'
+temperature_fixture += default_define('SENSOR_TCAL_TEMP_FILTER_TAU_MS')
+temperature_fixture += default_define('SENSOR_TCAL_TEMP_CURVE_TAU_MS')
+for name in ('sensor_tcal_temp', 'sensor_tcal_temp_raw', 'sensor_tcal_temp_filter_initialized',
+             'sensor_tcal_temp_filter_last_ms'):
+    temperature_fixture += extract_declaration_from_files(sources, name) + '\n'
 temperature_fixture += '\n#if CONFIG_SENSOR_TCAL_HEATED\n'
 temperature_fixture += extract_block((ROOT / 'src/sensor/calibration/tcal_heated.h').read_text(),
                                      r'enum tcal_heated_stop_reason \{', semicolon=True) + '\n'
@@ -642,8 +667,10 @@ static void sensor_tcal_heated_set_ready(bool ready) {core_ready=ready;}
 static int sensor_tcal_heated_abort(int reason) {(void)reason; core_ready=false; return off_error;}
 '''
 temperature_fixture += observation + '\n'
-temperature_fixture += source[source.index('static struct k_spinlock temperature_observation_lock;'):
-                              source.index('int sensor_get_imu_temperature_observation(')]
+for name in ('temperature_observation_lock', 'temperature_lifecycle_lock', 'temperature_observation',
+             'temperature_observation_valid', 'temperature_observation_enabled',
+             'temperature_filter_epoch', 'temperature_epoch'):
+    temperature_fixture += extract_declaration_from_files(sources, name) + '\n'
 for name in ('sensor_get_imu_temperature_observation', 'sensor_temperature_invalidate',
              'sensor_temperature_resume', 'sensor_temperature_read_epoch', 'sensor_temperature_publish'):
     temperature_fixture += function(name) + '\n'

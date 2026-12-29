@@ -11,7 +11,8 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
-from c_extract import esb_sources, extract_block as block, extract_from_files
+from c_extract import (esb_sources, extract_block as block, extract_declaration_from_files,
+                       extract_from_files, sensor_function, sensor_sources)
 
 HERE = Path(__file__).resolve().parent
 SRC = Path(os.environ.get("TRACKER_SOURCE_ROOT", HERE.parents[2] / "src"))
@@ -34,7 +35,7 @@ power = (SRC / "system/power.c").read_text()
 system = (SRC / "system/system.c").read_text()
 ota = (SRC / "system/esb_ota.c").read_text()
 ota_internal = (SRC / "system/esb_ota_internal.h").read_text()
-sensor = (SRC / "sensor/sensor.c").read_text()
+sensor = sensor_sources(primary=SRC / "sensor/sensor.c")
 ota_header = (SRC / "system/esb_ota.h").read_text()
 tcal = (SRC / "sensor/calibration/tcal_runtime.c").read_text()
 radio = esb_sources(primary=SRC / "connection/esb.c")
@@ -57,7 +58,7 @@ for pattern in (r"^static struct power_request_mailbox power_requests;",
 parts.append("#if CONFIG_SENSOR_TCAL_HEATED\n" +
              re.search(r"^static atomic_t heater_power_terminal;", power, re.MULTILINE).group() +
              "\n" + function(power, "heater_power_ready") + "\n#endif")
-parts.append(function(sensor, "main_imu_is_suspended"))
+parts.append(sensor_function(sensor, "main_imu_is_suspended"))
 parts.append("#if CONFIG_SENSOR_USE_TCAL\n" +
              re.search(r"^static (?:bool|atomic_t) tcal_auto_calibration_enabled[^;]*;", tcal, re.MULTILINE).group() +
              "\n" + re.search(r"^static bool tcal_compensation_enabled[^;]*;", tcal, re.MULTILINE).group() +
@@ -75,19 +76,19 @@ for name in ("sys_cancel_WOM_locked", "sys_cancel_WOM", "sys_power_policy_lock",
              "sys_ota_reboot_reserve", "sys_ota_reboot_resolve", "sys_power_notice",
              "sys_WOM", "sys_system_off", "sys_system_reboot", "sys_reboot_prepared", "sys_battery_dock_system_off"):
     parts.append(function(power, name))
-parts += [block(sensor, r"^enum sensor_sensor_mode \{", True),
-          block(sensor, r"^enum sensor_sensor_timeout \{", True)]
+for name in ("sensor_sensor_mode", "sensor_sensor_timeout"):
+    parts.append(extract_from_files(sensor, rf"^enum\s+{name}\s*\{{", semicolon=True))
 for name in ("sensor_mode", "sensor_timeout", "was_ota_suppressed"):
-    parts.append(re.search(rf"^static [^\n]* {name}[^;]*;", sensor, re.MULTILINE).group())
+    parts.append(extract_declaration_from_files(sensor, name))
 # The sensor policy reads the dedicated WOM timeout storage leaf; the fixture
 # only needs its legacy runtime default, not NVS persistence.
 parts.append("static int64_t wom_timeout_get_delay_ms(void) { return CONFIG_ACTIVE_TIMEOUT_DELAY; }")
 parts.append("#if CONFIG_USE_ACTIVE_TIMEOUT && CONFIG_SLEEP_ON_ACTIVE_TIMEOUT && CONFIG_USE_IMU_WAKE_UP\n" +
-             function(sensor, "sensor_uses_normal_timeout") + "\n#endif")
+             sensor_function(sensor, "sensor_uses_normal_timeout") + "\n#endif")
 parts.append('#include "sensor/motion_state.h"')
-parts.append(function(sensor, "sensor_get_active_timeout_delay"))
-parts.append(function(sensor, "sensor_update_sensor_state").replace(
-    "sensor_update_sensor_state(", "sensor_update_sensor_state_enum(", 1))
+parts.append(sensor_function(sensor, "sensor_get_active_timeout_delay"))
+parts.append(sensor_function(sensor, "sensor_update_sensor_state").replace(
+    "sensor_update_sensor_state", "sensor_update_sensor_state_enum", 1))
 parts.append("static void sensor_update_sensor_state(bool resting) { sensor_update_sensor_state_enum(resting ? SENSOR_REST_OBSERVED : SENSOR_REST_INACTIVE); }")
 flash = (SRC / "system/esb_ota_flash.c").read_text()
 parts.append(function(flash, "esb_ota_flash_flush_page_buf"))

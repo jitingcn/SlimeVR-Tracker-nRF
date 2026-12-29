@@ -78,6 +78,16 @@ def extract_match(source, pattern):
     return source[start:end]
 
 
+def extract_span(body, first, last, *, include_last=False):
+    """Require two unique, ordered boundaries within one extracted function."""
+    code = _code_mask(body)
+    start, first_end = _single_match(code, first)
+    last_start, end = _single_match(code, last)
+    if first_end > last_start:
+        raise ValueError(f"Expected {first} before {last}")
+    return body[start:end if include_last else last_start]
+
+
 def extract_block(source, pattern, semicolon=False):
     """Extract one regex-selected balanced block, failing closed on mismatch.
 
@@ -191,8 +201,18 @@ def console_sources(root):
     return _manifest(Path(root) / "src" / CONSOLE_FILES[0], CONSOLE_FILES)
 
 
-def sensor_sources(root):
-    return _manifest(Path(root) / "src/sensor" / SENSOR_FILES[0], SENSOR_FILES)
+def sensor_sources(root=None, *, primary=None):
+    path = Path(primary) if primary is not None else Path(root) / "src/sensor" / SENSOR_FILES[0]
+    return _manifest(path, SENSOR_FILES)
+
+
+def sensor_function(sources, name):
+    return extract_from_files(
+        sources,
+        r"^(?:static\s+)?(?:(?:inline|ALWAYS_INLINE)\s+)?"
+        r"(?:void|bool|int|float|int64_t|uint8_t|uint16_t|uint32_t|struct\s+\w+)"
+        rf"\s+{re.escape(name)}\s*\([^;{{}}]*\)\s*\{{",
+    )
 
 
 def _lookup(sources, pattern, *, kind=None, optional=False):

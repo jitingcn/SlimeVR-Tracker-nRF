@@ -5,7 +5,7 @@ import re
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "host/harness/python"))
-from c_extract import extract_block
+from c_extract import extract_block, extract_declaration_from_files, sensor_function, sensor_sources
 
 source_path = Path(sys.argv[1]).resolve()
 root = source_path.parents[3]
@@ -31,7 +31,7 @@ def function(text, name):
     return extract_block(text, rf"^(?:static )?(?:void|int|bool|float|uint16_t) {name}\([^;]*?\)\s*\{{")
 
 
-sensor = (root / "src/sensor/sensor.c").read_text()
+sensor = sensor_sources(root)
 sens = (root / "src/sensor/calibration/cal_sens.c").read_text()
 util = (root / "src/util.c").read_text()
 dsv = (root / "src/sensor/imu/LSM6DSV.c").read_text()
@@ -39,7 +39,8 @@ dsv_shub = (root / "src/sensor/imu/LSM6DSV_shub.c").read_text()
 dsv_internal = (root / "src/sensor/imu/LSM6DSV_internal.h").read_text()
 bias = (root / "src/sensor/calibration/bias_collect.c").read_text()
 dso = (root / "src/sensor/imu/LSM6DSO.c").read_text()
-body += "\n" + function(sensor, "sensor_gyro_report_discontinuity")
+body += "\n" + extract_declaration_from_files(sensor, "sensor_motion_discontinuity_pending")
+body += "\n" + sensor_function(sensor, "sensor_gyro_report_discontinuity")
 body += "\n" + function(util, "v_finite")
 body += "\n" + function(util, "v_diff_mag")
 body += "\n" + function(bias, "isAccRest")
