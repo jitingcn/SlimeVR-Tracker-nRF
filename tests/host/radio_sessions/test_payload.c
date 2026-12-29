@@ -8,6 +8,9 @@
 #include "../harness/include/atomic.h"
 
 #define K_FOREVER 0
+#define K_MSEC(ms) (ms)
+#define K_NO_WAIT (-1)
+#define ONOFF_STATE_ON 2
 #define CONFIG_CLOCK_CONTROL_NRF 1
 #define NRF_CLOCK_HAS_PLL 0
 #define CLOCK_CONTROL_NRF_SUBSYS_HF 0
@@ -23,7 +26,7 @@ static inline void k_sem_give(struct k_sem *sem)
 }
 static inline int k_sem_take(struct k_sem *sem, int timeout)
 {
-	assert(sem->count > 0);
+	assert(timeout == 1000 && sem->count > 0);
 	--sem->count;
 	return 0;
 }
@@ -135,6 +138,11 @@ static int onoff_request(struct onoff_manager *manager, struct onoff_client *cli
 		client->notify.callback(manager, client, 0, 0);
 	}
 	return 0;
+}
+static int onoff_cancel_or_release(struct onoff_manager *manager, struct onoff_client *client)
+{
+	assert(!"inline clock completion cannot time out");
+	return -EIO;
 }
 static int onoff_release(struct onoff_manager *manager)
 {

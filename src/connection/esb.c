@@ -65,7 +65,6 @@ int16_t ledger_window_detail, ledger_wait_lateness, ledger_repair_wait_lateness,
 #include "relay_timing.h"
 #include "radio_capture.h"
 #include "channel_control.h"
-#include "system/clock_control.h"
 #include "link_supervision.h"
 #include "relay.h"
 #include "relay_radio.h"
@@ -1386,6 +1385,7 @@ static K_MUTEX_DEFINE(clocks_start_lock);
 static K_SEM_DEFINE(clocks_start_sem, 0, 1);
 static struct onoff_client clocks_start_client;
 static int clocks_start_result;
+static bool clocks_notify_pending;
 static uint32_t clocks_stop_generation;
 /* A failed release must not be mistaken for a released reference. */
 static bool clocks_hf_owned;
@@ -1400,13 +1400,16 @@ static void clocks_start_complete(struct onoff_manager *mgr, struct onoff_client
 	k_sem_give(&clocks_start_sem);
 }
 
-static uint32_t clocks_capture_generation(void)
+#if CONFIG_CLOCK_USE_LF_SYNTH && !CONFIG_CLOCK_USE_LFXO
+static K_SEM_DEFINE(boot_hfxo_done, 0, 1);
+static bool boot_hfxo_ready;
+
+bool esb_wait_boot_hfxo(void)
 {
-	unsigned key = irq_lock();
-	uint32_t generation = clocks_stop_generation;
-	irq_unlock(key);
-	return generation;
+	k_sem_take(&boot_hfxo_done, K_FOREVER);
+	return boot_hfxo_ready;
 }
+#endif
 
 static int clocks_init(void)
 {
@@ -1421,12 +1424,17 @@ static int clocks_init(void)
 
 SYS_INIT(clocks_init, APPLICATION, CONFIG_APPLICATION_INIT_PRIORITY);
 
-static int clocks_start_generation(uint32_t generation)
+int clocks_start(void)
 {
+	/* Capture before waiting for another starter; a later stop wins. */
+	unsigned key = irq_lock();
+	uint32_t generation = clocks_stop_generation;
+	irq_unlock(key);
+
 	int err = 0;
 	k_mutex_lock(&clocks_start_lock, K_FOREVER);
 
-	unsigned key = irq_lock();
+	key = irq_lock();
 	if (generation != clocks_stop_generation) {
 		irq_unlock(key);
 		err = -ECANCELED;
@@ -1444,15 +1452,36 @@ static int clocks_start_generation(uint32_t generation)
 	}
 	irq_unlock(key);
 
-	/* The callback may run before onoff_request returns. The client and
-	 * semaphore persist until notification, including across ISR completion. */
+	/* The manager detaches completed clients before invoking their callbacks.
+	 * Never reuse a timed-out client until that notification has arrived. */
+	if (clocks_notify_pending) {
+		if (k_sem_take(&clocks_start_sem, K_NO_WAIT)) {
+			err = -EAGAIN;
+			goto out;
+		}
+		clocks_notify_pending = false;
+	}
+	clocks_start_result = -EINPROGRESS;
 	sys_notify_init_callback(&clocks_start_client.notify, clocks_start_complete);
 	err = onoff_request(clk_mgr, &clocks_start_client);
 	if (err < 0) {
 		LOG_ERR("Clock request failed: %d", err);
 		goto out;
 	}
-	k_sem_take(&clocks_start_sem, K_FOREVER);
+	if (k_sem_take(&clocks_start_sem, K_MSEC(1000))) {
+		int cancel = onoff_cancel_or_release(clk_mgr, &clocks_start_client);
+		/* Only a canceled, still-queued request has no callback. */
+		clocks_notify_pending = cancel == ONOFF_STATE_ON || cancel < 0;
+		if (cancel < 0) {
+			key = irq_lock();
+			clocks_hf_owned = clocks_start_result >= 0;
+			irq_unlock(key);
+			LOG_ERR("Clock timeout cleanup failed: %d", cancel);
+		}
+		LOG_ERR("Clock start timed out");
+		err = -ETIMEDOUT;
+		goto out;
+	}
 	err = clocks_start_result;
 	if (err < 0) {
 		LOG_ERR("Clock could not be started: %d", err);
@@ -1497,12 +1526,6 @@ static int clocks_start_generation(uint32_t generation)
 out:
 	k_mutex_unlock(&clocks_start_lock);
 	return err;
-}
-
-int clocks_start(void)
-{
-	/* Capture before waiting for another starter; a later stop wins. */
-	return clocks_start_generation(clocks_capture_generation());
 }
 
 void clocks_stop(void)
@@ -1836,43 +1859,6 @@ void esb_print_link_status(void)
 		presence_stats.pongs, presence_stats.sync_accepted, presence_stats.sync_rejected,
 		presence_stats.layout_followed, presence_stats.layout_stale,
 		presence_stats.relayed_confirms, presence_stats.air_timeouts);
-}
-
-static struct k_thread clocks_thread_id;
-static K_THREAD_STACK_DEFINE(clocks_thread_id_stack, 512);
-
-// Wrapper function with correct signature for k_thread_entry_t
-static void clocks_start_wrapper(void *arg1, void *arg2, void *arg3)
-{
-	ARG_UNUSED(arg3);
-	int err = clocks_start_generation((uint32_t)(uintptr_t)arg1);
-	if (err == 0 && (bool)(uintptr_t)arg2) {
-		k_thread_priority_set(k_current_get(), CLOCK_INIT_THREAD_PRIORITY);
-		clock_init_external();
-	}
-}
-
-static void clocks_request_start_internal(uint32_t delay_us, bool init_lf)
-{
-	/* Snapshot at submission, rather than when the delayed worker runs. */
-	uint32_t generation = clocks_capture_generation();
-	k_thread_create(
-		&clocks_thread_id,
-		clocks_thread_id_stack,
-		K_THREAD_STACK_SIZEOF(clocks_thread_id_stack),
-		clocks_start_wrapper,
-		(void *)(uintptr_t)generation,
-		(void *)(uintptr_t)init_lf,
-		NULL,
-		CLOCKS_START_THREAD_PRIORITY,
-		0,
-		K_USEC(delay_us)
-	);
-}
-
-void clocks_request_start(uint32_t delay_us)
-{
-	clocks_request_start_internal(delay_us, false);
 }
 
 static void esb_ping_timeout(int64_t now)
@@ -5156,22 +5142,18 @@ static void esb_thread(void)
 	if (!pairing_request && !paired_addr[0]) {
 		memcpy(paired_addr, retained->paired_addr, sizeof(paired_addr));
 	}
+	int clock_err = 0;
+	if (!radio_user_disabled ||
+	    (IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH) && !IS_ENABLED(CONFIG_CLOCK_USE_LFXO))) {
+		clock_err = clocks_start();
+	}
 	k_mutex_unlock(&esb_radio_lock);
-
-	if (IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH) && !IS_ENABLED(CONFIG_CLOCK_USE_LFXO)) {
-		/* LF_SYNTH must not be selected before the HFXO request succeeds. */
-		clocks_request_start_internal(0, true);
-	} else {
-		/* Do not submit a late boot start after terminal radio-off. */
-		k_mutex_lock(&esb_radio_lock, K_FOREVER);
-		if (!radio_user_disabled) {
-			clocks_request_start(0);
-		}
-		k_mutex_unlock(&esb_radio_lock);
-		if (IS_ENABLED(CONFIG_CLOCK_USE_LFXO)) {
-			/* XTAL startup is independent of HFXO readiness. */
-			clock_init_external_async();
-		}
+#if CONFIG_CLOCK_USE_LF_SYNTH && !CONFIG_CLOCK_USE_LFXO
+	boot_hfxo_ready = clock_err == 0;
+	k_sem_give(&boot_hfxo_done);
+#endif
+	if (clock_err) {
+		LOG_ERR("Initial HFXO start failed: %d", clock_err);
 	}
 
 	while (1) {

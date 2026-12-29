@@ -3,7 +3,6 @@
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
 #include <zephyr/sys/onoff.h>
-#include <zephyr/sys/reboot.h>
 #include <zephyr/ztest.h>
 #include <errno.h>
 #include <stdbool.h>
@@ -12,9 +11,7 @@
 
 #include "connection/tdma.h"
 #include "retained.h"
-#include "system/watchdog.h"
 #include "thread_priority.h"
-#include "posix_board_if.h"
 
 /* Clock, startup, radio-disable and writer bodies are extracted from the
  * tracker; pairing admission is followed by a modeled send leaf. Zephyr's
@@ -34,6 +31,11 @@
 #define NRFX_CRITICAL_SECTION_EXIT() irq_unlock(nrfx_key)
 #define CLOCK_CONTROL_NRF_SUBSYS_HF 0
 #define ESB_PING_LEN 13
+#define ESB_PING_TYPE 0xf0
+#define ESB_RAW_META_TYPE 0x12
+#define ESB_RAW_CAL_TYPE 0x14
+#define ESB_OTA_FW_INFO_TYPE 0x22
+#define LEDGER_SOURCE_REASON(...) do { } while (0)
 #define led_result(...) do { } while (0)
 #define led_maintenance_publish(...) do { } while (0)
 #define led_request_event(...) do { } while (0)
@@ -64,6 +66,19 @@ static uint8_t paired_addr[8], ping_history[32];
 static int esb_conn_state;
 static atomic_t raw_rx_blocks;
 static struct k_mutex esb_radio_lock;
+static K_SEM_DEFINE(esb_wake_sem, 0, 1);
+static bool esb_pre_jitter_done;
+#if HFXO_NRF54
+static int64_t last_tx_time;
+#elif !HFXO_SYNTH
+static bool layout_stale;
+static bool esb_ota_is_active(void) { return false; }
+static bool esb_layout_granted(void) { return true; }
+static bool connection_get_data_collection_batch(void) { return false; }
+static uint64_t net_ticks_from_kernel64(uint64_t ticks) { return ticks; }
+uint8_t tdma_profile_get(void) { return 0; }
+bool tdma_is_enabled(void) { return false; }
+#endif
 static struct k_sem request_seen, starter_entered[2], starter_done[2];
 static struct k_sem sensor_ready, sensor_go, sensor_done;
 static atomic_t completion_fired, sensor_before_completion;
@@ -108,15 +123,11 @@ static int esb_write_clocked(uint8_t *data, bool no_ack, size_t length, bool str
     return -ENODATA;
 }
 extern bool clock_status;
-static void clock_init_external_async(void)
-{
-    lf_initialized = true;
-    if (!clock_status) { lf_started_without_hf = true; }
-}
 static void clock_init_external(void)
 {
     zassert_equal(k_thread_priority_get(k_current_get()), CLOCK_INIT_THREAD_PRIORITY);
-    clock_init_external_async();
+    lf_initialized = true;
+    if (!clock_status) { lf_started_without_hf = true; }
 }
 static struct onoff_manager *z_nrf_clock_control_get_onoff(int subsystem)
 {
@@ -138,10 +149,6 @@ static void nrf_clock_task_trigger(void *clock, int task)
 #include "nrfx_power.inc"
 #endif
 
-/* Observe accepted requests without replacing the SDK manager. native_sim
- * instructions otherwise take no simulated time. Charging 100 us to each
- * production yield makes the pre-fix spin loop terminate at the modeled timer
- * deadline; it does not change scheduler priorities or production logic. */
 static int observed_request(struct onoff_manager *mgr, struct onoff_client *client)
 {
     int result = onoff_request(mgr, client);
@@ -150,20 +157,13 @@ static int observed_request(struct onoff_manager *mgr, struct onoff_client *clie
     }
     return result;
 }
-static inline void observed_yield(void)
-{
-    posix_cpu_hold(100);
-    k_yield();
-}
 
 /* Test fixture calls the real initializer in before(), after installing the
  * controlled manager, instead of invoking SYS_INIT at native_sim boot. */
 #undef SYS_INIT
 #define SYS_INIT(...)
 #define onoff_request observed_request
-#define k_yield observed_yield
 #include "tracker_clock.inc"
-#undef k_yield
 #undef onoff_request
 static int esb_send_pair_step(int step)
 {
@@ -303,9 +303,7 @@ static void release_synth_fixture_owner(void)
     (void)nrfx_power_constlat_mode_free();
 #endif
     clock_status = false;
-#if FIXTURE_HAS_HF_OWNED
     clocks_hf_owned = false;
-#endif
 }
 
 static void after(void *data)
@@ -385,9 +383,7 @@ ZTEST(hfxo, test_pairing_and_start_share_one_reference)
 {
     start_mode = START_MANUAL;
     esb_conn_state = ESB_ST_PAIRING;
-    /* Startup and pairing both run at priority 5. The second uses the actual
-     * pairing gate under the same radio mutex as the production pairing path. */
-    spawn_starter(0, CLOCKS_START_THREAD_PRIORITY, false);
+    spawn_starter(0, CONNECTION_THREAD_PRIORITY, false);
     take(&request_seen);
     spawn_starter(1, ESB_THREAD_PRIORITY, true);
     take(&starter_entered[1]);
@@ -554,43 +550,64 @@ ZTEST(hfxo, test_tx_user_preserves_pending_start)
     expect_power(HFXO_SYNTH ? 1 : 0);
 }
 
-ZTEST(hfxo, test_delayed_worker_stop_obeys_lf_policy)
+static void boot_entry(void *a, void *b, void *c)
 {
-    start_mode = START_SYNC_OK;
-    clocks_request_start(5000);
-    stop_in_isr();
-    join(&clocks_thread_id);
-    unsigned int stale_refs = clk_mgr->refs;
-    bool stale_status = clock_status;
-    stop_in_isr();
-    release_synth_fixture_owner();
-    while (clk_mgr->refs != 0) { (void)onoff_release(clk_mgr); }
-#if HFXO_NRF54
-    while (m_power_mode_refs != 0) { (void)nrfx_power_constlat_mode_free(); }
-#endif
-    zassert_equal(stale_status, HFXO_SYNTH != 0);
-    zassert_equal(stale_refs, HFXO_SYNTH ? 1 : 0, "delayed worker violated LF policy");
+    ARG_UNUSED(a);
+    ARG_UNUSED(b);
+    ARG_UNUSED(c);
+    boot_clock_request();
 }
 
-ZTEST(hfxo, test_radio_off_pending_worker_obeys_lf_policy)
+static void begin_pending_boot(void)
 {
     start_mode = START_MANUAL;
-    clocks_request_start(0);
+    k_thread_create(&starters[0], starter_stacks[0], K_THREAD_STACK_SIZEOF(starter_stacks[0]),
+                    boot_entry, NULL, NULL, NULL, ESB_THREAD_PRIORITY, 0, K_NO_WAIT);
     take(&request_seen);
+    zassert_equal(k_mutex_lock(&esb_radio_lock, K_NO_WAIT), -EBUSY);
+}
+
+static void run_main_tail(void)
+{
+    int priority = k_thread_priority_get(k_current_get());
+    zassert_equal(boot_main_tail(), 0);
+    k_thread_priority_set(k_current_get(), priority);
+}
+
+ZTEST(hfxo, test_timeout_cancels_request_before_late_completion)
+{
+    start_mode = START_MANUAL;
+    int64_t started = k_uptime_get();
+    zassert_equal(clocks_start(), -ETIMEDOUT);
+    zassert_between_inclusive(k_uptime_get() - started, 1000, 1002);
+    zassert_false(clock_status);
+    complete_start(0);
+    zassert_equal(clk_mgr->refs, 0);
+    expect_power(0);
+    start_mode = START_SYNC_OK;
+    zassert_equal(clocks_start(), 0);
+    zassert_equal(clk_mgr->refs, 1);
+    stop_in_isr();
+}
+
+ZTEST(hfxo, test_boot_holds_radio_lock_until_hfxo_completion)
+{
+    begin_pending_boot();
+    if (!HFXO_SYNTH) {
+        run_main_tail();
+        zassert_true(lf_initialized && lf_started_without_hf);
+    }
+    complete_start(0);
+    join(&starters[0]);
+    if (HFXO_SYNTH) {
+        run_main_tail();
+        zassert_true(lf_initialized && !lf_started_without_hf);
+    }
     zassert_equal(esb_user_set_enabled(false), 0);
     zassert_true(radio_user_disabled);
-    complete_start(0);
-    join(&clocks_thread_id);
-    unsigned int stale_refs = clk_mgr->refs;
-    bool stale_status = clock_status;
-    stop_in_isr();
-    release_synth_fixture_owner();
-    while (clk_mgr->refs != 0) { (void)onoff_release(clk_mgr); }
-#if HFXO_NRF54
-    while (m_power_mode_refs != 0) { (void)nrfx_power_constlat_mode_free(); }
-#endif
-    zassert_equal(stale_status, HFXO_SYNTH != 0);
-    zassert_equal(stale_refs, HFXO_SYNTH ? 1 : 0, "radio-off violated LF policy");
+    zassert_equal(clock_status, HFXO_SYNTH != 0);
+    zassert_equal(clk_mgr->refs, HFXO_SYNTH ? 1 : 0);
+    expect_power(HFXO_SYNTH ? 1 : 0);
 }
 
 ZTEST(hfxo, test_boot_after_radio_off_obeys_lf_policy)
@@ -598,21 +615,13 @@ ZTEST(hfxo, test_boot_after_radio_off_obeys_lf_policy)
     start_mode = START_SYNC_OK;
     zassert_equal(esb_user_set_enabled(false), 0);
     boot_clock_request();
-    k_msleep(5);
-    unsigned int stale_refs = clk_mgr->refs;
-    bool stale_status = clock_status;
-    stop_in_isr();
-    release_synth_fixture_owner();
-    while (clk_mgr->refs != 0) { (void)onoff_release(clk_mgr); }
-#if HFXO_NRF54
-    while (m_power_mode_refs != 0) { (void)nrfx_power_constlat_mode_free(); }
-#endif
-    zassert_true(lf_initialized, "LF startup must continue under either policy");
-    if (HFXO_SYNTH) {
-        zassert_false(lf_started_without_hf, "LF_SYNTH started before HFXO");
-    }
-    zassert_equal(stale_status, HFXO_SYNTH != 0);
-    zassert_equal(stale_refs, HFXO_SYNTH ? 1 : 0, "boot violated LF policy");
+    zassert_false(lf_initialized);
+    run_main_tail();
+    zassert_true(lf_initialized);
+    zassert_equal(lf_started_without_hf, !HFXO_SYNTH);
+    zassert_equal(clock_status, HFXO_SYNTH != 0);
+    zassert_equal(clk_mgr->refs, HFXO_SYNTH ? 1 : 0);
+    expect_power(HFXO_SYNTH ? 1 : 0);
 }
 
 static void writer_entry(void *ping_arg, void *unused1, void *unused2)
@@ -750,11 +759,9 @@ ZTEST(hfxo, test_nrf54_constlat_preserves_other_owner)
 ZTEST(hfxo, test_lf_synth_boot_waits_for_success_and_retains_hf)
 {
     if (!HFXO_SYNTH) { ztest_test_skip(); return; }
-    /* Run the actual boot request and worker: a failed HF start must not
-     * start the synthesized LF clock. */
     start_mode = START_SYNC_ERROR;
     boot_clock_request();
-    join(&clocks_thread_id);
+    run_main_tail();
     zassert_false(lf_initialized, "LF_SYNTH started after failed HFXO");
     zassert_equal(clk_mgr->refs, 0);
     expect_power(0);
@@ -766,13 +773,12 @@ ZTEST(hfxo, test_lf_synth_boot_waits_for_success_and_retains_hf)
     zassert_equal(clocks_init(), 0);
     k_sem_reset(&request_seen);
     atomic_clear(&completion_fired);
-    start_mode = START_MANUAL;
-    boot_clock_request();
-    take(&request_seen);
+    begin_pending_boot();
     zassert_false(lf_initialized, "LF_SYNTH started while HFXO was pending");
     stop_in_isr();
     complete_start(0);
-    join(&clocks_thread_id);
+    join(&starters[0]);
+    run_main_tail();
     zassert_true(lf_initialized, "successful HFXO must continue LF startup");
     zassert_false(lf_started_without_hf);
     zassert_true(clock_status);

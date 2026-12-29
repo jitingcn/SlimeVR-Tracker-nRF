@@ -56,19 +56,19 @@ for name in ("esb_ota_is_active", "ota_update_led", "ota_abort_reserved", "ota_a
 begin = function(ota, "ota_begin_impl")
 ota_production += "\n" + begin[:begin.index("\t/* Validate CRC-8 */")] + "\treturn 0;\n}"
 ota_production += "\n" + function(ota, "esb_ota_handle_begin")
-button_production = "\n".join(function(system, name) for name in (
-    "button_interrupt_handler", "button_press_cancel", "button_status_clear_if_idle", "button_thread",
+control = system[system.index("#define CONTROL_BUTTON "):system.index("static void control_thread(void);")]
+control += "\n".join(function(system, name) for name in (
+    "button_interrupt_handler", "button_release_consume", "button_press_cancel", "button_status_clear_if_idle",
 ))
-button_production = function(status, "status_ready") + "\n" + button_production
+control += "\n" + system[system.index("struct button_exit {"):system.index("static int sys_gpio_init(void)")]
+button_production = function(status, "status_ready") + "\n" + control
 manual_production = function(system, "sys_enter_poweroff") + "\n"
 manual_production += "\n".join(function(power, name) for name in (
     "sys_power_state_request", "sys_request_system_off", "sys_request_system_reboot", "sys_user_reboot",
     "sys_exit_feedback_allowed", "sys_power_notice", "sys_system_off", "sys_reboot_prepared", "sys_system_reboot",
 ))
-manual_production += "\n" + "\n".join(function(system, name) for name in (
-    "button_release_consume", "button_press_cancel", "button_status_clear_if_idle", "sys_manual_exit_request", "sys_button_reboot",
-    "sys_button_shutdown", "sys_user_shutdown", "sys_command_shutdown_request", "button_interrupt_handler", "button_thread",
-))
+manual_production += "\n" + control + function(system, "sys_user_shutdown")
+manual_production += "\n" + function(system, "sys_command_shutdown_request")
 status_fault_production = status[
     status.index("static atomic_t status_state;"):status.index("\nLOG_MODULE_REGISTER")
 ]
@@ -115,6 +115,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-led-business-") as directory:
         ("test_manual_exit.c", ("-DCONFIG_USER_EXTRA_ACTIONS=0", "-DUSER_SHUTDOWN_ENABLED=1")),
         ("test_manual_exit.c", ("-DCONFIG_USER_EXTRA_ACTIONS=1", "-DUSER_SHUTDOWN_ENABLED=1")),
         ("test_manual_exit.c", ("-DCONFIG_USER_EXTRA_ACTIONS=1", "-DUSER_SHUTDOWN_ENABLED=0")),
+        ("test_manual_exit.c", ("-DCONFIG_USER_EXTRA_ACTIONS=1", "-DUSER_SHUTDOWN_ENABLED=1", "-DUSB_DEVICE_ENABLED=1")),
     )
     if args.fixture and args.fixture not in {fixture for fixture, _ in fixtures}:
         parser.error(f"unknown fixture: {args.fixture}")

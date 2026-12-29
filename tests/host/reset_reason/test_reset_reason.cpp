@@ -6,6 +6,7 @@
 #include <cstring>
 #include <vector>
 #include "../led_feedback_stub.h"
+#include "thread_priority.h"
 
 #ifndef CONFIG_BOOTLOADER_MCUBOOT
 #define CONFIG_BOOTLOADER_MCUBOOT 0
@@ -115,6 +116,10 @@ static uint8_t applied_reset_mode;
 static void sys_reset_mode(uint8_t mode) { applied_reset_mode = mode; }
 #define CUSTOMER_INFO_REPORT_LOG_SUMMARY 0
 static void customer_info_report(int) {}
+static int *k_current_get() { return &current_priority; }
+static void k_thread_priority_set(int *thread, int priority) { *thread = priority; }
+static bool esb_wait_boot_hfxo() { return true; }
+static void clock_init_external() { assert(current_priority == CLOCK_INIT_THREAD_PRIORITY); }
 
 static struct { struct { uint8_t reset_count; } watchdog_state; } retained_storage, *const retained = &retained_storage;
 static void retained_update() {}

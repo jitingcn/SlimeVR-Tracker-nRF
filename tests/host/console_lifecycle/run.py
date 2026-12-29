@@ -67,8 +67,8 @@ parts.append(table)
 parts += [function(name) for name in ("console_find_command", "console_command_mutates")]
 parts += [function(name) for name in ("console_serial_start", "console_serial_end", "console_serial_close", "console_serial_stop", "console_thread")]
 usb = read_source("usb.c")
-usb_parts = [extract_block(usb, r"^struct usb_ctrl_service_state \{", semicolon=True),
-             *[function(name, usb) for name in ("usb_serial_stop_locked", "usb_ctrl_service_step")]]
+usb_parts = [usb[usb.index("static int64_t usb_start_time_ms;"):usb.index("LOG_MODULE_REGISTER(usb")],
+             usb[usb.index("static void usb_serial_stop_locked("):usb.rindex("\n#endif")]]
 with tempfile.TemporaryDirectory(prefix="tracker-console-lifecycle-") as directory:
     temporary = Path(directory)
     (temporary / "production.inc").write_text("\n\n".join(parts))
@@ -84,6 +84,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-console-lifecycle-") as directo
                     f"-DCONFIG_SENSOR_USE_ACCEL_CALIBRATION={accel_enabled}",
                     f"-DCONFIG_CONNECTION_RAW_COLLECTION={raw_enabled}",
                     f"-DCONFIG_SENSOR_USE_MAGNETOMETER={mag_enabled}",
+                    f"-DADAFRUIT_BOOTLOADER={accel_enabled}",
                     str(HERE / "test_console.c"), "-o", str(binary),
                 ], check=True)
                 subprocess.run([str(binary)], check=True)

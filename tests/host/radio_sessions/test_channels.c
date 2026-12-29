@@ -184,6 +184,8 @@ static int esb_write_ping(uint8_t *ping, bool force) {
     memcpy(last_probe, ping, sizeof(last_probe));
     ++probes; record_ping_admission(ping_counter); return 0;
 }
+#define IS_ENABLED_CONFIG_CLOCK_USE_LF_SYNTH 0
+#define IS_ENABLED_CONFIG_CLOCK_USE_LFXO 0
 static int clocks_start(void) {
     ++clock_start_calls;
     if (clock_start_error) return clock_start_error;

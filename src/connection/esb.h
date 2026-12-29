@@ -56,7 +56,10 @@ static inline uint8_t esb_rf_channel_decode(uint8_t stored)
 }
 int clocks_start(void);
 void clocks_stop(void);
-void clocks_request_start(uint32_t delay_us);
+#if CONFIG_CLOCK_USE_LF_SYNTH && !CONFIG_CLOCK_USE_LFXO
+/* Single boot handoff to main before switching to synthesized LFCLK. */
+bool esb_wait_boot_hfxo(void);
+#endif
 void esb_on_lfclk_switched(void);
 int esb_initialize(bool);
 void esb_deinitialize(void);

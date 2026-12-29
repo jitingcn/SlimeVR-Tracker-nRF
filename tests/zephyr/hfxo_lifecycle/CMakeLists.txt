@@ -4,7 +4,7 @@ project(tracker_hfxo_lifecycle)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 
 set(TRACKER "${CMAKE_CURRENT_SOURCE_DIR}/../../.." CACHE PATH "Tracker checkout")
-set(ESB_SOURCE "${TRACKER}/src/connection/esb.c" CACHE FILEPATH "Tracker ESB source (can be a pre-fix snapshot)")
+set(ESB_SOURCE "${TRACKER}/src/connection/esb.c" CACHE FILEPATH "Tracker ESB source")
 set(NRFX_POWER "$ENV{ZEPHYR_BASE}/../modules/hal/nordic/nrfx/drivers/src/nrfx_power.c" CACHE FILEPATH "SDK nrfx power implementation")
 option(HFXO_NRF54 "Exercise nRF54L constant-latency ownership" OFF)
 option(HFXO_SYNTH "Exercise LF_SYNTH HFXO retention" OFF)
@@ -13,8 +13,8 @@ add_custom_command(
   OUTPUT ${GENERATED}/tracker_clock.inc ${GENERATED}/tracker_pair_gate.inc
          ${GENERATED}/tracker_boot.inc ${GENERATED}/tracker_radio.inc ${GENERATED}/nrfx_power.inc
   COMMAND ${CMAKE_COMMAND} -E make_directory ${GENERATED}
-  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract.py ${ESB_SOURCE} ${NRFX_POWER} ${GENERATED}
-  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/extract.py ${ESB_SOURCE} ${NRFX_POWER}
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/extract.py ${ESB_SOURCE} ${TRACKER}/src/main.c ${NRFX_POWER} ${GENERATED}
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/extract.py ${ESB_SOURCE} ${TRACKER}/src/main.c ${NRFX_POWER}
   VERBATIM)
 target_sources(app PRIVATE src/main.c ${GENERATED}/tracker_clock.inc ${GENERATED}/tracker_pair_gate.inc
                ${GENERATED}/tracker_boot.inc ${GENERATED}/tracker_radio.inc ${GENERATED}/nrfx_power.inc)

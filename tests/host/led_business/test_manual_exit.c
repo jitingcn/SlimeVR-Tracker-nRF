@@ -38,14 +38,16 @@ static struct k_sem power_wake_sem;
 static int64_t press_time, last_press_duration, last_press_started_at;
 static uint32_t press_generation, last_press_generation;
 static bool button_held_from_init, button_wait_release, physical_pressed, ota_busy;
-static struct k_sem button_wake_sem;
+#define BIT(n) (1U << (n))
+#define K_EVENT_DEFINE(name) uint32_t name
+#define K_TIMEOUT_ABS_MS(ms) (ms)
+static void k_event_post(uint32_t *events, uint32_t bits) { *events |= bits; }
 static bool host_vbus_present;
 static uint32_t host_reset_reason;
 static bool button_status;
-static int button_thread_id;
 static unsigned pair_requests, reset_requests, click_notices, physical_offs, physical_reboots;
 static uint32_t handoff_release_ms;
-static uint32_t abort_at_ms, hold_first_ms, hold_last_ms, exit_origin_ms, power_notice_ms;
+static uint32_t queued_at_ms, hold_first_ms, hold_last_ms, exit_origin_ms, power_notice_ms;
 static bool saw_exit, saw_cancel, saw_failed;
 static uint16_t last_exit_value;
 static jmp_buf script_finished;
@@ -75,19 +77,15 @@ static void watchdog_pause(int channel)
 {
 	assert(channel == WDT_CHANNEL_BUTTON && !watchdog_idle);
 	watchdog_idle = true;
+	if (power_requests.state == POWER_REQUEST_QUEUED) {
+		watchdog_pauses++;
+		watchdog_pause_ms = host_now_ms;
+	}
 }
 static void watchdog_resume(int channel)
 {
 	assert(channel == WDT_CHANNEL_BUTTON && watchdog_idle);
 	watchdog_idle = false;
-}
-static void watchdog_finish(void)
-{
-	assert(watchdog_idle && watchdog_pauses == 0);
-	assert(power_requests.request == (USER_SHUTDOWN_ENABLED ?
-		SYS_POWER_REQ_SYSTEM_OFF : SYS_POWER_REQ_REBOOT));
-	watchdog_pauses++;
-	watchdog_pause_ms = host_now_ms;
 }
 static unsigned int irq_depth;
 static void (*irq_deferred)(void);
@@ -129,6 +127,7 @@ static bool configure_system_off(bool allow_imu_failure)
 static int sys_flush_warm(void) { return 0; }
 static void sensor_calibration_online_mag_cold_start(void) {}
 static void sensor_retained_write(void) {}
+static void retained_update(void) { assert(engine.quiesced && power_requests.physical_started); }
 static void set_regulator(int regulator) { (void)regulator; }
 static void sys_disconnect_interface_pins(void) {}
 static int power_battery_current_pptt(void) { return 5000; }
@@ -139,22 +138,27 @@ static void sys_poweroff(void)
 { assert(irq_depth); ++physical_offs; irq_depth = 0; /* Model the terminal return. */ }
 static void sys_reboot(int mode) { (void)mode; ++physical_reboots; }
 static void k_msleep(int milliseconds);
-static int button_sem_take(struct k_sem *sem, k_timeout_t timeout);
-static void k_thread_abort(int thread)
+static uint32_t k_event_wait_safe(uint32_t *events, uint32_t mask, bool reset, k_timeout_t deadline);
+#if USB_DEVICE_ENABLED
+static bool usb_configured;
+static uint32_t usb_serviced[16];
+static unsigned usb_calls;
+static int64_t usb_ctrl_step(void)
 {
-	watchdog_finish();
-	assert(thread == button_thread_id && watchdog_pauses == 1);
-	assert(watchdog_pause_ms == host_now_ms);
-	abort_at_ms = host_now_ms;
-	longjmp(script_finished, 1);
+	assert(!watchdog_idle && usb_calls < sizeof(usb_serviced) / sizeof(usb_serviced[0]));
+	usb_serviced[usb_calls++] = host_now_ms;
+	if (!usb_configured) return 0;
+	return host_now_ms < 600 ? 600 : host_now_ms + 1000;
 }
-static int sys_user_shutdown(void);
-static int sys_button_reboot(uint32_t generation);
-#define k_sem_take button_sem_take
+#endif
 #include "manual_production.inc"
-#undef k_sem_take
 
-enum action_kind { EDGE, OTA_RESERVE, OTA_ACTIVE, PROTECTIVE_OFF, SAFETY_ON, SAFETY_OFF, LOW_ON, STALE_SUCCESS };
+enum action_kind {
+	EDGE, OTA_RESERVE, OTA_ACTIVE, PROTECTIVE_OFF, SAFETY_ON, SAFETY_OFF, LOW_ON, STALE_SUCCESS,
+#if USB_DEVICE_ENABLED
+	USB_CONFIG,
+#endif
+};
 struct action { uint32_t at_ms; enum action_kind kind; bool pressed; };
 static struct action actions[8];
 static unsigned action_count, action_index;
@@ -209,6 +213,12 @@ static void apply_actions(void)
 		switch (action->kind) {
 		case EDGE:
 			physical_pressed = action->pressed; button_interrupt_handler(NULL, NULL, 1); break;
+#if USB_DEVICE_ENABLED
+		case USB_CONFIG:
+			usb_configured = action->pressed;
+			sys_control_usb_wake();
+			break;
+#endif
 		case OTA_RESERVE: assert(power_request_ota_reserve(&power_requests) == 0); break;
 		case OTA_ACTIVE: ota_busy = true; break;
 		case PROTECTIVE_OFF: assert(sys_system_off()); break;
@@ -221,25 +231,33 @@ static void apply_actions(void)
 		}
 	}
 }
-static void advance_button_clock(uint32_t until, const struct k_sem *wake)
+static void advance_button_clock(uint32_t until, const uint32_t *wake)
 {
-	while (host_now_ms < until && (!wake || !wake->count)) {
+	while (host_now_ms < until && (!wake || !*wake)) {
 		++host_now_ms; apply_actions(); host_step(host_now_ms); observe();
-		if (host_now_ms >= end_ms) longjmp(script_finished, 1);
+		if (wake && host_now_ms >= end_ms) longjmp(script_finished, 1);
 	}
 }
 static void k_msleep(int milliseconds)
 {
 	advance_button_clock(host_now_ms + (uint32_t)milliseconds, NULL);
 }
-static int button_sem_take(struct k_sem *sem, k_timeout_t timeout)
+static uint32_t k_event_wait_safe(uint32_t *events, uint32_t mask, bool reset, k_timeout_t deadline)
 {
-	assert(sem == &button_wake_sem && watchdog_idle == (timeout == K_FOREVER));
-	idle_waits += timeout == K_FOREVER;
-	advance_button_clock(timeout == K_FOREVER ? end_ms : host_now_ms + (uint32_t)timeout, sem);
-	if (!sem->count) return -EAGAIN;
-	sem->count = 0;
-	return 0;
+	assert(events == &control_events && !reset && watchdog_idle == (deadline == K_FOREVER));
+	if (deadline == K_FOREVER) idle_waits++;
+	else {
+		assert(watchdog_feeds && watchdog_feed_ms == host_now_ms);
+		assert(deadline > host_now_ms && deadline - host_now_ms < 10000);
+	}
+	if (power_requests.state == POWER_REQUEST_QUEUED && !queued_at_ms) {
+		queued_at_ms = host_now_ms;
+		handoff_release_ms = 0;
+	}
+	advance_button_clock(deadline == K_FOREVER ? end_ms : (uint32_t)deadline, events);
+	uint32_t pending = *events & mask;
+	*events &= ~pending;
+	return pending;
 }
 static void reset_case(enum led_capability capability)
 {
@@ -250,12 +268,12 @@ static void reset_case(enum led_capability capability)
 	press_generation = last_press_generation = 0;
 	irq_depth = 0; irq_deferred = NULL;
 	button_held_from_init = button_wait_release = physical_pressed = ota_busy = button_status = false;
-	button_wake_sem.count = 0;
+	control_events = 0;
 	idle_waits = 0;
 	watchdog_idle = false;
 	host_vbus_present = false; host_reset_reason = 0;
 	pair_requests = reset_requests = click_notices = physical_offs = physical_reboots = 0;
-	abort_at_ms = hold_first_ms = hold_last_ms = exit_origin_ms = power_notice_ms = 0;
+	queued_at_ms = hold_first_ms = hold_last_ms = exit_origin_ms = power_notice_ms = 0;
 	watchdog_pauses = watchdog_feeds = watchdog_pause_ms = watchdog_feed_ms = 0;
 	saw_exit = saw_cancel = saw_failed = false;
 	handoff_release_ms = 0;
@@ -270,7 +288,7 @@ static void add_action(uint32_t at, enum action_kind kind, bool pressed)
 static void run_button(uint32_t finish)
 {
 	end_ms = finish; host_step(0);
-	if (setjmp(script_finished) == 0) button_thread();
+	if (setjmp(script_finished) == 0) control_thread();
 }
 static void held_release_and_complete(void)
 {
@@ -280,8 +298,8 @@ static void held_release_and_complete(void)
 	run_button(4000);
 	assert(hold_first_ms == 100 && hold_last_ms == 1300);
 	assert(saw_exit && exit_origin_ms == 1100 && last_exit_value == 0);
-	assert(abort_at_ms == 1300 + LED_MANUAL_EXIT_MS && !engine.button_hold_active);
-	assert(watchdog_pauses == 1 && watchdog_pause_ms == abort_at_ms);
+	assert(queued_at_ms == 1300 + LED_MANUAL_EXIT_MS && !engine.button_hold_active);
+	assert(watchdog_pauses == 1 && watchdog_pause_ms == queued_at_ms);
 	assert(click_notices == 0 && !saw_cancel && !saw_failed);
 	assert(power_requests.request == (USER_SHUTDOWN_ENABLED ? SYS_POWER_REQ_SYSTEM_OFF : SYS_POWER_REQ_REBOOT));
 	assert(USER_SHUTDOWN_ENABLED ? sys_system_off() : sys_system_reboot());
@@ -298,7 +316,7 @@ static void qualified_release_preempts_older_click_deadline(void)
 	assert(power_requests.request == (USER_SHUTDOWN_ENABLED ? SYS_POWER_REQ_SYSTEM_OFF : SYS_POWER_REQ_REBOOT));
 	assert(manual_request_attempts == 1 && !click_notices && !saw_failed);
 	assert(saw_exit && exit_origin_ms == 1190 && last_exit_value == 0);
-	assert(abort_at_ms == 1190 + LED_MANUAL_EXIT_MS && !engine.button_hold_active);
+	assert(queued_at_ms == 1190 + LED_MANUAL_EXIT_MS && !engine.button_hold_active);
 	assert(physical_reboots == 0 && physical_offs == 0);
 }
 
@@ -309,8 +327,8 @@ static void short_hold_release_and_single_click(void)
 	run_button(5000);
 	assert(hold_last_ms == 899 && !engine.button_hold_active && saw_exit);
 	assert(click_notices == 1 && exit_origin_ms > 1900 && exit_origin_ms <= 1920);
-	assert(abort_at_ms == 0); /* Short click retains the original thread lifecycle. */
-	assert(watchdog_pauses == 0 && idle_waits >= 2 && watchdog_idle && watchdog_feed_ms == 900);
+	assert(queued_at_ms == exit_origin_ms + LED_MANUAL_EXIT_MS);
+	assert(watchdog_pauses == 1 && idle_waits >= 2 && watchdog_idle && watchdog_feed_ms == queued_at_ms - 20);
 	assert(power_requests.request == SYS_POWER_REQ_REBOOT && reset_requests == (CONFIG_USER_EXTRA_ACTIONS ? 1U : 0U));
 }
 static void physical_origin_and_duplicate_edges(void)
@@ -360,12 +378,12 @@ static void release_boundaries_between_polls(void)
 		run_button(5000);
 		assert(saw_exit && last_exit_value == 0 && manual_request_attempts == 1);
 		if (duration < LED_BUTTON_HOLD_MS) {
-			assert(click_notices == 1 && !abort_at_ms);
+			assert(click_notices == 1 && queued_at_ms == exit_origin_ms + LED_MANUAL_EXIT_MS);
 			assert(exit_origin_ms > released + 1000 && exit_origin_ms <= released + 1040);
 			assert(power_requests.request == SYS_POWER_REQ_REBOOT);
 		} else {
 			assert(!click_notices && exit_origin_ms == 1105);
-			assert(abort_at_ms == released + LED_MANUAL_EXIT_MS);
+			assert(queued_at_ms == released + LED_MANUAL_EXIT_MS);
 			assert(power_requests.request == (USER_SHUTDOWN_ENABLED ? SYS_POWER_REQ_SYSTEM_OFF : SYS_POWER_REQ_REBOOT));
 		}
 		assert(!engine.button_hold_active && !saw_cancel && !saw_failed);
@@ -401,12 +419,12 @@ static void deliberate_cancel_and_refusal(void)
 	add_action(100, EDGE, true); add_action(5500, EDGE, false);
 	run_button(7200);
 	assert(saw_cancel && !saw_exit && !engine.button_hold_active && !press_time);
-	assert(power_requests.state == POWER_REQUEST_EMPTY && !abort_at_ms && !click_notices);
+	assert(power_requests.state == POWER_REQUEST_EMPTY && !queued_at_ms && !click_notices);
 	assert(pair_requests == (CONFIG_USER_EXTRA_ACTIONS ? 0U : 1U));
 	reset_case(LED_CAP_RGB_PWM);
 	add_action(100, EDGE, true); add_action(1000, OTA_RESERVE, false); add_action(1300, EDGE, false);
 	run_button(3500);
-	assert(saw_failed && !saw_exit && !engine.button_hold_active && !press_time && !abort_at_ms);
+	assert(saw_failed && !saw_exit && !engine.button_hold_active && !press_time && !queued_at_ms);
 	assert(power_requests.state == POWER_REQUEST_EMPTY && power_requests.ota_reboot == POWER_OTA_REBOOT_RESERVED);
 	assert(click_notices == 0); /* Refused after release is not another click. */
 	assert(watchdog_pauses == 0 && idle_waits >= 2 && watchdog_idle && watchdog_feed_ms < 1300);
@@ -414,7 +432,7 @@ static void deliberate_cancel_and_refusal(void)
 	add_action(100, EDGE, true); add_action(900, OTA_ACTIVE, false); add_action(1500, EDGE, false);
 	run_button(3500);
 	assert(saw_failed && !saw_exit && !engine.button_hold_active && !press_time);
-	assert(click_notices == 0 && power_requests.state == POWER_REQUEST_EMPTY && !abort_at_ms);
+	assert(click_notices == 0 && power_requests.state == POWER_REQUEST_EMPTY && !queued_at_ms);
 }
 static void pending_new_tap(void)
 {
@@ -455,7 +473,7 @@ static void fresh_input_survives_late_veto(void)
 	add_action(1400, EDGE, true); add_action(1500, EDGE, false);
 	add_action(1600, OTA_RESERVE, false);
 	run_button(2900);
-	assert(saw_exit && saw_failed && !abort_at_ms && manual_request_attempts == 0);
+	assert(saw_exit && saw_failed && !queued_at_ms && manual_request_attempts == 0);
 	assert(click_notices == 1 && !press_time && !button_status);
 	assert(power_requests.state == POWER_REQUEST_EMPTY);
 	reset_case(LED_CAP_RGB_PWM);
@@ -464,7 +482,7 @@ static void fresh_input_survives_late_veto(void)
 	run_button(2300);
 	/* The newer physical feedback outranks the old handler's ordinary refusal.
 	 * Check its real terminal receipt, not visibility behind a held press. */
-	assert(saw_exit && !saw_failed && !abort_at_ms && manual_request_attempts == 0);
+	assert(saw_exit && !saw_failed && !queued_at_ms && manual_request_attempts == 0);
 	assert(engine.owners[LED_OWNER_SYSTEM].terminal == LED_FAILED);
 	assert(engine.events[LED_OWNER_SYSTEM].present && engine.events[LED_OWNER_SYSTEM].semantic == LED_FAILED);
 	assert(press_time == 1500 && physical_pressed && button_status && engine.button_hold_active);
@@ -478,12 +496,12 @@ static void invisible_output_never_adds_manual_wait(void)
 	reset_case(LED_CAP_NO_LED);
 	add_action(100, EDGE, true); add_action(1300, EDGE, false);
 	run_button(3500);
-	assert(abort_at_ms == 1300 && !saw_exit && !host_writes);
+	assert(queued_at_ms == 1300 && !saw_exit && !host_writes);
 	assert(power_requests.state == POWER_REQUEST_QUEUED);
 	reset_case(LED_CAP_MONO_PWM); host_hardware.global_limit_pptt = 0;
 	add_action(100, EDGE, true); add_action(1300, EDGE, false);
 	run_button(3500);
-	assert(abort_at_ms == 1300 && !saw_exit && !host_writes);
+	assert(queued_at_ms == 1300 && !saw_exit && !host_writes);
 	assert(power_requests.state == POWER_REQUEST_QUEUED);
 }
 
@@ -494,35 +512,37 @@ static void protective_priority_and_reversible_veto(void)
 	run_button(2500);
 	assert(saw_exit && engine.quiesced && !engine.button_hold_active && physical_offs == 1);
 	assert(power_notice_ms == 1600 && host_value == 0 && power_requests.physical_started);
-	assert(!abort_at_ms && !press_time && manual_request_attempts == 0);
+	assert(!queued_at_ms && !press_time && manual_request_attempts == 0);
 	reset_case(LED_CAP_RGB_PWM);
 	add_action(100, EDGE, true); add_action(1300, EDGE, false); add_action(1600, OTA_RESERVE, false);
 	run_button(3000);
 	assert(saw_exit && saw_failed && engine.owners[LED_OWNER_SYSTEM].semantic == LED_NONE);
-	assert(!abort_at_ms && !engine.button_hold_active && power_requests.state == POWER_REQUEST_EMPTY);
+	assert(!queued_at_ms && !engine.button_hold_active && power_requests.state == POWER_REQUEST_EMPTY);
 	assert(manual_request_attempts == 0);
 	/* OTA begins after terminal single-click recognition but before commit.
 	 * esb_ota_is_active alone must prevent the new delayed button request. */
 	reset_case(LED_CAP_RGB_PWM);
 	add_action(100, EDGE, true); add_action(900, EDGE, false); add_action(2220, OTA_ACTIVE, false);
 	run_button(4000);
-	assert(saw_exit && saw_failed && !abort_at_ms && manual_request_attempts == 0);
+	assert(saw_exit && saw_failed && !queued_at_ms && manual_request_attempts == 0);
 	assert(power_requests.state == POWER_REQUEST_EMPTY && engine.owners[LED_OWNER_SYSTEM].semantic == LED_NONE);
 	/* Reservation appears in the final sleep, after the last loop check. */
 	reset_case(LED_CAP_MONO_GPIO);
 	add_action(100, EDGE, true); add_action(1300, EDGE, false); add_action(3100, OTA_RESERVE, false);
 	run_button(4000);
-	assert(saw_exit && saw_failed && !abort_at_ms && manual_request_attempts == 0);
+	assert(saw_exit && saw_failed && !queued_at_ms && manual_request_attempts == 0);
 	assert(power_requests.state == POWER_REQUEST_EMPTY && engine.owners[LED_OWNER_SYSTEM].semantic == LED_NONE);
 	reset_case(LED_CAP_RGB_PWM);
 	add_action(100, EDGE, true); add_action(1300, EDGE, false);
 	add_action(1600, SAFETY_ON, false); add_action(1800, SAFETY_OFF, false);
 	run_button(4000);
-	assert(abort_at_ms == 1300 + LED_MANUAL_EXIT_MS && exit_origin_ms == 1100);
+	assert(queued_at_ms == 1300 + LED_MANUAL_EXIT_MS && exit_origin_ms == 1100);
 	reset_case(LED_CAP_MONO_GPIO);
 	add_action(100, EDGE, true); add_action(1300, EDGE, false); add_action(1600, LOW_ON, false);
-	run_button(4000);
-	assert(abort_at_ms == 1300 + LED_MANUAL_EXIT_MS && engine.winner.semantic == LED_LOW_BATTERY);
+	run_button(1300 + LED_MANUAL_EXIT_MS + 1);
+	assert(queued_at_ms == 1300 + LED_MANUAL_EXIT_MS && engine.winner.semantic == LED_LOW_BATTERY);
+	host_step(4000);
+	assert(engine.low && engine.winner.semantic == LED_MANUAL_EXIT && exit_origin_ms == 1100);
 }
 static void stale_hold_and_command_budget(void)
 {
@@ -722,8 +742,34 @@ static void startup_pairing_actions(void)
 	assert(pair_requests == 1);
 }
 
+#if USB_DEVICE_ENABLED
+static void usb_during_hold_and_exit(void)
+{
+	reset_case(LED_CAP_RGB_PWM);
+	add_action(100, EDGE, true);
+	add_action(527, USB_CONFIG, true);
+	add_action(1177, USB_CONFIG, false);
+	add_action(1300, EDGE, false);
+	add_action(1463, USB_CONFIG, true);
+	add_action(2521, USB_CONFIG, false);
+	add_action(15000, USB_CONFIG, true);
+	add_action(16020, USB_CONFIG, false);
+	run_button(17000);
+
+	/* Neither the release wait nor the fade may defer USB to the next button tick. */
+	const uint32_t expected[] = {500, 527, 600, 1177, 1463, 2463, 2521, 15000, 16000, 16020};
+	assert(usb_calls == sizeof(expected) / sizeof(expected[0]) && !memcmp(expected, usb_serviced, sizeof(expected)));
+	assert(saw_exit && queued_at_ms == 1300 + LED_MANUAL_EXIT_MS && manual_request_attempts == 1);
+	assert(idle_waits == 2 && watchdog_idle);
+}
+#endif
+
 int main(void)
 {
+#if USB_DEVICE_ENABLED
+	usb_during_hold_and_exit();
+	puts("USB deadlines, lifecycle wakeups during hold and exit, and watchdog idle/resume passed");
+#else
 	qualified_release_preempts_older_click_deadline();
 	startup_pulses_without_fake_input_or_ready(); startup_uses_original_local_epoch();
 	startup_restores_real_state(); startup_preemption_does_not_extend_window();
@@ -737,5 +783,6 @@ int main(void)
 	physical_press_priority_and_phase_restoration();
 	deliberate_cancel_and_refusal(); protective_priority_and_reversible_veto(); stale_hold_and_command_budget();
 	puts("Actual button ISR/thread/power owner: physical-origin full/marker/linear fade, 999/1000/1001ms qualification, inherited release phase, provenance races, cancellation/refusal and unchanged short/protected/command paths passed");
+#endif
 	return 0;
 }

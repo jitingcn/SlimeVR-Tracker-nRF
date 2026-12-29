@@ -148,9 +148,7 @@ static void k_msleep(int ms)
     }
     if (feeds >= stop_after) longjmp(thread_stop, 1);
 }
-static void clocks_request_start(int delay) {}
-static inline void clocks_request_start_internal(uint32_t delay, bool init_lf) {}
-static void clock_init_external_async(void) {}
+static int clocks_start(void) { assert(esb_radio_lock && !radio_user_disabled); return 0; }
 static unsigned pair_attempts;
 static int64_t first_attempt;
 static void esb_pair(bool allow_automatic_pair)

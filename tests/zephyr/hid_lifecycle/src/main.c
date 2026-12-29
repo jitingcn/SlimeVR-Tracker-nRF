@@ -13,6 +13,7 @@
  * real Zephyr kernel operations. */
 #define CONFIG_CONNECTION_OVER_HID 1
 #define USB_CONSOLE_IS_CDC 0
+#define DFU_EXISTS 0
 #undef LOG_DBG
 #undef LOG_ERR
 #undef LOG_WRN
@@ -183,6 +184,11 @@ static int usbd_enable(struct usbd_context *ctx)
 	stack_enabled = true;
 	return 0;
 }
+static atomic_t usb_wake;
+static void sys_control_usb_wake(void)
+{
+	atomic_set(&usb_wake, 1);
+}
 #include "usb_lifecycle.inc"
 
 static struct k_thread sender_thread, control_thread;
@@ -199,7 +205,8 @@ static void control_entry(void *a, void *b, void *c)
 {
 	ARG_UNUSED(a); ARG_UNUSED(b); ARG_UNUSED(c);
 	k_sem_give(&control_started);
-	usb_hid_service_device();
+	zassert_true(atomic_clear(&usb_wake));
+	zassert_equal(usb_ctrl_step(), 0);
 	k_sem_give(&control_done);
 }
 static void notify(int type, int status)
@@ -232,7 +239,7 @@ static void fixture_start(void)
 	k_mutex_init(&usb_serial_transition_lock);
 	k_sem_reset(&enqueue_entered); k_sem_reset(&release_enqueue); k_sem_reset(&sender_done);
 	k_sem_reset(&control_started); k_sem_reset(&control_done); k_sem_reset(&callback_done);
-	k_sem_reset(&release_work_done); k_sem_reset(&hid_wake); k_sem_reset(&usb_ctrl_event);
+	k_sem_reset(&release_work_done); k_sem_reset(&hid_wake);
 	atomic_set(&hid_prod, 0); atomic_set(&hid_cons, 0);
 	atomic_set(&enqueue_calls, 0); atomic_set(&disable_calls, 0); atomic_set(&enable_calls, 0);
 	memset(reports, 0, sizeof(reports));
@@ -243,7 +250,8 @@ static void fixture_start(void)
 	block_enqueue = false; complete_during_enqueue = false; enqueue_error = 0;
 	disable_error = 0; enable_error = 0; configure_during_enable = false; last_report = NULL;
 	hdev = &hid_device; hid_ready = false; hid_configured = false; hid_report_inflight = false;
-	configured = false; usb_config_epoch = 0; status_bits = 0;
+	configured = false; status_bits = 0;
+	usb_ctrl = (struct usb_ctrl_service_state){ .started = true };
 	usb_hid_initialized = true; usb_hid_vbus_seen = true; usb_hid_vbus_wanted = true;
 	usb_hid_disable_pending = false; usb_hid_disable_failed = false;
 	usb_hid_enabled = true; usb_hid_enabling = false; usb_hid_enable_failed = false;
@@ -251,6 +259,7 @@ static void fixture_start(void)
 	iface_ready_cb(&hid_device, true);
 	notify(USBD_MSG_CONFIGURATION, 1);
 	zassert_true(hid_configured);
+	atomic_clear(&usb_wake);
 }
 static void queue_packet(uint8_t value)
 {
@@ -329,7 +338,7 @@ ZTEST(hid_lifecycle, test_unplug_during_enqueue_reconnect_and_delayed_completion
 	zassert_false(hid_write_packet_n(rejected));
 
 	k_thread_create(&control_thread, control_stack, K_THREAD_STACK_SIZEOF(control_stack),
-			control_entry, NULL, NULL, NULL, CONSOLE_THREAD_PRIORITY, 0, K_NO_WAIT);
+			control_entry, NULL, NULL, NULL, CONTROL_THREAD_PRIORITY, 0, K_NO_WAIT);
 	zassert_ok(k_sem_take(&control_started, K_SECONDS(1)));
 	k_sleep(K_MSEC(10));
 	zassert_equal(atomic_get(&disable_calls), 0, "teardown preceded submit API exit");

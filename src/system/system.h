@@ -98,6 +98,7 @@ bool stby_read(void);
  * Legacy active CHG wins completion conflicts. Inactive CHG requires STBY or
  * explicit charger-full-on-plug; CHG-only boards remain unknown. */
 int sys_charger_snapshot(bool *charging, bool *charged);
+void sys_control_usb_wake(void);
 
 /* 0: power request accepted after a manual release-to-exit 1.8s window;
  * positive: deliberate long-hold cancellation; negative: admission rejected

@@ -63,17 +63,29 @@ for path, names in (
         if name in ("lfclk_start_source", "sys_interface_action") and not re.search(rf"\b{name}\(", source):
             continue
         parts.append(function(source, name))
+esb = (SRC / "connection/esb.c").read_text()
+clock_start = esb.index("bool clock_status = false;")
+clock_end = esb.index("\n#else\nBUILD_ASSERT(false, \"No Clock Control driver\");", clock_start)
+owner = function(esb, "esb_thread")
+boot = owner[owner.index("\tk_mutex_lock(&esb_radio_lock"):owner.index("\n\twhile (1)")]
+main = function((SRC / "main.c").read_text(), "main")
+tail = main[main.index("\tsys_reset_mode(reset_mode);"):]
 with tempfile.TemporaryDirectory(prefix="tracker-platform-") as directory:
     temp = Path(directory)
     (temp / "clock_config.inc").write_text("\n".join(clock_constants))
     (temp / "watchdog_config.inc").write_text("\n\n".join(watchdog_config))
     (temp / "production.inc").write_text("\n\n".join(parts))
+    (temp / "clock_boot.inc").write_text(
+        esb[clock_start:clock_end] + "\n#endif\n"
+        + "static void esb_boot(void) {\n" + boot + "\n}\n"
+        + "static int main_tail(uint8_t reset_mode) {\n" + tail + "\n")
     for adafruit, external in ((0, 0), (1, 0), (0, 1), (1, 1)):
         binary = temp / f"test-{adafruit}-{external}"
         subprocess.run(shlex.split(os.environ.get("CC", "cc")) + [
             "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
             "-Wno-unused-variable", "-g", "-O1", "-fsanitize=address,undefined",
             "-fno-omit-frame-pointer", "-fno-pie", "-no-pie", "-pthread", "-I", str(temp),
+            "-I", str(SRC),
             f"-DADAFRUIT_FAULT_RECOVERY={adafruit}", f"-DTEST_EXTERNAL={external}",
             "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
             str(HERE / "test.c"), "-o", str(binary),

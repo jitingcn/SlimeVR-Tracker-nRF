@@ -8,7 +8,7 @@ from c_extract import extract_block
 
 
 def function(source, name):
-    pattern = rf"^(?:static\s+)?(?:__noinline\s+)?(?:inline\s+)?(?:int|void|bool)\s+{re.escape(name)}\s*\([^;{{]*\)\s*\{{"
+    pattern = rf"^(?:static\s+)?(?:__noinline\s+)?(?:inline\s+)?(?:int|int64_t|void|bool)\s+{re.escape(name)}\s*\([^;{{]*\)\s*\{{"
     return extract_block(source, pattern)
 
 
@@ -25,7 +25,7 @@ parts += [function(hid, name) for name in ("hid_set_configured", "hid_wait_for_i
 parts = [usb[usb.index("static int64_t usb_start_time_ms;"):usb.index("LOG_MODULE_REGISTER(usb")]]
 parts += [function(usb, name) for name in ("usb_serial_stop_locked", "usb_configure_locked", "usb_configure",
           "usb_enable_device", "usb_hid_vbus_changed", "usb_hid_service_device", "status_cb",
-          "usb_init_once")]
+          "usb_init_once", "usb_ctrl_step")]
 (output / "usb_lifecycle.inc").write_text("\n\n".join(parts) + "\n")
 
 parts = []

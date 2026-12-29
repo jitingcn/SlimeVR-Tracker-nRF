@@ -20,12 +20,12 @@ static void sys_reboot(int mode) { (void)mode; assert(!"unexpected reboot"); }
 
 static int64_t now, press_time, last_press_duration, last_press_started_at;
 static uint32_t press_generation, last_press_generation;
-static int button_thread_id;
-static int button_wake_sem;
-#define K_FOREVER (-1)
-#define K_MSEC(value) (value)
+#define K_FOREVER INT64_MAX
+#define BIT(n) (1U << (n))
+#define K_EVENT_DEFINE(name) uint32_t name
+#define K_TIMEOUT_ABS_MS(ms) (ms)
 static bool button_status, hold_to_cancel;
-static unsigned reads, pairs, aborts, requests;
+static unsigned reads, pairs, requests;
 static bool watchdog_registered, watchdog_fed, watchdog_paused;
 static int admission_result;
 static jmp_buf iteration_done;
@@ -67,33 +67,34 @@ static int esb_user_pair(void) { pairs++; return 0; }
 #endif
 static int sys_request_system_off(void) { requests++; return admission_result; }
 static int sys_request_system_reboot(void) { requests++; return admission_result; }
-static int sys_button_reboot(uint32_t generation) { (void)generation; return sys_request_system_reboot(); }
 #if CONFIG_USER_EXTRA_ACTIONS
 static void sys_reset_mode(int mode) { (void)mode; }
 #endif
 static void k_msleep(int ms) { now += ms; }
-static int k_sem_take(int *sem, int64_t timeout)
-{
-	assert(sem == &button_wake_sem && watchdog_registered);
-	assert(timeout == K_FOREVER ? watchdog_paused : watchdog_fed && !watchdog_paused);
-	watchdog_fed = false;
-	if (scripted && ++script_index < script_count) {
-		now = script[script_index].time;
-		last_press_duration = script[script_index].duration;
-		last_press_generation = led_button_input();
-		return 0;
-	}
-	longjmp(iteration_done, 1);
-}
-static void k_thread_abort(int thread)
-{
-	(void)thread;
-	assert(watchdog_paused && requests == 1 && admission_result == 0);
-	aborts++;
-	longjmp(iteration_done, 1);
-}
-
+static uint32_t k_event_wait_safe(uint32_t *events, uint32_t mask, bool reset, int64_t deadline);
 #include "button.inc"
+
+static uint32_t k_event_wait_safe(uint32_t *events, uint32_t mask, bool reset, int64_t deadline)
+{
+	assert(events == &control_events && watchdog_registered && !reset && (mask & CONTROL_BUTTON));
+	assert(deadline == K_FOREVER ? watchdog_paused : watchdog_fed && !watchdog_paused);
+	assert(deadline > now);
+	watchdog_fed = false;
+	if (scripted) {
+		if (script_index + 1 >= script_count) longjmp(iteration_done, 1);
+		if (script[script_index + 1].time <= deadline) {
+			now = script[++script_index].time;
+			if (script[script_index].duration) {
+				last_press_duration = script[script_index].duration;
+				last_press_generation = led_button_input();
+			}
+			return CONTROL_BUTTON;
+		}
+	}
+	if (deadline == K_FOREVER) longjmp(iteration_done, 1);
+	now = deadline;
+	return 0;
+}
 
 static void dispatch(int result, bool cancel)
 {
@@ -103,13 +104,13 @@ static void dispatch(int result, bool cancel)
 	press_generation = led_button_input(); last_press_generation = 0;
 	button_status = false;
 	hold_to_cancel = cancel;
-	reads = pairs = aborts = requests = 0;
+	reads = pairs = requests = 0;
 	watchdog_registered = watchdog_fed = watchdog_paused = false;
 	memset(led_test_events, 0, sizeof(led_test_events));
 	led_test_quiesced = false;
 	admission_result = result;
 	if (setjmp(iteration_done) == 0) {
-		button_thread();
+		control_thread();
 	}
 }
 
@@ -131,7 +132,7 @@ static void run_script(void)
 	now = script[0].time;
 	last_press_duration = script[0].duration;
 	if (setjmp(iteration_done) == 0) {
-		button_thread();
+		control_thread();
 	}
 	scripted = false;
 }
@@ -157,6 +158,7 @@ static void click_groups(void)
 		script_count = 0;
 		add_iteration(100, 60); add_iteration(1101, 0);
 		add_iteration(1200, 60); add_iteration(2201, 0);
+		add_iteration(6000, 0);
 		run_script();
 		assert(notices == 2 && counts[0] == 1 && counts[1] == 1);
 		assert(requests == (blocked ? 0U : 2U));
@@ -174,15 +176,15 @@ static void click_groups(void)
 int main(void)
 {
 	dispatch(-EBUSY, false);
-	assert(requests == 1 && pairs == 0 && aborts == 0);
+	assert(requests == 1 && pairs == 0);
 	assert(press_time == 0 && !button_status);
 	assert(!led_test_quiesced);
 	assert(watchdog_paused); /* Refused gesture returns to indefinite idle. */
 	dispatch(0, false);
-	assert(requests == 1 && pairs == 0 && aborts == 1);
-	assert(watchdog_paused);
+	assert(requests == 1 && pairs == 0 && watchdog_paused);
+	assert(!press_time && !button_status && now == 10020 + LED_MANUAL_EXIT_MS);
 	dispatch(0, true);
-	assert(requests == 0 && aborts == 0);
+	assert(requests == 0 && now == 14001 && led_test_events[LED_CANCELLED] == 1);
 	assert(watchdog_paused);
 	assert(pairs == (CONFIG_USER_EXTRA_ACTIONS ? 0U : 1U));
 	assert(press_time == 0 && !button_status);

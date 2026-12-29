@@ -10,8 +10,9 @@
 
 #define HEATED_BUTTON_EXISTS (TEST_HEAT && TEST_HEATER_ALIAS)
 #if TEST_HEAT && TEST_HEATER_ALIAS
-static unsigned button_wake_sem;
-static void k_sem_give(unsigned *sem) { *sem = 1; }
+#define CONTROL_BUTTON BIT(0)
+static uint32_t control_events;
+static void k_event_post(uint32_t *events, uint32_t bits) { *events |= bits; }
 struct device { int unused; };
 struct gpio_callback { int unused; };
 struct gpio_dt_spec { const struct device *port; unsigned pin; };
@@ -59,10 +60,10 @@ static int64_t poll_button(int level, int64_t dt, bool edge)
     sample.sampled_at_ms = now_ms;
     sample.sequence++;
     gpio_level = level;
-    button_wake_sem = 0;
+    control_events = 0;
     if (edge) {
         heated_button_interrupt(NULL, NULL, 0);
-        assert(button_wake_sem == 1);
+        assert(control_events == CONTROL_BUTTON);
     }
     return heated_button_poll(ota_active || ota_suppressed);
 }

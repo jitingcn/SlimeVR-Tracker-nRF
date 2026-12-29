@@ -120,15 +120,11 @@ config LED_THREAD_STACK_SIZE
         that lower bound into 512 bytes. GPIO/PWM retain the smaller budget.
 
 config USB_CTRL_THREAD_STACK_SIZE
-    int "USB control thread stack size"
-    default 1024 if CONNECTION_OVER_HID
-    default 640
+    int "USB and button control thread stack size"
+    default 1152
     help
-        Stack size of the USB control thread, which initializes the USB stack
-        and services CDC line state changes and the DFU touch window. With HID
-        enabled it also performs USB controller enable/disable after the
-        submitting thread is idle.
-        The HID default matches the previous system-workqueue reservation.
+        Shared by button gestures, heater requests, USB startup, CDC and HID.
+        Allow for NVS garbage collection when a hold writes the reboot counter.
 
 endmenu
 

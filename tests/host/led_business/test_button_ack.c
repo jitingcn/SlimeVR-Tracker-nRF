@@ -17,7 +17,11 @@ struct gpio_callback { int unused; };
 static int64_t press_time, last_press_duration, last_press_started_at;
 static uint32_t press_generation, last_press_generation;
 static bool button_held_from_init, button_wait_release, physical_pressed, ota_busy, test_busy;
-static struct k_sem button_wake_sem;
+#define USER_SHUTDOWN_ENABLED 1
+#define BIT(n) (1U << (n))
+#define K_EVENT_DEFINE(name) uint32_t name
+#define K_TIMEOUT_ABS_MS(ms) (ms)
+static void k_event_post(uint32_t *events, uint32_t bits) { *events |= bits; }
 static bool watchdog_idle;
 static unsigned idle_waits, timed_waits;
 static int status_state;
@@ -27,7 +31,6 @@ static uint32_t reboot_at_ms, notice_at_ms;
 static uint8_t group_count;
 static unsigned reset_mode;
 static enum led_semantic reset_result;
-static int button_thread_id;
 static jmp_buf script_finished;
 static bool button_read(void) { return physical_pressed; }
 static int button0;
@@ -55,15 +58,15 @@ static void publish_result(enum led_semantic semantic)
 		assert(led_result(token, led_event_id(), semantic) == LED_ADMITTED);
 	}
 }
-static int sys_button_reboot(uint32_t generation)
+static bool sys_exit_feedback_allowed(bool reboot) { (void)reboot; return !ota_busy; }
+static void reboot_counter_write(int value) { assert(value == 0); }
+static int sys_request_system_reboot(void)
 {
-	(void)generation;
 	++reboot_requests;
 	reboot_at_ms = host_now_ms;
 	return 0;
 }
-static int sys_button_shutdown(int64_t original_press_time, uint32_t generation)
-{ (void)original_press_time; (void)generation; ++shutdown_requests; return 1; }
+static int sys_request_system_off(void) { ++shutdown_requests; return 0; }
 #if CONFIG_USER_EXTRA_ACTIONS
 static void sys_reset_mode(unsigned mode)
 {
@@ -82,15 +85,12 @@ static void tracker_event_notice(uint8_t kind, uint8_t phase, uint8_t detail)
 	notice_at_ms = host_now_ms;
 }
 static void tracker_events_notify(void) {}
-static int button_sem_take(struct k_sem *sem, k_timeout_t timeout);
-static void k_thread_abort(int thread) { (void)thread; assert(false); }
-#define k_sem_take button_sem_take
+static uint32_t k_event_wait_safe(uint32_t *events, uint32_t mask, bool reset, k_timeout_t deadline);
 #include "button_production.inc"
-#undef k_sem_take
 
 enum action_kind {
 	BUTTON_EDGE, CLEAR_FAULT, SET_BLOCKING, SET_SAFETY, SET_LOW, CLEAR_LOW,
-	QUIESCE, CHECK_HELD_SLEEP_VETO, SUCCESS_RESULT
+	QUIESCE, CHECK_HELD_SLEEP_VETO, SUCCESS_RESULT, RAW_LEVEL
 };
 struct action { uint32_t at_ms; enum action_kind kind; bool pressed; };
 static struct action actions[540];
@@ -140,6 +140,7 @@ static void apply_actions(void)
 			physical_pressed = action->pressed;
 			button_interrupt_handler(NULL, NULL, 1);
 			break;
+		case RAW_LEVEL: physical_pressed = action->pressed; break;
 		case CLEAR_FAULT: led_fault_publish(LED_OWNER_SENSOR, LED_FAULT_NONE, 0); break;
 		case SET_BLOCKING: led_fault_publish(LED_OWNER_SENSOR, LED_FAULT_SENSOR, 0); break;
 		case SET_SAFETY: led_fault_publish(LED_OWNER_SENSOR, LED_FAULT_SAFETY, 0); break;
@@ -153,22 +154,22 @@ static void apply_actions(void)
 		}
 	}
 }
-static int button_sem_take(struct k_sem *sem, k_timeout_t timeout)
+static uint32_t k_event_wait_safe(uint32_t *events, uint32_t mask, bool reset, k_timeout_t deadline)
 {
-	assert(sem == &button_wake_sem && watchdog_idle == (timeout == K_FOREVER));
-	idle_waits += timeout == K_FOREVER;
-	timed_waits += timeout != K_FOREVER;
-	uint32_t until_ms = timeout == K_FOREVER ? end_ms : host_now_ms + (uint32_t)timeout;
-	while (!sem->count && host_now_ms < until_ms) {
+	assert(events == &control_events && !reset && watchdog_idle == (deadline == K_FOREVER));
+	idle_waits += deadline == K_FOREVER;
+	timed_waits += deadline != K_FOREVER;
+	assert(deadline > host_now_ms);
+	while (!(*events & mask) && host_now_ms < deadline) {
 		++host_now_ms;
 		apply_actions();
 		host_step(host_now_ms); /* Actual LED worker, policy and timeline. */
 		observe_output();
 		if (host_now_ms >= end_ms) longjmp(script_finished, 1);
 	}
-	if (!sem->count) return -EAGAIN;
-	sem->count = 0;
-	return 0;
+	uint32_t pending = *events & mask;
+	*events &= ~pending;
+	return pending;
 }
 static void reset_case(void)
 {
@@ -176,7 +177,7 @@ static void reset_case(void)
 	press_time = last_press_duration = last_press_started_at = 0;
 	press_generation = last_press_generation = 0;
 	button_held_from_init = button_wait_release = physical_pressed = ota_busy = test_busy = false;
-	button_wake_sem.count = 0;
+	control_events = 0;
 	watchdog_idle = false;
 	idle_waits = timed_waits = 0;
 	status_state = 0;
@@ -205,7 +206,7 @@ static void run_until(uint32_t finish_ms)
 {
 	end_ms = finish_ms;
 	host_step(host_now_ms);
-	if (setjmp(script_finished) == 0) button_thread();
+	if (setjmp(script_finished) == 0) control_thread();
 }
 static void no_idle_timeout(void)
 {
@@ -263,7 +264,8 @@ static void held_press_spans_previous_group_expiry(void)
 	add_action(1400, BUTTON_EDGE, true);
 	add_action(1700, CHECK_HELD_SLEEP_VETO, false);
 	add_action(1900, BUTTON_EDGE, false);
-	run_until(3500);
+	run_until(4800);
+	assert(reboot_at_ms == 2901 + LED_MANUAL_EXIT_MS);
 	assert(pulse_count == 0); /* Terminal single click uses only its exit cue. */
 	assert(notices == 2 && group_count == 1 && reboot_requests == 1 && shutdown_requests == 0);
 	assert(reset_requests == (CONFIG_USER_EXTRA_ACTIONS ? 2U : 0U));
@@ -297,7 +299,7 @@ static void new_group_cancels_old_train(void)
 		add_press(450, 530);
 		add_press(800, 880);
 		replacement_phase = during_on ? REPLACE_ON : REPLACE_OFF;
-		run_until(4300);
+		run_until(5500);
 		unsigned new_index = during_on ? 2 : 1;
 		assert(pulse_count == new_index);
 		complete_train(0, 1);
@@ -312,9 +314,21 @@ static void new_group_cancels_old_train(void)
 static void long_hold_is_not_a_click_group(void)
 {
 	reset_case();
+	add_action(100, BUTTON_EDGE, true);
+	add_action(1099, RAW_LEVEL, false);
+	add_action(1130, RAW_LEVEL, true);
+	add_action(1300, BUTTON_EDGE, false);
+	run_until(3200);
+	assert(!notices && shutdown_requests == 1 && !pair_requests);
+	reset_case();
 	add_press(100, 1300);
-	run_until(2700);
+	run_until(3200);
 	assert(pulse_count == 0 && notices == 0 && reboot_requests == 0 && shutdown_requests == 1);
+	assert(pair_requests == 0);
+	reset_case();
+	add_press(100, 5500);
+	run_until(5700);
+	assert(!pulse_count && !notices && !reboot_requests && !shutdown_requests);
 	assert(pair_requests == (CONFIG_USER_EXTRA_ACTIONS ? 0U : 1U));
 }
 static void real_results_keep_their_contract(void)

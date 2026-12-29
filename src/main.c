@@ -21,6 +21,8 @@
 	THE SOFTWARE.
 */
 #include "globals.h"
+#include "thread_priority.h"
+#include "system/clock_control.h"
 #include "system/led.h"
 #include "system/system.h"
 #include "system/uptime.h"
@@ -148,5 +150,14 @@ int main(void)
 	customer_info_report(CUSTOMER_INFO_REPORT_LOG_SUMMARY);
 #endif
 
+#if CONFIG_CLOCK_USE_LFXO || CONFIG_CLOCK_USE_LF_SYNTH
+	k_thread_priority_set(k_current_get(), CLOCK_INIT_THREAD_PRIORITY);
+#if CONFIG_CLOCK_USE_LF_SYNTH && !CONFIG_CLOCK_USE_LFXO
+	if (!esb_wait_boot_hfxo()) {
+		return 0;
+	}
+#endif
+	clock_init_external();
+#endif
 	return 0;
 }

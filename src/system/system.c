@@ -34,6 +34,7 @@
 #include <errno.h>
 
 #include "system.h"
+#include "usb.h"
 #include "battery_tracker.h"
 #include "build_defines.h"
 #include "connection/tracker_events.h"
@@ -171,20 +172,21 @@ SYS_INIT(sys_boot_event_init, APPLICATION, 0);
 #if CONFIG_SENSOR_TCAL_HEATED && DT_NODE_HAS_PROP(DT_ALIAS(heater_button), gpios)
 #define HEATED_BUTTON_EXISTS 1
 #endif
-#if BUTTON_EXISTS || HEATED_BUTTON_EXISTS
-static K_SEM_DEFINE(button_wake_sem, 0, 1);
-static void button_thread(void);
-K_THREAD_DEFINE(
-	button_thread_id,
-	768,
-	button_thread,
-	NULL,
-	NULL,
-	NULL,
-	BUTTON_THREAD_PRIORITY,
-	0,
-	0
-);
+#if BUTTON_EXISTS || HEATED_BUTTON_EXISTS || USB_DEVICE_ENABLED
+#define CONTROL_BUTTON BIT(0)
+#define CONTROL_USB BIT(1)
+static K_EVENT_DEFINE(control_events);
+
+#if USB_DEVICE_ENABLED
+void sys_control_usb_wake(void)
+{
+	k_event_post(&control_events, CONTROL_USB);
+}
+#endif
+
+static void control_thread(void);
+K_THREAD_DEFINE(control_thread_id, CONFIG_USB_CTRL_THREAD_STACK_SIZE, control_thread,
+	NULL, NULL, NULL, CONTROL_THREAD_PRIORITY, 0, 0);
 #endif
 
 #define ZEPHYR_USER_NODE DT_PATH(zephyr_user)
@@ -1136,7 +1138,7 @@ static void heated_button_interrupt(const struct device *dev, struct gpio_callba
 	k_spinlock_key_t key = k_spin_lock(&heated_button_lock);
 	heated_button_edge = true;
 	k_spin_unlock(&heated_button_lock, key);
-	k_sem_give(&button_wake_sem);
+	k_event_post(&control_events, CONTROL_BUTTON);
 }
 
 static int sys_heated_button_init(void)
@@ -1247,7 +1249,7 @@ static void button_interrupt_handler(const struct device *dev, struct gpio_callb
 		press_generation = 0;
 		press_time = 0;
 		last_press_duration = 0;
-		k_sem_give(&button_wake_sem);
+		k_event_post(&control_events, CONTROL_BUTTON);
 		return;
 	}
 	bool pressed = level > 0;
@@ -1258,7 +1260,7 @@ static void button_interrupt_handler(const struct device *dev, struct gpio_callb
 		press_generation = led_button_input();
 		/* Feedback facts only: all hardware remains owned by the LED worker. */
 		led_button_hold(press_generation, true, (uint32_t)current_time);
-		k_sem_give(&button_wake_sem);
+		k_event_post(&control_events, CONTROL_BUTTON);
 		return;
 	}
 	button_wait_release = false;
@@ -1278,7 +1280,7 @@ static void button_interrupt_handler(const struct device *dev, struct gpio_callb
 		press_time = 0;
 		press_generation = 0;
 	}
-	k_sem_give(&button_wake_sem);
+	k_event_post(&control_events, CONTROL_BUTTON);
 }
 
 static void button_release_consume(int64_t original_press_time)
@@ -1373,161 +1375,256 @@ bool button_read(void)
 #endif
 }
 
-#if BUTTON_EXISTS
-static int sys_button_reboot(uint32_t generation);
-static int sys_button_shutdown(int64_t original_press_time, uint32_t hold_generation);
-#endif
-#if BUTTON_EXISTS || HEATED_BUTTON_EXISTS
-static void button_thread(void)
+struct button_exit {
+	int64_t press_time;
+	int64_t deadline;
+	struct led_token token;
+	uint32_t request;
+	uint32_t generation;
+	bool hold;
+	bool waiting_release;
+	bool feedback;
+	int result;
+};
+
+static int64_t earlier_deadline(int64_t a, int64_t b)
 {
+	return b && (!a || b < a) ? b : a;
+}
+
+static void button_exit_begin(struct button_exit *exit, bool hold, int64_t started, uint32_t generation)
+{
+	*exit = (struct button_exit){
+		.press_time = started,
+		.deadline = k_uptime_get() + 4001,
+		.request = led_request_id(),
+		.generation = generation,
+		.hold = hold,
+		.waiting_release = hold,
+		.feedback = true,
+	};
+#if USER_SHUTDOWN_ENABLED
+	if (hold) {
+		LOG_INF("User shutdown requested");
+		reboot_counter_write(0);
+	}
+#endif
+}
+
+/* A nonzero deadline keeps the gesture reversible. Only the final request owns the mailbox. */
+static int64_t button_exit_step(struct button_exit *exit)
+{
+	bool reboot = !exit->hold || !USER_SHUTDOWN_ENABLED;
+	int64_t now = k_uptime_get();
+	if (exit->waiting_release) {
+		bool held = button_read();
 #if BUTTON_EXISTS
-	int num_presses = 0;
-	int64_t last_press = 0;
-	uint32_t group_generation = 0;
+		unsigned int key = irq_lock();
+		/* The boot-held button has no ISR generation. */
+		held = held && press_generation == exit->generation && press_time == exit->press_time;
+		irq_unlock(key);
+#endif
+		if (held) {
+			if (now >= exit->deadline) {
+				if (exit->generation) led_button_hold(exit->generation, false, 0);
+				led_request_event(LED_OWNER_SYSTEM, exit->request, led_event_id(), LED_CANCELLED);
+				exit->result = 1;
+				return 0;
+			}
+			if (exit->feedback && !sys_exit_feedback_allowed(reboot)) {
+				exit->feedback = false;
+				if (exit->generation) led_button_hold(exit->generation, false, 0);
+			}
+			return earlier_deadline(exit->deadline, now + 20);
+		}
+#if BUTTON_EXISTS
+		button_release_consume(exit->press_time);
+#endif
+		exit->waiting_release = false;
+	}
+
+	bool eligible = sys_exit_feedback_allowed(reboot);
+	if (!exit->token.session && eligible && led_output_enabled()) {
+		exit->token = led_begin(LED_OWNER_SYSTEM, exit->request);
+		enum led_admission admitted = exit->generation
+			? led_button_exit(exit->token, 1, exit->generation)
+			: led_state(exit->token, 1, LED_MANUAL_EXIT);
+		exit->deadline = admitted == LED_ADMITTED ? k_uptime_get() + LED_MANUAL_EXIT_MS : 0;
+	}
+	if (exit->token.session && exit->deadline) {
+		if (eligible && now < exit->deadline) return earlier_deadline(exit->deadline, now + 20);
+		if (!eligible) led_state(exit->token, 2, LED_NONE);
+	}
+	if (exit->generation) led_button_hold(exit->generation, false, 0);
+	exit->result = eligible && sys_exit_feedback_allowed(reboot)
+		? (reboot ? sys_request_system_reboot() : sys_request_system_off()) : -EBUSY;
+	if (exit->result) {
+		if (exit->token.session) led_result(exit->token, led_event_id(), LED_FAILED);
+		else led_request_event(LED_OWNER_SYSTEM, exit->request, led_event_id(), LED_REJECTED);
+	}
+	return 0;
+}
+
+#if BUTTON_EXISTS
+struct button_state {
+	struct button_exit exit;
+	int64_t group_deadline;
+	uint32_t group_generation;
+	int count;
+};
+
+static int64_t button_poll(struct button_state *state, bool ota_busy)
+{
+	struct button_exit *exit = &state->exit;
+	while (1) {
+		if (exit->request) {
+			int64_t next = button_exit_step(exit);
+			if (next) return next;
+			if (exit->hold) {
+				button_press_cancel(exit->press_time);
+				if (exit->result > 0) {
+#if CONFIG_USER_EXTRA_ACTIONS
+					LOG_INF("Button hold timeout, shutdown canceled");
+#else
+					if (!ota_busy) esb_user_pair();
+#endif
+				} else if (exit->result < 0) {
+					LOG_WRN("Button shutdown rejected: %d", exit->result);
+				}
+			}
+			exit->request = 0;
+		}
+
+		/* Drain input queued during the fade before sleeping again. */
+		unsigned int key = irq_lock();
+		int64_t duration = last_press_duration;
+		int64_t started = press_time;
+		uint32_t generation = press_generation;
+		bool released_hold = duration >= LED_BUTTON_HOLD_MS;
+		if (duration > 50) {
+			last_press_duration = 0;
+			if (released_hold) {
+				started = last_press_started_at;
+				generation = last_press_generation;
+			} else {
+				state->group_generation = last_press_generation;
+			}
+		}
+		irq_unlock(key);
+		int64_t now = k_uptime_get();
+		if (duration > 50 && !released_hold) {
+			state->count++;
+			LOG_INF("Button pressed %d times", state->count);
+			state->group_deadline = now + 1001;
+		}
+		if ((duration > 50 || (generation && now - started > 50)) && !get_status(SYS_STATUS_BUTTON_PRESSED)) {
+			set_status(SYS_STATUS_BUTTON_PRESSED, true);
+		}
+		if (released_hold || (generation && now - started >= LED_BUTTON_HOLD_MS && button_read())) {
+			/* A qualified hold supersedes the previous group's quiet deadline. */
+			state->group_deadline = 0;
+			state->count = 0;
+			if (!ota_busy) {
+				button_exit_begin(exit, true, started, generation);
+				continue;
+			}
+			LOG_INF("Button hold blocked by OTA");
+			led_button_hold(generation, false, 0);
+			button_press_cancel(started);
+			led_request_event(LED_OWNER_SYSTEM, led_request_id(), led_event_id(), LED_REJECTED);
+		}
+		if (state->group_deadline && now >= state->group_deadline && (state->count != 1 || !generation)) {
+			int count = state->count;
+			state->count = 0;
+			state->group_deadline = 0;
+			LOG_INF("Button was pressed %d times", count);
+			if (count != 1 && !press_generation && !button_read()) {
+				enum led_admission feedback = led_button_group(state->group_generation, (uint32_t)count);
+				if (feedback == LED_INVALID) {
+					LOG_WRN("Button count feedback exceeds deadline limit: %d", count);
+				}
+			}
+			tracker_event_notice(TRACKER_EVENT_KIND_BUTTON, BUTTON_CLICK_GROUP,
+				(uint8_t)(count < 255 ? count : 255));
+			tracker_events_notify();
+			if (ota_busy) {
+				LOG_INF("Button action blocked by OTA");
+				led_request_event(LED_OWNER_SYSTEM, led_request_id(), led_event_id(), LED_REJECTED);
+			} else if (count == 1) {
+				if (test_mode_get()) {
+					LOG_INF("Button reboot blocked by test mode");
+					led_request_event(LED_OWNER_SYSTEM, led_request_id(), led_event_id(), LED_REJECTED);
+				} else {
+					button_exit_begin(exit, false, 0, state->group_generation);
+				}
+			}
+#if CONFIG_USER_EXTRA_ACTIONS
+			if (!ota_busy) sys_reset_mode(count - 1);
+#endif
+			if (exit->request) continue;
+		}
+		if (!state->group_deadline && get_status(SYS_STATUS_BUTTON_PRESSED)) {
+			button_status_clear_if_idle();
+		}
+		key = irq_lock();
+		int64_t press_deadline = press_generation
+			? press_time + (get_status(SYS_STATUS_BUTTON_PRESSED) ? LED_BUTTON_HOLD_MS : 51) : 0;
+		irq_unlock(key);
+		/* A failed GPIO read can leave a due hold waiting for its release IRQ. */
+		if (press_deadline && press_deadline <= now) press_deadline = now + 20;
+		/* A terminal click must not reboot the device during a newer hold. */
+		if (press_deadline && state->count == 1) return press_deadline;
+		return earlier_deadline(press_deadline, state->group_deadline);
+	}
+}
 #endif
 
-	/* Register button thread with watchdog */
+#if BUTTON_EXISTS || HEATED_BUTTON_EXISTS || USB_DEVICE_ENABLED
+static void control_thread(void)
+{
+#if USB_DEVICE_ENABLED
+	int64_t usb_deadline = k_uptime_get() + 500;
+	bool usb_started = false;
+#endif
+#if BUTTON_EXISTS
+	struct button_state button = {0};
+#endif
+	uint32_t events = CONTROL_BUTTON;
+	int64_t button_deadline = 0;
 	if (watchdog_register_thread(WDT_CHANNEL_BUTTON, 0) < 0) {
-		LOG_ERR("Button watchdog registration failed");
+		LOG_ERR("Control watchdog registration failed");
 		sys_reboot(SYS_REBOOT_COLD);
 		return;
 	}
 
 	while (1) {
-		int64_t deadline = 0;
-		/* Block all button actions during OTA (active or suppressed). */
-		bool ota_busy = esb_ota_is_active() || connection_get_ota_suppressed();
+#if USB_DEVICE_ENABLED
+		if ((usb_started && (events & CONTROL_USB)) || (usb_deadline && k_uptime_get() >= usb_deadline)) {
+			usb_started = true;
+			usb_deadline = usb_ctrl_step();
+		}
+#endif
+#if BUTTON_EXISTS || HEATED_BUTTON_EXISTS
+		if ((events & CONTROL_BUTTON) || (button_deadline && k_uptime_get() >= button_deadline)) {
+			bool ota_busy = esb_ota_is_active() || connection_get_ota_suppressed();
+			button_deadline = 0;
 #if HEATED_BUTTON_EXISTS
-		deadline = heated_button_poll(ota_busy);
+			button_deadline = heated_button_poll(ota_busy);
 #endif
 #if BUTTON_EXISTS
-		/* Snapshot and consume one completed release atomically. Its physical
-		 * duration qualifies a long hold even if release fell between polls. */
-		unsigned int input_key = irq_lock();
-		int64_t released_duration = last_press_duration;
-		int64_t released_started_at = last_press_started_at;
-		uint32_t released_generation = last_press_generation;
-		if (released_duration > 50) last_press_duration = 0;
-		int64_t original_press_time = press_time;
-		uint32_t hold_generation = press_generation;
-		irq_unlock(input_key);
-		bool released_hold = released_duration >= LED_BUTTON_HOLD_MS;
-		if (released_duration > 50) {
-			if (!get_status(SYS_STATUS_BUTTON_PRESSED)) {
-				set_status(SYS_STATUS_BUTTON_PRESSED, true);
-			}
-			if (released_hold) {
-				original_press_time = released_started_at;
-				hold_generation = released_generation;
-			} else {
-				group_generation = released_generation;
-				num_presses++;
-				LOG_INF("Button pressed %d times", num_presses);
-				last_press = k_uptime_get();
-			}
-		}
-		if (hold_generation && !released_hold && k_uptime_get() - original_press_time > 50) {
-			/* A previous group's action deadline may expire during this press.
-			 * Refresh its sleep veto independently of visual count feedback. */
-			if (!get_status(SYS_STATUS_BUTTON_PRESSED)) {
-				set_status(SYS_STATUS_BUTTON_PRESSED, true);
-			}
-		}
-		bool qualified_hold = released_hold
-			|| (hold_generation && k_uptime_get() - original_press_time >= LED_BUTTON_HOLD_MS && button_read());
-		if (qualified_hold) {
-			/* The hold owns this gesture. An earlier short release's quiet
-			 * deadline must not queue reboot before its qualified shutdown. */
-			last_press = 0;
-			num_presses = 0;
-		}
-		if (last_press && k_uptime_get() - last_press > 1000
-		    && (num_presses != 1 || !hold_generation)) {
-			LOG_INF("Button was pressed %d times", num_presses);
-			/* Nonterminal groups retain their exact count train. One click is a
-			 * terminal reboot gesture and owns only its manual exit cue. */
-			if (num_presses != 1 && !press_generation && !button_read()) {
-				enum led_admission feedback = led_button_group(group_generation, (uint32_t)num_presses);
-				if (feedback == LED_INVALID) {
-					LOG_WRN("Button count feedback exceeds deadline limit: %d", num_presses);
-				}
-			}
-			last_press = 0;
-			tracker_event_notice(TRACKER_EVENT_KIND_BUTTON, BUTTON_CLICK_GROUP,
-				(uint8_t)(num_presses < 255 ? num_presses : 255));
-			tracker_events_notify();
-			if (ota_busy) {
-				LOG_INF("Button action blocked by OTA");
-				led_request_event(LED_OWNER_SYSTEM, led_request_id(), led_event_id(), LED_REJECTED);
-			} else if (num_presses == 1) {
-				if (test_mode_get()) {
-					LOG_INF("Button reboot blocked by test mode");
-					led_request_event(LED_OWNER_SYSTEM, led_request_id(), led_event_id(), LED_REJECTED);
-				} else {
-					sys_button_reboot(group_generation);
-				}
-			}
-#if CONFIG_USER_EXTRA_ACTIONS // TODO: extra actions are default until server can send commands to trackers
-			if (!ota_busy) {
-				sys_reset_mode(num_presses - 1);
-			}
+			button_deadline = earlier_deadline(button_deadline, button_poll(&button, ota_busy));
 #endif
-			num_presses = 0;
-		}
-		if (qualified_hold)
-		{
-			if (ota_busy) {
-				LOG_INF("Button hold blocked by OTA");
-				led_button_hold(hold_generation, false, 0);
-				button_press_cancel(original_press_time);
-				led_request_event(LED_OWNER_SYSTEM, led_request_id(), led_event_id(), LED_REJECTED);
-			} else {
-				int err = sys_button_shutdown(original_press_time, hold_generation);
-				/* Only this recognized gesture may be consumed. A new ISR input
-				 * during the reversible fade remains queued/held after refusal. */
-				led_button_hold(hold_generation, false, 0);
-				if (err > 0) {
-#if CONFIG_USER_EXTRA_ACTIONS
-					LOG_INF("Button hold timeout, shutdown canceled");
-#else
-					esb_user_pair();
-#endif
-					button_press_cancel(original_press_time);
-				} else if (err == 0) { // shutting down or rebooting
-					watchdog_pause(WDT_CHANNEL_BUTTON);
-					k_thread_abort(button_thread_id);
-				} else {
-					LOG_WRN("Button shutdown rejected: %d", err);
-					button_press_cancel(original_press_time);
-				}
-			}
-		}
-		if (!last_press && get_status(SYS_STATUS_BUTTON_PRESSED)) {
-			button_status_clear_if_idle();
-		}
-		input_key = irq_lock();
-		int64_t press_deadline = press_generation
-			? press_time + (get_status(SYS_STATUS_BUTTON_PRESSED) ? LED_BUTTON_HOLD_MS : 51) : 0;
-		irq_unlock(input_key);
-		/* A terminal click must not reboot the device during a newer hold. */
-		if (last_press && (num_presses != 1 || !press_deadline)
-		    && (!deadline || last_press + 1001 < deadline)) {
-			deadline = last_press + 1001;
-		}
-		if (press_deadline && (!deadline || press_deadline < deadline)) {
-			deadline = press_deadline;
 		}
 #endif
-		if (deadline) {
-			int64_t remaining = deadline - k_uptime_get();
-			watchdog_feed(WDT_CHANNEL_BUTTON);
-			(void)k_sem_take(&button_wake_sem, K_MSEC(remaining > 0 ? remaining : 20));
-		} else {
-			/* No gesture is in flight, so the task watchdog need not wake us. */
-			watchdog_pause(WDT_CHANNEL_BUTTON);
-			(void)k_sem_take(&button_wake_sem, K_FOREVER);
-			watchdog_resume(WDT_CHANNEL_BUTTON);
-		}
+		int64_t deadline = button_deadline;
+#if USB_DEVICE_ENABLED
+		deadline = earlier_deadline(deadline, usb_deadline);
+#endif
+		if (deadline) watchdog_feed(WDT_CHANNEL_BUTTON);
+		else watchdog_pause(WDT_CHANNEL_BUTTON);
+		events = k_event_wait_safe(&control_events, CONTROL_BUTTON | CONTROL_USB, false,
+			deadline ? K_TIMEOUT_ABS_MS(deadline) : K_FOREVER);
+		if (!deadline) watchdog_resume(WDT_CHANNEL_BUTTON);
 	}
 }
 #endif
@@ -1597,90 +1694,6 @@ bool stby_read(void)
 #endif
 }
 
-/* Button-owned reversible budget. No mailbox ownership is reserved here.
- * Losing UI eligibility aborts this delayed action; the final read is not an
- * atomic reservation, and the ordinary mailbox remains the admission owner. */
-static int sys_manual_exit_request(bool reboot, uint32_t request, uint32_t hold_generation)
-{
-	struct led_token exit = {0};
-	bool eligible = sys_exit_feedback_allowed(reboot);
-	if (eligible && led_output_enabled()) {
-		exit = led_begin(LED_OWNER_SYSTEM, request);
-		enum led_admission admitted = hold_generation
-			? led_button_exit(exit, 1, hold_generation) : led_state(exit, 1, LED_MANUAL_EXIT);
-		if (admitted == LED_ADMITTED) {
-			int64_t start = k_uptime_get();
-			while (k_uptime_get() - start < LED_MANUAL_EXIT_MS) {
-				if (!sys_exit_feedback_allowed(reboot)) {
-					eligible = false;
-					led_state(exit, 2, LED_NONE);
-					break;
-				}
-				k_msleep(20);
-			}
-		}
-	}
-	/* Invisible/refused exits still release only the originating feedback. */
-	if (hold_generation) led_button_hold(hold_generation, false, 0);
-	int err = eligible && sys_exit_feedback_allowed(reboot)
-		? (reboot ? sys_request_system_reboot() : sys_request_system_off()) : -EBUSY;
-	if (err) {
-		if (exit.session) led_result(exit, led_event_id(), LED_FAILED);
-		else led_request_event(LED_OWNER_SYSTEM, request, led_event_id(), LED_REJECTED);
-	}
-	return err;
-}
-
-#if BUTTON_EXISTS
-static int sys_button_reboot(uint32_t generation)
-{
-	return sys_manual_exit_request(true, led_request_id(), generation);
-}
-#endif
-
-static int sys_button_shutdown(int64_t original_press_time, uint32_t hold_generation)
-{
-	int64_t start_time = k_uptime_get();
-	uint32_t request = led_request_id();
-	bool feedback_allowed = sys_exit_feedback_allowed(!USER_SHUTDOWN_ENABLED);
-	if (!feedback_allowed && hold_generation) led_button_hold(hold_generation, false, 0);
-#if USER_SHUTDOWN_ENABLED
-	LOG_INF("User shutdown requested");
-	reboot_counter_write(0);
-#endif
-	/* Keep the independent hold prompt while the gesture is reversible.
-	 * A fade begins on release, not >1s recognition, so it cannot finish before
-	 * the user lets go. The existing four-second hold-cancel deadline remains. */
-	while (button_read()) {
-#if BUTTON_EXISTS
-		unsigned int key = irq_lock();
-		bool original_still_pressed = press_generation
-			? press_generation == hold_generation && press_time == original_press_time
-			: !hold_generation && original_press_time == 0; /* Public boot-held path has no ISR identity. */
-		irq_unlock(key);
-		if (!original_still_pressed) break;
-#endif
-		if (k_uptime_get() - start_time > 4000) {
-			if (hold_generation) led_button_hold(hold_generation, false, 0);
-			led_request_event(LED_OWNER_SYSTEM, request, led_event_id(), LED_CANCELLED);
-			return 1;
-		}
-		if (feedback_allowed && !sys_exit_feedback_allowed(!USER_SHUTDOWN_ENABLED)) {
-			feedback_allowed = false;
-			if (hold_generation) led_button_hold(hold_generation, false, 0);
-		}
-		k_msleep(1);
-	}
-#if BUTTON_EXISTS
-	/* Consume the original release before waiting for the fade. Its identity
-	 * comparison and clear are one ISR-atomic operation, with no LED calls. */
-	button_release_consume(original_press_time);
-#else
-	(void)original_press_time;
-#endif
-	return sys_manual_exit_request(!USER_SHUTDOWN_ENABLED, request, hold_generation);
-}
-
 int sys_user_shutdown(void)
 {
 #if BUTTON_EXISTS
@@ -1692,7 +1705,14 @@ int sys_user_shutdown(void)
 	int64_t original_press_time = 0;
 	uint32_t hold_generation = 0;
 #endif
-	return sys_button_shutdown(original_press_time, hold_generation);
+	struct button_exit exit;
+	button_exit_begin(&exit, true, original_press_time, hold_generation);
+	int64_t deadline;
+	while ((deadline = button_exit_step(&exit))) {
+		int64_t remaining = deadline - k_uptime_get();
+		if (remaining > 0) k_msleep(remaining);
+	}
+	return exit.result;
 }
 
 int sys_command_shutdown_request(uint32_t request, uint32_t accepted_event, uint32_t terminal_event)

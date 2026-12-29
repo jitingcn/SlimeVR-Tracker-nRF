@@ -50,7 +50,10 @@ static int64_t k_uptime_get(void) { return now; }
 uint32_t led_button_input(void) { return 1; }
 enum led_admission led_button_hold(uint32_t generation, bool active, uint32_t time)
 { return LED_ADMITTED; }
-static int status_state, status_lock, button_wake_sem;
+static int status_state, status_lock;
+#define CONTROL_BUTTON 1U
+static uint32_t control_events;
+static unsigned button_posts;
 static enum sys_sensor_fault status_sensor_fault;
 typedef int k_spinlock_key_t;
 static bool locked, inject_update;
@@ -70,7 +73,12 @@ static void k_spin_unlock(int *lock, int key)
 static int atomic_get(int *state) { return *state; }
 static void atomic_or(int *state, int value) { *state |= value; }
 static void atomic_and(int *state, int value) { *state &= value; }
-static void k_sem_give(int *sem) { ++*sem; }
+static void k_event_post(uint32_t *events, uint32_t bits)
+{
+    assert(events == &control_events && bits == CONTROL_BUTTON);
+    *events |= bits;
+    ++button_posts;
+}
 bool led_status_faults_set(enum led_fault_kind sensor, bool system)
 { assert(locked); return true; }
 void led_status_changed(void) { assert(!locked); }
@@ -143,20 +151,20 @@ int main(void)
     }
     gpio_level = 1; now = 100; button_interrupt_handler(NULL, NULL, 0);
     assert(press_generation != 0);
-    assert(button_wake_sem == 1);
+    assert(button_posts == 1);
     gpio_level = -EIO; now = 6000; button_interrupt_handler(NULL, NULL, 0);
     assert(press_generation == 0 && last_press_duration == 0);
-    assert(button_wake_sem == 2);
+    assert(button_posts == 2);
     gpio_level = 0; button_interrupt_handler(NULL, NULL, 0);
     assert(last_press_duration == 0); /* Error cannot turn into a hold/release action. */
-    assert(button_wake_sem == 3);
+    assert(button_posts == 3);
     button_wait_release = button_held_from_init = true;
     gpio_level = 1; button_interrupt_handler(NULL, NULL, 0);
-    assert(button_wake_sem == 3 && !press_generation && !button_read_filtered());
+    assert(button_posts == 3 && !press_generation && !button_read_filtered());
     gpio_level = 0; button_interrupt_handler(NULL, NULL, 0);
-    assert(button_wake_sem == 4 && !press_generation && !button_held_from_init);
+    assert(button_posts == 4 && !press_generation && !button_held_from_init);
     gpio_level = 1; button_interrupt_handler(NULL, NULL, 0);
-    assert(button_wake_sem == 5 && press_generation && button_read_filtered());
+    assert(button_posts == 5 && press_generation && button_read_filtered());
 
     inject_update = true;
     status_update(SYS_STATUS_SENSOR_ERROR, true, SYS_SENSOR_FAULT_MISSING, true);

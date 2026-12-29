@@ -344,14 +344,17 @@ static void empty(void)
 #define UART_LINE_CTRL_DTR 1
 #define UART_LINE_CTRL_BAUD_RATE 2
 #define CONFIG_LOG_MAX_LEVEL 4
-#define ADAFRUIT_BOOTLOADER 1
 #define ADAFRUIT_DFU_MAGIC_SERIAL_ONLY_RESET 0x4E
 #define DFU_EXISTS 1
+#define SYS_STATUS_USB_CONNECTED 2
+#define K_MUTEX_DEFINE(name) bool name
+#define __noinline __attribute__((noinline))
+#define LOG_DBG(...) ((void)0)
 
-static bool configured = true;
-static uint32_t usb_config_epoch, dtr, baudrate;
-static int64_t usb_start_time_ms;
-static bool usb_serial_transition_lock, serial_active, backend_active;
+static uint32_t dtr, baudrate;
+static bool serial_active, backend_active, connected, usb_wake;
+static bool raw_pressed, filtered_pressed, ota_busy, ota_suppressed;
+static unsigned raw_reads, filtered_reads, button_dfu, usb_setups;
 static unsigned dfu_reboots;
 static struct { uint32_t GPREGRET; } power;
 #define NRF_POWER (&power)
@@ -380,7 +383,15 @@ static void log_backend_disable(const struct log_backend *backend)
 static void k_mutex_lock(bool *locked, int timeout) { assert(!*locked); *locked = true; }
 static void k_mutex_unlock(bool *locked) { assert(*locked); *locked = false; }
 static bool get_status(int status) { assert(status == SYS_STATUS_SERIAL_ACTIVE); return serial_active; }
-static void set_status(int status, bool active) { assert(status == SYS_STATUS_SERIAL_ACTIVE); serial_active = active; }
+static void set_status(int status, bool active)
+{
+    if (status == SYS_STATUS_USB_CONNECTED) {
+        connected = active;
+    } else {
+        assert(status == SYS_STATUS_SERIAL_ACTIVE);
+        serial_active = active;
+    }
+}
 static int uart_line_ctrl_get(const struct device *dev, int control, uint32_t *value)
 {
     assert(dev == &uart_device);
@@ -388,49 +399,186 @@ static int uart_line_ctrl_get(const struct device *dev, int control, uint32_t *v
     *value = control == UART_LINE_CTRL_DTR ? dtr : baudrate;
     return 0;
 }
-static bool button_read(void) { return false; }
-static bool button_read_filtered(void) { return false; }
-static void sys_enter_dfu(bool force) { assert(false); }
+enum {
+    USBD_MSG_RESET, USBD_MSG_CONFIGURATION, USBD_MSG_VBUS_READY, USBD_MSG_VBUS_REMOVED,
+    USBD_MSG_CDC_ACM_CONTROL_LINE_STATE, USBD_MSG_CDC_ACM_LINE_CODING,
+};
+enum { PM_DEVICE_ACTION_RESUME, PM_DEVICE_ACTION_SUSPEND };
+struct usbd_context { bool enabled; };
+struct usbd_msg { int type, status; const struct device *dev; };
+static struct usbd_context slimevr_usbd;
+static void (*usb_callback)(struct usbd_context *, const struct usbd_msg *);
+static int usbd_setup(void (*callback)(struct usbd_context *, const struct usbd_msg *))
+{
+    usb_setups++;
+    usb_callback = callback;
+    return 0;
+}
+static bool usbd_can_detect_vbus(struct usbd_context *ctx) { return true; }
+static bool vbus_read(void) { return true; }
+static int usbd_enable(struct usbd_context *ctx) { ctx->enabled = true; return 0; }
+static int usbd_disable(struct usbd_context *ctx) { ctx->enabled = false; return 0; }
+static void pm_device_action_run(const struct device *dev, int action)
+{
+    assert(dev == &uart_device && connected == (action == PM_DEVICE_ACTION_RESUME));
+}
+static void sys_control_usb_wake(void) { usb_wake = true; }
+static bool button_read(void) { raw_reads++; return raw_pressed; }
+static bool button_read_filtered(void) { filtered_reads++; return filtered_pressed; }
+static bool esb_ota_is_active(void) { return ota_busy; }
+static bool connection_get_ota_suppressed(void) { return ota_suppressed; }
+static int sys_enter_dfu(bool ota);
+static void sys_request_system_reboot(void);
+#include "production_usb.inc"
+
+static int sys_enter_dfu(bool ota)
+{
+    assert(!ota && !usb_serial_transition_lock);
+    button_dfu++;
+    return 0;
+}
 static void sys_request_system_reboot(void)
 {
     assert(!usb_serial_transition_lock && !serial_active && !rx_enabled);
     dfu_reboots++;
 }
-#include "production_usb.inc"
+static void notify(int type, int status, const struct device *dev)
+{
+    struct usbd_msg msg = {.type = type, .status = status, .dev = dev};
+    usb_callback(&slimevr_usbd, &msg);
+}
+static void start_usb(int64_t start)
+{
+    assert(!connected && !serial_active);
+    usb_ctrl = (struct usb_ctrl_service_state){0};
+    filtered_reads = raw_reads = button_dfu = usb_setups = 0;
+    raw_pressed = filtered_pressed = ota_busy = ota_suppressed = false;
+    dtr = baudrate = power.GPREGRET = dfu_reboots = 0;
+    now_ms = start;
+    assert(usb_ctrl_step() == 0 && usb_start_time_ms == start);
+    assert(usb_setups == 1 && slimevr_usbd.enabled);
+    usb_wake = false;
+    notify(USBD_MSG_CONFIGURATION, 1, NULL);
+    assert(connected && usb_wake);
+}
+static void stop_usb(void)
+{
+    notify(USBD_MSG_VBUS_REMOVED, 0, NULL);
+    assert(!connected && !slimevr_usbd.enabled && usb_ctrl_step() == 0);
+    assert(usb_setups == 1);
+}
+static void usb_deadlines(void)
+{
+    start_usb(523);
+    now_ms = 552;
+    raw_pressed = true;
+    assert(usb_ctrl_step() == 623 && filtered_reads == 1 && !button_dfu);
+    now_ms = 622;
+    assert(usb_ctrl_step() == 623 && !raw_reads && filtered_reads == 1);
+    now_ms = 623;
+    assert(usb_ctrl_step() == 1623 && raw_reads == 1 && button_dfu == 1);
+    now_ms = 1623;
+    assert(usb_ctrl_step() == 2623 && raw_reads == 1 && button_dfu == 1);
+    stop_usb();
 
+    for (int veto = 0; veto < 3; veto++) {
+        start_usb(500);
+        filtered_pressed = raw_pressed = true;
+        ota_busy = veto == 1;
+        ota_suppressed = veto == 2;
+        assert(usb_ctrl_step() == (veto ? 600 : 1500));
+        assert(button_dfu == (veto ? 0U : 1U) && filtered_reads == 1);
+        now_ms = 600;
+        assert(usb_ctrl_step() == 1600 && button_dfu == (veto ? 0U : 1U));
+        assert(raw_reads == (veto ? 1U : 0U));
+        stop_usb();
+    }
+
+    const int losses[] = {USBD_MSG_RESET, USBD_MSG_CONFIGURATION, USBD_MSG_VBUS_REMOVED};
+    for (size_t i = 0; i < ARRAY_SIZE(losses); i++) {
+        start_usb(500);
+        raw_pressed = true;
+        dtr = 1;
+        baudrate = 1200;
+        assert(usb_ctrl_step() == 600 && serial_active);
+        receive("help\n");
+        now_ms = 599;
+        usb_wake = false;
+        notify(losses[i], 0, NULL);
+        assert(usb_wake && !connected && !serial_active && !rx_enabled);
+        empty();
+        dtr = 0;
+        if (losses[i] == USBD_MSG_VBUS_REMOVED) {
+            assert(usb_ctrl_step() == 0);
+            now_ms = 601;
+            assert(usb_ctrl_step() == 0 && !raw_reads && !button_dfu);
+            notify(USBD_MSG_VBUS_READY, 0, NULL);
+        } else if (losses[i] == USBD_MSG_CONFIGURATION) {
+            now_ms = 600;
+        }
+        notify(USBD_MSG_CONFIGURATION, 1, NULL);
+        if (losses[i] == USBD_MSG_RESET) {
+            /* The reset and new configuration share a wake, not a DTR epoch. */
+            assert(usb_ctrl_step() == 600 && filtered_reads == 2 && !raw_reads && !dfu_reboots);
+            now_ms = 600;
+        }
+        assert(usb_ctrl_step() == now_ms + 1000 && raw_reads == 1 && button_dfu == 1);
+        assert(usb_ctrl_step() == now_ms + 1000 && !dfu_reboots && !power.GPREGRET);
+        stop_usb();
+    }
+}
 static void usb_lifecycle(void)
 {
     console_serial_stop();
+    usb_deadlines();
     const struct log_backend *backends[] = {NULL, &uart_log};
     for (unsigned i = 0; i < ARRAY_SIZE(backends); ++i) {
-        struct usb_ctrl_service_state state = {0};
         uart_backend = backends[i];
-        power.GPREGRET = 0;
+        start_usb(500);
+        now_ms = 601;
+        baudrate = 1200;
+        assert(usb_ctrl_step() == 1601 && raw_reads == 1 && !dfu_reboots);
+        usb_wake = false;
+        const struct device data_uart = {0};
+        notify(USBD_MSG_CDC_ACM_CONTROL_LINE_STATE, 0, &data_uart);
+        notify(USBD_MSG_CDC_ACM_LINE_CODING, 0, &data_uart);
+        assert(!usb_wake);
+        notify(USBD_MSG_CDC_ACM_CONTROL_LINE_STATE, 0, &uart_device);
+        assert(usb_wake);
 
         baudrate = 115200;
         dtr = 1;
-        usb_ctrl_service_step(&uart_device, uart_backend, &state);
+        usb_ctrl_step();
         assert(serial_active && rx_enabled && backend_active == (uart_backend != NULL));
         receive("info\n");
         dtr = 0;
-        usb_ctrl_service_step(&uart_device, uart_backend, &state);
+        usb_ctrl_step();
         assert(!serial_active && !rx_enabled && !backend_active);
         accepted("info");
-        assert(dfu_reboots == i && power.GPREGRET == 0);
+        assert(!dfu_reboots && !power.GPREGRET);
 
-        state = (struct usb_ctrl_service_state){0};
         baudrate = 1200;
-        usb_ctrl_service_step(&uart_device, uart_backend, &state);
-        assert(dfu_reboots == i && power.GPREGRET == 0);
+        usb_wake = false;
+        notify(USBD_MSG_CDC_ACM_LINE_CODING, 0, &uart_device);
+        assert(usb_wake);
+        usb_ctrl_step();
+        assert(!dfu_reboots && !power.GPREGRET);
         dtr = 1;
-        usb_ctrl_service_step(&uart_device, uart_backend, &state);
+        now_ms += 1000;
+        usb_ctrl_step();
         assert(serial_active && rx_enabled);
         receive("help\n");
         dtr = 0;
-        usb_ctrl_service_step(&uart_device, uart_backend, &state);
+        usb_ctrl_step();
         assert(!serial_active && !rx_enabled && !backend_active);
-        assert(dfu_reboots == i + 1 && power.GPREGRET == ADAFRUIT_DFU_MAGIC_SERIAL_ONLY_RESET);
+#if ADAFRUIT_BOOTLOADER
+        assert(dfu_reboots == 1 && power.GPREGRET == ADAFRUIT_DFU_MAGIC_SERIAL_ONLY_RESET);
         empty();
+#else
+        assert(!dfu_reboots && !power.GPREGRET);
+        accepted("help");
+#endif
+        stop_usb();
     }
 }
 #endif

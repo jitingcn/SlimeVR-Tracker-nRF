@@ -301,6 +301,7 @@ static struct {
     struct {
         unsigned reset_count, total_wdt_resets, last_failed_channel, last_reset_uptime, fault_pending;
     } watchdog_state;
+    uint8_t paired_addr[8];
 } retained_storage, *const retained = &retained_storage;
 static struct { unsigned GPREGRET; } power;
 #define NRF_POWER (&power)
@@ -647,10 +648,13 @@ static void test_external_clock_shutdown_order(void)
     puts("LF clock: shutdown fences completed, in-flight and queued external init");
 }
 
+#include "clock_boot.h"
+
 int main(void)
 {
     init_mutex(&clock_switch_lock);
     init_mutex(&sensor_lifecycle_lock);
+    test_clock_boot();
 #if ADAFRUIT_FAULT_RECOVERY
     recovery_supported = true;
     /* GPREGRET owns the streak even if retained RAM is stale or replaced. */

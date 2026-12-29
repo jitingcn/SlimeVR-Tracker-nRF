@@ -224,7 +224,7 @@ channels += "\n" + "\n".join(function(esb, name) for name in (
     "esb_reinitialize", "esb_user_set_enabled", "esb_ready"))
 owner = function(esb, "esb_thread")
 restore_start = owner.index("\tk_mutex_lock(&esb_radio_lock")
-restore_end = owner.index("\n\tif (IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH)", restore_start)
+restore_end = owner.index("\n\twhile (1)", restore_start)
 pair_poll = block(owner, r"^\t\tif \(esb_conn_state == ESB_ST_SUSPENDED\) \{")
 pair_poll += "\n" + block(owner, r"^\t\tif \(!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING\s+&& [^{]+\{")
 loss_poll = block(owner, r"^\t\tif \(ping_failures >= TX_ERROR_THRESHOLD && !test_mode_get\(\)\) \{")
