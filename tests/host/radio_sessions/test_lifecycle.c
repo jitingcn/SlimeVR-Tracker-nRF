@@ -16,6 +16,7 @@
 #define ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON 2
 #define ESB_PONG_FLAG_DATA_COLLECT_METADATA 3
 #define SYS_STATUS_CONNECTION_ERROR 2
+#define SYS_STATUS_CALIBRATION_RUNNING 32
 #define COMPOSITE_LOOKAHEAD_MS 10
 #ifndef ATOMIC_INIT
 #define ATOMIC_INIT(x) (x)
@@ -44,6 +45,8 @@ static uint32_t ping_interval_ms, ping_aligned_interval_ms;
 static struct { atomic_t due, attempts, queue_ok, queue_fail, retry_deferred; } ping_sched_stats;
 static int sensor_data_snapshot;
 static bool sensor_ids_set;
+static volatile uint32_t battery_generation, status_generation;
+static uint32_t battery_accepted, status_accepted;
 static int64_t last_mag_time, last_info_time, last_status_time, last_runtime_time;
 static struct { unsigned tps; bool mag_turn, pose_after_event; } test_rate_schedule;
 struct composite_builder { uint8_t types[5]; unsigned n, sub_max; struct { uint32_t token; uint8_t packet[17]; } event; };
@@ -66,6 +69,17 @@ static uint32_t ping_phase_ms(uint32_t interval) { return 0; }
 static bool esb_ready(void) { return radio_available; }
 static bool connection_hid_output_ready(void) { return hid_available; }
 static bool sensor_output_ready(void) { return true; }
+static bool sensor_rest_confirmed(void) { return false; }
+static enum link_state esb_link_state(void) { return searching || disconnected ? LINK_LOST : LINK_HEALTHY; }
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+static bool sensor_manual_mag_collecting(void) { return false; }
+#endif
+#if CONFIG_SENSOR_USE_TCAL
+static bool sensor_tcal_get_auto_calibration(void) { return false; }
+#endif
+#if CONFIG_SENSOR_TCAL_HEATED
+static bool sensor_tcal_heated_busy(void) { return false; }
+#endif
 static void esb_led_connection_facts(struct led_connection_facts *facts)
 {
     facts->healthy = radio_available && !disconnected && !searching && !ota_active;

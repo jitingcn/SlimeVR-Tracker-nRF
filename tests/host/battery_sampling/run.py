@@ -87,7 +87,7 @@ start = power.index('\tint battery_mV =')
 end = power.index('\n#if CONFIG_SENSOR_TCAL_HEATED', start)
 locals_source = power[start:end]
 start = power.index('\t\tpower_service_requests();')
-end = power.index('\n\t}', power.index('(void)k_sem_take(&power_wake_sem,', start))
+end = power.index('\n\t}', power.index('k_sem_take(&power_wake_sem,', start))
 private_off = "\n".join(
     extract_block(power_request, rf"^(?:enum|struct) {name} \{{", semicolon=True)
     for name in ("sys_power_request", "power_request_state", "power_ota_reboot_state", "power_request_mailbox")
@@ -159,7 +159,12 @@ with tempfile.TemporaryDirectory(prefix='tracker-battery-sampling-') as director
                 'stat_wake_low', 'stat_wake_high', 'stat_wake_hiz', 'stat_wake_dock',
                 'stat_wake_ignore', 'stat_wake_error', 'stat_wake_bias_error', 'stat_boot',
             ]
-            scenarios += ['stat_pulses', 'stat_presence']
+            scenarios += ['stat_pulses', 'stat_presence', 'stat_adaptive']
+        scenarios += ['adaptive']
+        if heater:
+            scenarios += ['heater_edges']
+        if name == 'gpio':
+            scenarios += ['adaptive_errors', 'adaptive_jump', 'adaptive_low', 'adaptive_plug']
         for scenario in scenarios:
             subprocess.run([str(binary), scenario], check=True)
     (temporary / 'pmic-production.inc').write_text(pmic_source)

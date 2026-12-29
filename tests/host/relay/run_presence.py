@@ -97,6 +97,7 @@ static void esb_clear_time_sync_state(void){
  control_seen=false;control_member_history=0;relayed_confirm_seen=false;
 }
 static void esb_wom_reset(void){}
+static void esb_signal_wake(void){}
 static void relay_reset(void){}
 static void relay_on_control(const struct relay_control *c,uint8_t h){(void)c;(void)h;}
 static void tdma_set_enabled(bool on){tdma_enabled=on;}

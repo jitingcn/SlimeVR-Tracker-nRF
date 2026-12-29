@@ -48,6 +48,9 @@ static void status_update(enum sys_status status, bool set, enum sys_sensor_faul
 		led_changed = led_status_faults_set(sensor, (snapshot & SYS_STATUS_SYSTEM_ERROR) != 0);
 	}
 	k_spin_unlock(&status_lock, key);
+	if (before != snapshot) {
+		connection_signal_wake();
+	}
 	if (led_changed) {
 		led_status_changed();
 	}

@@ -52,7 +52,8 @@ void connection_update_sensor_mag(float *m);
 void connection_notify_mag_if_due(void);
 #endif
 void connection_update_sensor_temp(float temp);
-void connection_update_battery(bool battery_available, bool plugged, bool charged, uint32_t battery_pptt, int battery_mV);
+void connection_update_battery(bool battery_available, bool plugged, bool charging, bool charged,
+			       uint32_t battery_pptt, int battery_mV);
 void connection_update_status(int status);
 
 

@@ -41,7 +41,8 @@ prefix = r'''
 #define LOG_WRN(...) ((void)0)
 #include "connection/relay_protocol.h"
 #define crc8_ccitt relay_crc8
-#define IS_ENABLED(x) 0
+#define IS_ENABLED(x) IS_ENABLED_##x
+#define IS_ENABLED_CONFIG_BOOTLOADER_MCUBOOT 0
 #define MIN(a,b) ((a)<(b)?(a):(b))
 #define CONFIG_BUILD_OUTPUT_UF2 1
 #define ADAFRUIT_FAULT_RECOVERY 1
@@ -86,7 +87,7 @@ static unsigned esb_conn_state=1;
 static bool connection_get_data_collection(void){return false;}
 static int clocks_start(void){clock_status=true;return 0;}
 static bool lf_synth;
-#define CONFIG_CLOCK_USE_LF_SYNTH lf_synth
+#define IS_ENABLED_CONFIG_CLOCK_USE_LF_SYNTH lf_synth
 static unsigned clocks_stop_generation,clk_mgr;
 static bool clocks_hf_owned=true;
 static unsigned irq_lock(void){return 0;}

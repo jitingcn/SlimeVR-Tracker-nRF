@@ -24,6 +24,12 @@
 #include "globals.h"
 #include "sensor/sensor.h"
 #include "sensor/calibration/calibration.h"
+#if CONFIG_SENSOR_TCAL_HEATED
+#include "sensor/calibration/tcal_heated.h"
+#endif
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+#include "sensor/calibration/mag_common.h"
+#endif
 #if CONFIG_CONNECTION_RAW_COLLECTION && CONFIG_SENSOR_USE_MAGNETOMETER
 #include "sensor/calibration/online_mag.h"
 #endif
@@ -65,6 +71,8 @@
 
 static uint8_t tracker_id, batt, batt_v, sensor_temp, imu_id, mag_id, tracker_status;
 static uint8_t tracker_svr_status = SVR_STATUS_OK;
+static volatile uint32_t battery_generation, status_generation;
+static uint32_t battery_accepted, status_accepted;
 static sensor_data_snapshot_t sensor_data_snapshot;
 #if defined(CONFIG_CONNECTION_RELAY)
 static bool relay_native_test_requested;
@@ -235,12 +243,19 @@ enum sub_packet_type {
 #define SUB_DATA_LEN_MAG 14     /* type 4: q0-q3 + m0-m2 */
 #define SUB_DATA_LEN_RUNTIME 8  /* type 5: remaining runtime estimate */
 
+static void fill_battery(uint8_t *buf)
+{
+	unsigned key = irq_lock();
+	buf[0] = batt;
+	buf[1] = batt_v;
+	irq_unlock(key);
+}
+
 /* Fill sub-packet payload (without type/id prefix) into buf, return bytes written */
 static int fill_sub_info(uint8_t *buf, const sensor_data_capture_t *capture)
 {
 	(void)capture;
-	buf[0] = batt;
-	buf[1] = batt_v;
+	fill_battery(buf);
 	buf[2] = sensor_temp;
 	buf[3] = FW_BOARD;
 	buf[4] = FW_MCU;
@@ -273,8 +288,7 @@ static int fill_sub_quat_accel(uint8_t *buf, const sensor_data_capture_t *captur
 
 static int fill_sub_compact_quat(uint8_t *buf, const sensor_data_capture_t *capture)
 {
-	buf[0] = batt;
-	buf[1] = batt_v;
+	fill_battery(buf);
 	buf[2] = sensor_temp;
 	float v[3] = {0};
 	q_fem(capture->q, v);
@@ -294,8 +308,10 @@ static int fill_sub_compact_quat(uint8_t *buf, const sensor_data_capture_t *capt
 static int fill_sub_status(uint8_t *buf, const sensor_data_capture_t *capture)
 {
 	(void)capture;
+	unsigned key = irq_lock();
 	buf[0] = tracker_svr_status;
 	buf[1] = tracker_status;
+	irq_unlock(key);
 	return SUB_DATA_LEN_STATUS;
 }
 
@@ -522,10 +538,9 @@ void connection_update_sensor_data(float *q, float *a)
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 static int64_t last_mag_time = 0;
 static atomic_t last_mag_sent_ms32 = ATOMIC_INIT(-100);
-#endif
-
-#if CONFIG_SENSOR_USE_MAGNETOMETER
 static bool connection_pose_paced(void);
+static bool connection_rest_pacing(void);
+static int connection_mag_interval_ms(bool resting);
 
 void connection_update_sensor_mag(float *m)
 {
@@ -537,9 +552,12 @@ void connection_update_sensor_mag(float *m)
 
 void connection_notify_mag_if_due(void)
 {
-	if (!connection_pose_paced()
-	    && sensor_data_snapshot_m_pending(&sensor_data_snapshot)
-	    && (int32_t)(k_uptime_get_32() - (uint32_t)atomic_get(&last_mag_sent_ms32)) >= 100) {
+	if (connection_pose_paced() || !sensor_data_snapshot_m_pending(&sensor_data_snapshot)) {
+		return;
+	}
+	int32_t age = (int32_t)(k_uptime_get_32() - (uint32_t)atomic_get(&last_mag_sent_ms32));
+	if (age >= connection_mag_interval_ms(true)
+	    || (age >= connection_mag_interval_ms(false) && !connection_rest_pacing())) {
 		connection_signal_wake();
 	}
 }
@@ -575,45 +593,46 @@ void connection_update_sensor_temp(float temp)
 void connection_update_battery(
 	bool battery_available,
 	bool plugged,
+	bool charging,
 	bool charged,
 	uint32_t battery_pptt,
 	int battery_mV
 )
 {
-	if (!battery_available) // No battery, and voltage is <=1500mV
-	{
-		batt = 0;
-		batt_v = 0;
-		return;
+	static bool was_plugged, was_charging, was_charged;
+	uint8_t level = 0, voltage = 0;
+	if (battery_available) {
+		level = charged ? 255 : (battery_pptt / 100) | 0x80;
+		if (plugged) {
+			battery_mV = MAX(battery_mV, 4310); // Server charging indicator
+		}
+		voltage = CLAMP(battery_mV / 10 - 245, 0, 255);
 	}
 
-	battery_pptt /= 100;
-	batt = battery_pptt;
-	batt |= 0x80; // battery_available, server will show a battery indicator
-
-	if (charged) { // 255, server will show fully charged indicator (not yet)
-		batt = 255;
+	unsigned key = irq_lock();
+	bool changed = battery_available != ((batt & 0x80) != 0) || plugged != was_plugged
+		|| charging != was_charging || charged != was_charged || voltage != batt_v;
+	was_plugged = plugged;
+	was_charging = charging;
+	was_charged = charged;
+	batt = level;
+	batt_v = voltage;
+	if (changed) {
+		battery_generation++;
 	}
-
-	if (plugged) {                          // Charging
-		battery_mV = MAX(battery_mV, 4310); // server will show a charging indicator
-	}
-
-	battery_mV /= 10;
-	battery_mV -= 245;
-	if (battery_mV < 0) { // Very dead but it is what it is
-		batt_v = 0;
-	} else if (battery_mV > 255) {
-		batt_v = 255;
-	} else {
-		batt_v = battery_mV; // 0-255 -> 2.45-5.00V
+	irq_unlock(key);
+	if (changed) {
+		connection_signal_wake();
 	}
 }
 
 void connection_update_status(int status)
 {
-	tracker_status = status;
-	tracker_svr_status = get_server_constant_tracker_status(status);
+	if (tracker_status != status) {
+		tracker_status = status;
+		tracker_svr_status = get_server_constant_tracker_status(status);
+		status_generation++;
+	}
 }
 
 //|b0      |b1      |b2      |b3      |b4      |b5      |b6      |b7      |b8      |b9
@@ -636,9 +655,58 @@ void connection_request_info_burst(void)
 	atomic_set(&info_burst_remaining, INFO_BURST_COUNT);
 }
 
-static int64_t connection_info_interval_ms(void)
+static bool connection_rest_pacing(void)
 {
-	return atomic_get(&info_burst_remaining) > 0 ? INFO_BURST_INTERVAL_MS : INFO_INTERVAL_MS;
+	if (!sensor_rest_confirmed() || !esb_ready()
+	    || get_status(SYS_STATUS_CONNECTION_ERROR | SYS_STATUS_CALIBRATION_RUNNING)
+	    || esb_ota_is_active() || connection_get_ota_suppressed()) {
+		return false;
+	}
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+	if (sensor_manual_mag_collecting()) {
+		return false;
+	}
+#endif
+#if CONFIG_SENSOR_USE_TCAL
+	if (sensor_tcal_get_auto_calibration()) {
+		return false;
+	}
+#endif
+#if CONFIG_SENSOR_TCAL_HEATED
+	if (sensor_tcal_heated_busy()) {
+		return false;
+	}
+#endif
+	return esb_link_state() == LINK_HEALTHY;
+}
+
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+static int connection_mag_interval_ms(bool resting)
+{
+	return resting ? 1000 : 100;
+}
+#endif
+
+struct telemetry_pacing {
+	int info_ms, status_ms, runtime_ms;
+};
+
+static struct telemetry_pacing connection_telemetry_pacing(bool resting)
+{
+	int period = resting ? 5000 : INFO_INTERVAL_MS;
+	return (struct telemetry_pacing){
+		.info_ms = atomic_get(&info_burst_remaining) > 0 ? INFO_BURST_INTERVAL_MS
+			: resting && battery_generation != battery_accepted ? 0 : period,
+		.status_ms = resting && status_generation != status_accepted ? 0 : period,
+		.runtime_ms = period,
+	};
+}
+
+#define COMPOSITE_LOOKAHEAD_MS 10
+
+static bool telemetry_soon(int64_t remaining, bool resting_pose)
+{
+	return resting_pose ? remaining <= 500 : remaining < COMPOSITE_LOOKAHEAD_MS;
 }
 
 static int64_t last_info_time = 0;
@@ -1632,10 +1700,6 @@ static uint64_t test_rate_delay_us(uint64_t now_us)
 		? test_rate_schedule.next_due_us - now_us : 0;
 }
 
-/* Lookahead window: if a low-freq packet is within this many ms of being due,
- * piggyback it onto the current transmission as a composite sub-packet. */
-#define COMPOSITE_LOOKAHEAD_MS 10
-
 /* Max sub-packet payload in a composite: ESB_MAX_PAYLOAD_LEN - 3 (header) - 1 (sequence) */
 #if defined(CONFIG_CONNECTION_RELAY)
 /* Every ordinary composite must fit as a record in a relay-only bundle.
@@ -1780,6 +1844,8 @@ static uint8_t send_composite_or_single(struct composite_builder *builder, const
 #ifdef CONFIG_RELAY_LEDGER_TIMING
 	ledger_source_encode_cycles = relay_cycle_now();
 #endif
+	/* A publication during encoding or admission must survive this receipt. */
+	uint32_t battery_sent = battery_generation, status_sent = status_generation;
 	uint8_t buf[ESB_MAX_PAYLOAD_LEN];
 	bool composite = builder->n > 1 || builder->has_event;
 	int pos;
@@ -1900,6 +1966,12 @@ static uint8_t send_composite_or_single(struct composite_builder *builder, const
 	if (accepted_streams) {
 		sensor_data_snapshot_commit(&sensor_data_snapshot, capture, accepted_streams);
 	}
+	if (accepted & (1u << SUB_PACKET_INFO)) {
+		battery_accepted = battery_sent;
+	}
+	if (accepted & (1u << SUB_PACKET_STATUS)) {
+		status_accepted = status_sent;
+	}
 	composite_commit_timestamps(builder, accepted);
 	return accepted;
 }
@@ -1991,25 +2063,27 @@ static int64_t connection_next_deadline_ms(int64_t now)
 				}
 			}
 		}
+		bool resting = connection_rest_pacing();
+		struct telemetry_pacing pacing = connection_telemetry_pacing(resting);
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 		if (sensor_data_snapshot_m_pending(&sensor_data_snapshot)) {
-			int64_t m_dl = last_mag_time + 100;
+			int64_t m_dl = last_mag_time + connection_mag_interval_ms(resting);
 			if (m_dl < deadline) {
 				deadline = m_dl;
 			}
 		}
 #endif
 		if (sensor_ids_set) {
-			int64_t i_dl = last_info_time + connection_info_interval_ms();
+			int64_t i_dl = last_info_time + pacing.info_ms;
 			if (i_dl < deadline) {
 				deadline = i_dl;
 			}
 		}
-		int64_t s_dl = last_status_time + 1000;
+		int64_t s_dl = last_status_time + pacing.status_ms;
 		if (s_dl < deadline) {
 			deadline = s_dl;
 		}
-		int64_t r_dl = last_runtime_time + 1000;
+		int64_t r_dl = last_runtime_time + pacing.runtime_ms;
 		if (r_dl < deadline) {
 			deadline = r_dl;
 		}
@@ -2378,20 +2452,18 @@ static void connection_thread(void)
 			&& test_rate_due(k_ticks_to_us_near64(k_uptime_ticks()));
 		bool quat_ready = stream || (pose_paced ? paced_send_due
 			: sensor_data_snapshot_qa_pending(&sensor_data_snapshot));
-		/* Put low-frequency fields on the next paced pose instead of a separate send. */
+		bool resting = !pose_paced && radio_ready && connection_rest_pacing();
+		struct telemetry_pacing pacing = connection_telemetry_pacing(resting);
+		int64_t info_deadline = last_info_time + pacing.info_ms;
+		int64_t status_deadline = last_status_time + pacing.status_ms;
+		int64_t runtime_deadline = last_runtime_time + pacing.runtime_ms;
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-		bool mag_due = !pose_paced && sensor_data_snapshot_m_pending(&sensor_data_snapshot)
-			&& (now - last_mag_time >= 100);
+		int64_t mag_deadline = last_mag_time + connection_mag_interval_ms(resting);
+		bool mag_due = !pose_paced && now >= mag_deadline && sensor_data_snapshot_m_pending(&sensor_data_snapshot);
 #endif
-		bool info_due = !pose_paced && sensor_ids_set && now - last_info_time >= connection_info_interval_ms();
-		bool status_due = !pose_paced && now - last_status_time >= 1000;
-		bool runtime_due = !pose_paced && now - last_runtime_time >= 1000;
-
-		/* Low-frequency fields may always piggyback on a quat/test packet. */
-		int64_t info_interval = connection_info_interval_ms();
-		bool info_soon = sensor_ids_set && (now - last_info_time > info_interval - COMPOSITE_LOOKAHEAD_MS);
-		bool status_soon = (now - last_status_time > 1000 - COMPOSITE_LOOKAHEAD_MS);
-		bool runtime_soon = (now - last_runtime_time > 1000 - COMPOSITE_LOOKAHEAD_MS);
+		bool info_due = !pose_paced && sensor_ids_set && now >= info_deadline;
+		bool status_due = !pose_paced && now >= status_deadline;
+		bool runtime_due = !pose_paced && now >= runtime_deadline;
 		if (quat_ready || info_due || status_due || runtime_due
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 		    || mag_due
@@ -2441,17 +2513,14 @@ static void connection_thread(void)
 			sensor_data_capture_t capture;
 			sensor_data_snapshot_capture(&sensor_data_snapshot, &capture);
 			quat_ready = stream || (pose_paced ? paced_send_due : (capture.pending & SENSOR_STREAM_QA) != 0);
+			bool resting_pose = resting && quat_ready;
+			bool status_wanted = telemetry_soon(status_deadline - now, resting_pose);
+			bool runtime_wanted = telemetry_soon(runtime_deadline - now, resting_pose);
+			bool info_wanted = sensor_ids_set && telemetry_soon(info_deadline - now,
+				resting_pose && pacing.info_ms != INFO_BURST_INTERVAL_MS);
 #if CONFIG_SENSOR_USE_MAGNETOMETER
-			mag_due = !pose_paced && (capture.pending & SENSOR_STREAM_M)
-				&& (now - last_mag_time >= 100);
-			bool mag_soon = (capture.pending & SENSOR_STREAM_M)
-				&& (now - last_mag_time > 100 - COMPOSITE_LOOKAHEAD_MS);
-#endif
-			bool status_wanted = status_due || status_soon;
-			bool runtime_wanted = runtime_due || runtime_soon;
-			bool info_wanted = info_due || info_soon;
-#if CONFIG_SENSOR_USE_MAGNETOMETER
-			bool mag_wanted = mag_due || mag_soon;
+			mag_due = !pose_paced && (capture.pending & SENSOR_STREAM_M) && now >= mag_deadline;
+			bool mag_wanted = (capture.pending & SENSOR_STREAM_M) && telemetry_soon(mag_deadline - now, resting_pose);
 			bool pose_conflict = pose_paced && (capture.pending & SENSOR_STREAM_QA) && mag_wanted;
 #endif
 
@@ -2459,16 +2528,15 @@ static void connection_thread(void)
 				bool split_info = stream && builder.sub_max < 2U + SUB_DATA_LEN_QUAT + SUB_DATA_LEN_INFO;
 				/* The narrow slot can carry compact pose + INFO, or pose +
 				 * status/runtime. The oldest periodic deadline gets space first. */
-				int64_t info_deadline = last_info_time + info_interval;
 				bool info_first = split_info && info_wanted
-					&& (!status_wanted || info_deadline <= last_status_time + 1000)
-					&& (!runtime_wanted || info_deadline <= last_runtime_time + 1000);
+					&& (!status_wanted || info_deadline <= status_deadline)
+					&& (!runtime_wanted || info_deadline <= runtime_deadline);
 #if CONFIG_SENSOR_USE_MAGNETOMETER
 				bool mag_primary = (stream && mag_due
 					&& builder.sub_max < 2U + SUB_DATA_LEN_COMPACT + SUB_DATA_LEN_MAG)
 					|| (pose_paced && mag_wanted
 					&& (!(capture.pending & SENSOR_STREAM_QA) || test_rate_schedule.mag_turn));
-				if (mag_primary && last_mag_time < last_info_time) {
+				if (mag_primary && (resting ? mag_deadline < info_deadline : last_mag_time < last_info_time)) {
 					info_first = false;
 				}
 				if (mag_primary && !info_first) {

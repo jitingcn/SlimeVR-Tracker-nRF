@@ -318,6 +318,8 @@ void set_status(enum sys_status status, bool value) {
 }
 int get_status(enum sys_status status) { return status_state & status; }
 #include "relay_off.h"
+static unsigned relay_wakes;
+#define relay_wake() (++relay_wakes)
 #include "channels.inc"
 
 static void start_discovery(void) {
@@ -478,9 +480,12 @@ static void cadence(void) {
     dedicated_packet(radio_channel);
     assert(accept_pong() && ping_failures == 0 && !ping_pending);
     assert(channel_confirmed && !atomic_get(&channel_found));
+    esb_wake_pending = false;
     record_ping_admission(ping_counter);
+    assert(esb_wake_pending);
+    esb_wake_pending = false;
     normal_packet(0, 1);
-    assert(accept_pong() && !ping_pending);
+    assert(accept_pong() && !ping_pending && esb_wake_pending);
     server_time_synced = true;
     receive_schedule(ESB_PONG_FLAG_NORMAL);
     assert(atomic_get(&channel_found) && !esb_channel_search_poll(false));
@@ -690,8 +695,9 @@ static void restart_same_epoch(void) {
      * counter-matched channel confirmation after the receiver clock reset. */
     assert(esb_channel_search_poll(false));
     assert(last_probe[7] == ESB_PING_FLAG_CHANNEL_CONFIRM);
+    esb_wake_pending = false;
     dedicated_packet(85); assert(!accept_pong() && atomic_get(&channel_redirect_pending));
-    assert(channel_wait_normal && !atomic_get(&channel_found) && !schedule_updates);
+    assert(esb_wake_pending && channel_wait_normal && !atomic_get(&channel_found) && !schedule_updates);
 
     reset(84);
     epoch = previous_epoch;
@@ -877,11 +883,16 @@ static void radio_timeout(void) {
         esb_conn_state = ESB_ST_RECOVERING;
         connection_error_start_time = now;
         ping_failures = TX_ERROR_THRESHOLD;
-        ping_pending = clock_status = true;
+        ping_pending = false;
         now += CONFIG_CONNECTION_TIMEOUT_DELAY;
+        assert(esb_idle_wait_ms(0) == 1);
+        ping_pending = clock_status = true;
         poll_loss();
         assert(esb_ready() && !off_requests);
         ++now;
+        ping_pending = false;
+        assert(esb_idle_wait_ms(0) > 0);
+        ping_pending = true;
         const enum sys_status vetoes[] = {SYS_STATUS_SERIAL_ACTIVE, SYS_STATUS_USB_CONNECTED,
                                           SYS_STATUS_CALIBRATION_RUNNING};
         for (unsigned i = 0; i < sizeof(vetoes) / sizeof(vetoes[0]); ++i) {
@@ -912,9 +923,10 @@ static void radio_timeout(void) {
         }
         if (action == BATTERY) {
             set_status(SYS_STATUS_PLUGGED, false);
+            relay_wakes = 0;
             poll_loss();
             poll_loss();
-            assert(shutdown_requested && off_requests == 1 && !disables);
+            assert(shutdown_requested && off_requests == 1 && !disables && relay_wakes == 1);
             continue;
         }
         poll_loss();

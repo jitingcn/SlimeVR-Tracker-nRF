@@ -109,6 +109,10 @@ static uint32_t crc32_ieee(const uint8_t *data, size_t len)
 #define CONFIG_CONNECTION_TIMEOUT_DELAY 60000
 #define TX_ERROR_THRESHOLD 5
 static bool shutdown_requested, connection_error;
+static bool relay_woken;
+static void relay_wake(void) { relay_woken = true; }
+static unsigned relay_resets;
+static void relay_reset(void) { relay_resets++; }
 static int ping_failures;
 static int64_t connection_error_start_time;
 enum { ESB_ST_RECOVERING, ESB_ST_SUSPENDED };
@@ -391,7 +395,7 @@ static bool configure_system_off(bool allow_imu_failure)
 	return prepared;
 }
 static void sensor_calibration_online_mag_prepare_power_down(void) { mag_prepares++; }
-static void clock_pre_shutdown(void) {}
+static void clock_pre_shutdown(void) { assert(relay_resets == shutdown_prepares + 1); }
 static void sensor_calibration_prepare_power_down(void) {}
 static void set_sensor_clock(bool enabled, int rate, float *actual)
 { (void)enabled; (void)rate; *actual = 0; }
@@ -399,6 +403,7 @@ static void configure_sense_pins(void) { shutdown_prepares++; }
 static int sys_flush_warm(void) { warm_flushes++; return 0; }
 static void sensor_calibration_online_mag_cold_start(void) { mag_cold_starts++; }
 static void sensor_retained_write(void) { retained_writes++; }
+static void retained_update(void) { assert(battery_updates); }
 static void set_regulator(int regulator) { (void)regulator; }
 static void sys_disconnect_interface_pins(void) {}
 static int power_battery_current_pptt(void) { return 5000; }
@@ -455,6 +460,7 @@ static bool connection_hid_output_ready(void) { return false; }
 static bool sensor_output_ready(void) { return true; }
 static void esb_led_connection_facts(struct led_connection_facts *facts) { (void)facts; }
 static void connection_feedback_maintenance_update(void) {}
+static void connection_request_info_burst(void) { assert(!"registration without transport"); }
 bool connection_get_data_collection(void);
 bool connection_get_data_collection_batch(void);
 #if CONFIG_CONNECTION_RAW_COLLECTION
@@ -545,7 +551,7 @@ static void fixture(void)
 	in_flight = SYS_POWER_REQ_NONE;
 	finish_during_preparation = false;
 	abort_during_preparation = false;
-	notices = shutdown_prepares = 0;
+	notices = shutdown_prepares = relay_resets = 0;
 	notice_phase = notice_detail = wom_pin = 0;
 	shutdown_prepare_attempts = warm_flushes = mag_cold_starts = retained_writes = 0;
 	wom_records = wom_mag_saves = 0;
@@ -562,6 +568,7 @@ static void fixture(void)
 	wom_deadline = wom_commit_at = wom_ready_timeout = wom_last_eligible = 0;
 	test_active = calibration_active = ota_suppressed = false;
 	shutdown_requested = connection_error = false;
+	relay_woken = false;
 	ping_failures = 0;
 	connection_error_start_time = 0;
 	memset(led_test_events, 0, sizeof(led_test_events));
@@ -2012,7 +2019,7 @@ static void tcal_sleep_policy(void)
 #else
 	esb_remote_cmd_tcal_auto_off();
 #endif
-	assert(shutdown_requested); /* disabled feature / auto off restores timeout */
+	assert(shutdown_requested && relay_woken); /* disabled feature / auto off restores timeout */
 	power_iteration();
 	assert(physical_offs == 1);
 
@@ -2025,7 +2032,7 @@ static void tcal_sleep_policy(void)
 	sensor_tcal_set_auto_calibration(false);
 #endif
 	esb_timeout_locked(0, true);
-	assert(shutdown_requested);
+	assert(shutdown_requested && relay_woken);
 	power_iteration();
 	assert(physical_offs == 1);
 

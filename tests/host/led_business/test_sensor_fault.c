@@ -31,6 +31,7 @@ static void status_spin_unlock(struct k_spinlock *lock, k_spinlock_key_t key)
     if (interleave) interleave();
 }
 static int transmitted_status;
+static void connection_signal_wake(void) { assert(!status_locked); }
 static void connection_update_status(int snapshot)
 {
     assert((snapshot & ~SYS_STATUS_ALL) == 0);

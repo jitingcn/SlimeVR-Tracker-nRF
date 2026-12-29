@@ -395,6 +395,44 @@ static void repeat_geometry(void)
  puts("PASS repeat geometry: all repair grants fit within frame for modes 0/1/2");
 }
 
+static void layout_wakes(void)
+{
+	tdma_session_reset();
+	set_ticks(1000);
+	relay_wakes = 0;
+	assert(tdma_update_config(2, 8, 16, 19));
+	assert(tdma_update_config(2, 8, 16, 19));
+	assert(relay_wakes == 1);
+	tdma_set_enabled(false);
+	tdma_set_enabled(false);
+	tdma_set_enabled(true);
+	assert(relay_wakes == 3);
+
+	relay_wakes = 0;
+	assert(tdma_stage_config(3, 8, 16, 20, 1100));
+	assert(tdma_stage_config(3, 8, 16, 20, 1100));
+	assert(relay_wakes == 1 && tdma_layout_staged() && !tdma_profile_staged());
+	set_ticks(1100);
+	assert(!tdma_profile_get() && tdma_get_config_epoch() == 20);
+	assert(relay_wakes == 2 && !tdma_layout_staged());
+
+	relay_wakes = 0;
+	uint8_t private = relay_geometry_code(11, 5);
+	assert(tdma_stage_config(2, private, 16, 21, 1200));
+	assert(relay_wakes == 1 && tdma_layout_staged() && tdma_profile_staged());
+	tdma_stage_clear();
+	tdma_stage_clear();
+	assert(relay_wakes == 2 && !tdma_layout_staged());
+	assert(tdma_stage_config(2, private, 16, 21, 1200));
+	set_ticks(1200);
+	assert(tdma_profile_get() && !tdma_layout_staged() && relay_wakes == 4);
+	assert(tdma_stage_config(2, private, 16, 21, 1200));
+	assert(relay_wakes == 4);
+	tdma_session_reset();
+	assert(relay_wakes == 5 && !tdma_profile_get());
+	puts("PASS relay wakes on layout transitions, not repeated announcements");
+}
+
 static void session_retirement(void)
 {
 	struct tdma_layout layout;
@@ -499,6 +537,7 @@ static void promotion_confirm_and_withdrawal(void)
 int main(void)
 {
 	(void)relay_geometry_make(&tdma_active_geometry, 11, 5, 16, 120);
+	layout_wakes();
 	repeat_geometry();
 	coarse_sleep_entry_delay();
 	frame_start_exact();

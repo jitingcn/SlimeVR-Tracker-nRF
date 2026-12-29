@@ -167,6 +167,7 @@ WINDOW_LEAVES = r"""
 static unsigned control_window_fail[6], control_open_late, control_open_lag_max, control_crc_fail, control_missed,
 	control_open_hist[16][2], control_no_address, control_address_timeout, radio_channel;
 static uint32_t radio_open_tick, radio_close_tick, radio_end_at;
+static atomic_t capture_rx_acquired;
 static bool inject_B;
 struct relay_rx_frame {
 	uint32_t end_kernel_ticks;
@@ -287,10 +288,6 @@ static uint64_t k_uptime_get(void)
 {
 	return virtual_us / 1000;
 }
-static uint32_t k_uptime_get_32(void)
-{
-	return k_uptime_get();
-}
 static uint32_t sys_get_be32(const uint8_t *p)
 {
 	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
@@ -305,6 +302,9 @@ static void esb_reset_receiver(void)
 static void connection_request_ping_resync(void)
 {
 	assert(false);
+}
+static void connection_signal_wake(void)
+{
 }
 static void relay_on_control(const struct relay_control *c, uint8_t own)
 {

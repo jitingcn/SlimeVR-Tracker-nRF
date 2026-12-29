@@ -177,6 +177,7 @@ uint8_t tdma_get_config_epoch(void);
 bool tdma_stage_config(uint8_t slot_index, uint8_t total_slots, uint8_t slot_ticks, uint8_t epoch,
 	uint32_t activation_ticks);
 void tdma_stage_clear(void);
+bool tdma_layout_staged(void);
 /* Whether the half-open transmit window intersects a layout activation fence.
  * Call with interrupts locked for final admission. */
 bool tdma_window_quiet(uint32_t start, uint32_t width);

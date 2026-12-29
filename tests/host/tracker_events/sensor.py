@@ -47,7 +47,6 @@ fixture = r'''
 #include "util.h"
 #include "sensor/motion_state.h"
 #define CONFIG_DYNAMIC_ACTIVE_TIMEOUT 1
-#define CONFIG_SENSOR_USE_TCAL 1
 #define CONFIG_SENSOR_GYRO_OVERSAMPLING 1
 #define CONFIG_SENSOR_ACCEL_OVERSAMPLING 1
 #define CONFIG_USE_ACTIVE_TIMEOUT 1
@@ -115,7 +114,9 @@ static float last_q[4]={1},last_lin_a[3],transmitted_q[4],transmitted_lin_a[3];
 static int64_t last_sensor_send_time,last_suspend_attempt_time;
 static float sensor_window_fused_angle_rad;
 static unsigned sensor_window_publishes,transmissions;
-static int connection_pose_min_send_interval_ms(void) {return 1000;}
+static unsigned motion_wakes;
+static void connection_signal_wake(void) {assert(!lock_depth); motion_wakes++;}
+static uint16_t connection_pose_rate_tps(void) {return 0;}
 static bool raw_collection_active;
 static bool connection_get_data_collection(void) { return raw_collection_active; }
 static bool connection_get_data_collection_batch(void) { return false; }
@@ -234,6 +235,7 @@ static void watermark_contracts(void) {
     assert(sensor_update_time_ms == 13 && watermark_writes == 4 && watermarks[3] == 6);
 }
 '''
+fixture += function('connection_pose_min_send_interval_ms', (ROOT / 'src/connection/connection.c').read_text()) + '\n'
 fixture += 'static int64_t wom_timeout_get_delay_ms(void) { return CONFIG_ACTIVE_TIMEOUT_DELAY; }\n'
 fixture += function('sensor_uses_normal_timeout') + '\n'
 fixture += function('sensor_get_active_timeout_delay') + '\n' + function('sensor_update_sensor_state') + '\n'
@@ -328,9 +330,13 @@ static void rest_motion_contracts(void) {
     const float exit_yaw=active_yaw_fixture();
     reset_motion();
     for(unsigned t=0;t<1000;t+=10) assert(!sample(t,1,1,0));
-    assert(sample(1000,1,1,0));
+    assert(!sensor_rest_confirmed());
+    assert(sample(1000,1,1,0) && sensor_rest_confirmed());
+    unsigned wakes_before=motion_wakes;
     for(unsigned t=1010;t<1260;t+=10) assert(sample(t,1,1,exit_yaw+.05f));
+    assert(motion_wakes==wakes_before);
     assert(!sample(1260,1,1,exit_yaw+.05f));
+    assert(!sensor_rest_confirmed() && motion_wakes==wakes_before+1);
     reset_motion();
     assert(!sample(0,1,1,0));
     for(unsigned t=10;t<1000;t+=10) assert(!sample(t,1,1,.10f));
@@ -378,12 +384,13 @@ static void freshness_contracts(void) {
     unsigned before=auto_calibrations, resets_before=tcal_motion_resets;
     int64_t data_before=last_data_time;
     /* Fresh empty poll before sleep deadline: no new plan, no T-Cal reset. */
-    assert(!sample(1510,0,0,0));
+    assert(!sample(1510,0,0,0) && sensor_rest_confirmed());
     assert(auto_calibrations==before && tcal_motion_resets==resets_before);
     assert(!wom_planned && last_data_time==data_before);
     assert(sample(1520,1,1,0)); /* short hold does not erase established rest */
     assert(!sample(1560,1,0,0)); /* accel expired (>30ms), gyro alone cannot renew */
-    assert(tcal_motion_resets>resets_before);
+    assert(!sensor_rest_confirmed());
+    assert((tcal_motion_resets>resets_before)==CONFIG_SENSOR_USE_TCAL);
 
     /* Fresh empty poll coinciding with forced pose TX and active WoM plan:
      * must preserve wom_planned and last_data_time without renewing lease. */
@@ -395,7 +402,7 @@ static void freshness_contracts(void) {
     resets_before=tcal_motion_resets;
     data_before=last_data_time;
     before=auto_calibrations;
-    assert(17000 - last_sensor_send_time >= 1000);
+    assert(17000 - last_sensor_send_time == 500);
     assert(!sample(17000,0,0,0));
     assert(transmissions==tx_before+1);
     assert(last_data_time==data_before);
@@ -414,7 +421,8 @@ static void freshness_contracts(void) {
     resets_before=tcal_motion_resets;
     atomic_set(&sensor_motion_discontinuity_pending, 1);
     assert(!sample(17010,0,0,0));
-    assert(!wom_planned && tcal_motion_resets>resets_before);
+    assert(!wom_planned && !sensor_rest_confirmed());
+    assert((tcal_motion_resets>resets_before)==CONFIG_SENSOR_USE_TCAL);
     /* Re-entering rest requires a full fresh 1000ms dwell after discontinuity. */
     assert(!sample(17020,1,1,0));
     reset_motion();
@@ -426,6 +434,9 @@ static void freshness_contracts(void) {
     assert(!sample(4010,1,1,90));
     for(unsigned t=4020;t<5010;t+=10) assert(!sample(t,1,1,90));
     assert(sample(5010,1,1,90)); /* fresh1000ms dwell from the4010 resume. */
+    assert(sensor_rest_confirmed());
+    tracker_events_sensor_invalidate(TRACKER_REST_RESET);
+    assert(!sensor_rest_confirmed());
     /* Healthy slower accel and33/100ms configured batches remain useful. */
     reset_motion();accel_actual_time=.05f;
     for(unsigned t=0;t<=1600;t+=10) sample(t,1,t%50==0,0);
@@ -580,8 +591,14 @@ with tempfile.TemporaryDirectory(prefix='sensor-events-') as tmp:
     c = tmp / 'sensor.c'
     c.write_text('#include "leaves.h"\n#include "' + str(ROOT / 'src/connection/tracker_events.c') + '"\n' + fixture + '\n#include "' + str(ROOT / 'src/util.c') + '"\n')
     binary = tmp / 'sensor'
-    subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + ['-std=gnu11', '-O0', '-g', '-DCONFIG_CONNECTION_RAW_COLLECTION=1', '-DCONFIG_SENSOR_USE_MAGNETOMETER=1', '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-variable', '-I', str(tmp), '-I', str(ROOT / 'src'), str(c), str(ROOT / 'src/sensor/motion_state.c'), '-lm', '-o', str(binary)], check=True)
-    subprocess.run([str(binary)], check=True)
+    for tcal in (0, 1):
+        subprocess.run(shlex.split(os.environ.get('CC', 'cc')) + [
+            '-std=gnu11', '-O0', '-g', '-DCONFIG_CONNECTION_RAW_COLLECTION=1',
+            '-DCONFIG_SENSOR_USE_MAGNETOMETER=1', f'-DCONFIG_SENSOR_USE_TCAL={tcal}',
+            '-Wall', '-Wextra', '-Wno-unused-function', '-Wno-unused-variable',
+            '-I', str(tmp), '-I', str(ROOT / 'src'), str(c),
+            str(ROOT / 'src/sensor/motion_state.c'), '-lm', '-o', str(binary)], check=True)
+        subprocess.run([str(binary)], check=True)
 
 # The heater consumes a different, coherent temperature observation contract.
 # Exercise production publication/getter/lifecycle bodies independently of the

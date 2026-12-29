@@ -22,6 +22,7 @@ int16_t power_battery_current_pptt(void);
 int16_t power_battery_calibrated_pptt(void);
 
 bool power_battery_is_low(void);
+bool power_battery_filter_stable(void);
 
 void power_battery_publish_runtime(bool battery_available, int64_t now_ms);
 /* Safe to call while the radio has interrupts locked. */

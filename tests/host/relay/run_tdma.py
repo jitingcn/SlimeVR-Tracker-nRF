@@ -92,10 +92,13 @@ static unsigned led_request_id(void) { return 0; }
 static unsigned led_event_id(void) { return 0; }
 enum { LED_OWNER_RADIO, LED_REJECTED, LED_SUCCESS };
 static void led_request_event(int owner, unsigned request, unsigned event, int result) {}
-static void relay_wake(void) {}
+static unsigned relay_wakes;
+static void relay_wake(void) { relay_wakes++; }
 uint8_t tdma_profile_get(void);
 bool tdma_profile_staged(void);
+bool tdma_is_enabled(void);
 '''
+PREFIX += extract_block(tdma_header, r"^enum tdma_presleep_result \{", True) + "\n"
 
 
 def main():

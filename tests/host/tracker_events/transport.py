@@ -82,6 +82,12 @@ static uint32_t k_uptime_get_32(void);
 #define BIT(x) (1U << (x))
 #define CLAMP(x, lo, hi) ((x) < (lo) ? (lo) : (x) > (hi) ? (hi) : (x))
 #define MIN(a,b) ((a)<(b)?(a):(b))
+#define MAX(a,b) ((a)>(b)?(a):(b))
+#define SYS_STATUS_CALIBRATION_RUNNING 32
+#define SYS_STATUS_SENSOR_ERROR 4
+#define SYS_STATUS_SYSTEM_ERROR 8
+#define SVR_STATUS_ERROR 1
+#define SVR_STATUS_OK 0
 #define CONFIG_CONNECTION_OVER_HID 1
 #define SYS_STATUS_CONNECTION_ERROR 1
 #define SYS_STATUS_USB_CONNECTED 2
@@ -104,11 +110,21 @@ static inline void sys_put_le32(uint32_t value, uint8_t dst[4]) {
 }
 static bool radio=true, usb=true, test_enabled, ota, error, event_due=true, raw, raw_pending;
 static bool batch;
+static bool rest, mag_cal, calibrating;
+static bool sensor_rest_confirmed(void) { return rest; }
+static bool sensor_manual_mag_collecting(void) { return mag_cal; }
+#include "connection/link_supervision.h"
+static enum link_state esb_link_state(void) { return error ? LINK_LOST : LINK_HEALTHY; }
+static bool connection_get_ota_suppressed(void);
+static uint32_t battery_generation, status_generation, battery_accepted, status_accepted;
+static unsigned irq_depth;
+static unsigned irq_lock(void) { return irq_depth++; }
+static void irq_unlock(unsigned key) { assert(irq_depth==key+1); irq_depth=key; }
 static bool sensor_ids_set;
 static sensor_data_snapshot_t sensor_data_snapshot;
 static float sensor_last_q[4];
 static unsigned publication_wakes;
-static void connection_signal_wake(void) { publication_wakes++; }
+static void connection_signal_wake(void) { assert(!irq_depth); publication_wakes++; }
 static uint8_t tracker_id=2, packet_sequence=19;
 static uint8_t batt=60, batt_v=94, sensor_temp=133, imu_id=9, mag_id=10;
 static uint8_t tracker_svr_status=11, tracker_status=12;
@@ -145,7 +161,10 @@ static bool esb_ota_is_active(void) { return ota; }
 /* This fixture covers the direct producer; relay scheduling is exercised in
  * tests/host/relay using its real worker and TDMA admission. */
 static size_t relay_diag_build(uint8_t *buf, size_t capacity, uint8_t id) { (void)buf; (void)capacity; (void)id; return 0; }
-static bool get_status(int x) { return x==SYS_STATUS_USB_CONNECTED ? usb : error; }
+static bool get_status(int x) {
+    return (x & SYS_STATUS_USB_CONNECTED && usb) || (x & SYS_STATUS_CONNECTION_ERROR && error)
+        || (x & SYS_STATUS_CALIBRATION_RUNNING && calibrating);
+}
 bool test_mode_get(void) { return test_enabled; }
 static bool rotation_type(uint8_t type) { return type==1 || type==2 || type==4; }
 static unsigned wire_body_len(uint8_t type) {
@@ -298,6 +317,10 @@ static void reset(void) {
     packet_sequence=19; next_ping_deadline_ms=20000; ping_resync_requested=0;
     ping_server_phase_aligned=1; ping_aligned_interval_ms=1000;
     last_mag_time=last_info_time=last_status_time=last_runtime_time=now_ms;
+    rest=mag_cal=calibrating=false;
+    connection_update_battery(false,false,false,false,0,0);
+    publication_wakes=battery_generation=status_generation=battery_accepted=status_accepted=0;
+    last_mag_sent_ms32=now_ms;
     batt=60; batt_v=94; sensor_temp=133; tracker_svr_status=11; tracker_status=12;
     sent_len=0; memset(sent,0,sizeof(sent)); memset(mirrored,0,sizeof(mirrored));
 }
@@ -771,6 +794,131 @@ static void test_raw_pose_pacing(void) {
     assert(!test_enabled && target_tps==3 && test_rate_schedule.tps==100);
 }
 
+static void steady_rest(void) {
+    reset();
+    rest=sensor_ids_set=true;
+    info_burst_remaining=0;
+    event_due=false;
+}
+static void test_rest_lookahead(void) {
+    for (unsigned early=499;early<=501;early++) {
+        steady_rest();
+        last_mag_time=now_ms-1000+early;
+        last_info_time=last_status_time=last_runtime_time=now_ms-5000+early;
+        publish_m(); iteration();
+        assert(!sends);
+        publish_a(); iteration();
+        assert(sends==1); assert_a_bytes();
+        assert(!!body_for(4)==(early<=500) && !!body_for(0)==(early<=500));
+        assert(!!body_for(3)==(early<=500) && !!body_for(5)==(early<=500));
+    }
+    steady_rest();
+    last_info_time=now_ms-5000;
+    last_mag_time=now_ms-500;
+    last_status_time=last_runtime_time=now_ms-4500;
+    publish_m(); iteration();
+    assert(sent[0]==SUB_PACKET_INFO && m_pending());
+    for (unsigned early=9;early<=10;early++) {
+        steady_rest(); rest=false;
+        last_info_time=last_status_time=last_runtime_time=now_ms-1000+early;
+        last_mag_time=now_ms-100+early;
+        publish_a(); publish_m(); iteration();
+        assert(!!body_for(0)==(early==9) && !!body_for(4)==(early==9));
+        assert(!!body_for(3)==(early==9) && !!body_for(5)==(early==9));
+    }
+    steady_rest(); connection_request_info_burst();
+    connection_update_battery(true,false,false,false,5000,3820);
+    for (unsigned i=0;i<INFO_BURST_COUNT;i++) {
+        set_clock((last_info_time+140)*1000); publish_a(); iteration();
+        assert(!body_for(0));
+        set_clock(clock_us+1000); publish_a(); iteration();
+        assert(body_for(0) && last_info_time==now_ms);
+    }
+    set_clock(clock_us+150000); publish_a(); iteration();
+    assert(!body_for(0));
+
+    steady_rest(); stream_enabled=true;
+    last_mag_time=now_ms-500;
+    last_info_time=last_status_time=last_runtime_time=now_ms-4500;
+    publish_m(); publish_a(); iteration();
+    assert(sent_len-4==56 && sent_len==RELAY_RECORD_MAX_LEN);
+    assert(body_for(1) && body_for(4) && body_for(0) && body_for(3) && body_for(5));
+    assert(last_info_time==now_ms && last_mag_time==now_ms);
+    steady_rest(); stream_enabled=true; stream_slot=RELAY_DIRECT_SLOTS-1;
+    connection_request_info_burst(); last_info_time=now_ms-150;
+    last_status_time=last_runtime_time=now_ms-4500;
+    publish_a(); iteration();
+    assert(sent_len==32 && body_for(0) && body_for(2));
+    iteration(); assert(body_for(3) && body_for(5));
+}
+static void test_rest_mag_wake(void) {
+    steady_rest(); publish_m();
+    set_clock(10999000); connection_notify_mag_if_due();
+    assert(!publication_wakes);
+    set_clock(11000000); connection_notify_mag_if_due();
+    assert(publication_wakes==1);
+    iteration(); assert(sent[0]==SUB_PACKET_QUAT_MAG && !m_pending());
+    for (unsigned mode=0;mode<3;mode++) {
+        steady_rest(); publish_m();
+        rest=mode!=0; calibrating=mode==1; mag_cal=mode==2;
+        set_clock(10099000); connection_notify_mag_if_due(); assert(!publication_wakes);
+        set_clock(10100000); connection_notify_mag_if_due(); assert(publication_wakes==1);
+        iteration(); assert(sent[0]==SUB_PACKET_QUAT_MAG && !m_pending());
+    }
+}
+static void newer_metadata(void) {
+    connection_update_status(SYS_STATUS_SENSOR_ERROR);
+    connection_update_battery(true,true,false,true,9000,4200);
+}
+static void test_rest_metadata_receipts(void) {
+    steady_rest();
+    connection_update_battery(true,false,false,false,9000,4310);
+    assert(publication_wakes==1);
+    iteration(); assert(sends==1 && sent[0]==0 && sent[3]==186);
+    connection_update_battery(true,false,false,false,9000,4319);
+    connection_update_status(tracker_status);
+    iteration(); assert(sends==1 && publication_wakes==1);
+    connection_update_battery(true,true,false,false,9000,4310);
+    iteration(); assert(sends==2 && sent[0]==0 && sent[3]==186 && publication_wakes==2);
+    connection_update_battery(true,true,false,false,9000,4320);
+    iteration(); assert(sends==3 && sent[3]==187 && publication_wakes==3);
+    connection_update_battery(false,false,false,false,0,0);
+    iteration(); assert(sends==4 && sent[2]==0 && sent[3]==0);
+    connection_update_battery(false,false,false,true,0,0);
+    iteration(); assert(sends==5 && sent[2]==0 && sent[3]==0);
+    connection_update_battery(true,false,false,false,0,2450);
+    iteration(); assert(sends==6 && sent[2]==128 && sent[3]==0);
+    connection_update_status(0);
+    iteration(); assert(sends==7 && sent[0]==3 && sent[3]==0);
+
+    steady_rest();
+    connection_update_battery(true,true,true,false,9000,4200);
+    iteration(); assert(sends==1 && sent[3]==186);
+    connection_update_battery(true,true,false,false,9000,4200);
+    iteration(); assert(sends==2 && sent[3]==186 && publication_wakes==2);
+    iteration(); assert(sends==2);
+
+    steady_rest(); connection_update_status(0);
+    connection_update_battery(true,true,true,false,9000,4200);
+    send_error=-EAGAIN; iteration();
+    assert(sends==1 && body_for(0) && body_for(3));
+    send_error=0; radio_hook=newer_metadata; iteration();
+    assert(sends==2 && body_for(0)[0]==(128|90) && body_for(3)[1]==0);
+    iteration();
+    assert(sends==3 && body_for(0)[0]==255 && body_for(3)[1]==SYS_STATUS_SENSOR_ERROR);
+    iteration(); assert(sends==3);
+    for (unsigned accepted=0;accepted<=3;accepted+=3) {
+        steady_rest(); newer_metadata();
+        struct composite_builder b; composite_builder_reset(&b);
+        assert(composite_try_add(&b,0) && composite_try_add(&b,3));
+        radio=false; hid_accept_mask=BIT(accepted);
+        assert(send_builder(&b)==BIT(accepted));
+        radio=true; iteration();
+        assert(sends==1 && sent[0]==3-accepted);
+        iteration(); assert(sends==1);
+    }
+}
+
 static void test_hid_during_radio_search(void) {
     reset(); searching=true; publish_a(); iteration();
     assert(hid_rotations==1 && !sends && !qa_pending() && packet_sequence==19);
@@ -790,6 +938,9 @@ int main(void) {
     test_suppressed_data_preserves_ping(); test_ota_control_bypasses_data_cap();
     test_raw_pose_pacing();
     test_hid_during_radio_search();
+    test_rest_lookahead();
+    test_rest_mag_wake();
+    test_rest_metadata_receipts();
     puts("PASS real snapshot/encoders, latest-state ownership, immutable mirrors, partial receipts, actual consumer pose pacing and fair sharing");
     return 0;
 }
@@ -808,7 +959,9 @@ def build_source(source=None):
     test_mode = (ROOT / "src/system/test_mode.c").read_text()
     parts = [constants, PREFIX, function(utility, "v_finite"), function(utility, "q_fem"),
              function(utility, "q_epsilon"), function(source, "connection_update_sensor_data"),
-             function(source, "connection_update_sensor_mag")]
+             function(source, "connection_update_sensor_mag"),
+             function(source, "get_server_constant_tracker_status"),
+             function(source, "connection_update_status"), function(source, "connection_update_battery")]
     start = source.index("enum sub_packet_type {")
     end = source.index("\nstatic uint8_t get_server_constant_imu_id(", start)
     parts.append(source[start:end])
@@ -820,9 +973,10 @@ def build_source(source=None):
     for name in ("connection_pose_paced", "test_rate_select_transport", "test_rate_schedule_sync", "test_rate_due", "test_rate_step",
                  "test_rate_advance", "test_rate_stream_due", "test_rate_stream_advance"):
         parts.append(function(source, name))
-    parts.append("#if defined(CONFIG_CONNECTION_RELAY)\n" + function(source, "connection_update_native_test_request") + "\n#endif")
     parts.append(source[source.index("#define INFO_INTERVAL_MS"):source.index("\nstatic int64_t last_info_time")])
-    start = source.index("#define COMPOSITE_LOOKAHEAD_MS")
+    parts.append("#if defined(CONFIG_CONNECTION_RELAY)\n" + function(source, "connection_update_native_test_request") + "\n#endif")
+    parts.append(function(source, "connection_notify_mag_if_due"))
+    start = source.rindex("#if defined(CONFIG_CONNECTION_RELAY)", 0, source.index("static void composite_builder_reset("))
     end = source.index("\nvoid connection_signal_wake(", start)
     parts.append(source[start:end])
     for name in ("connection_send_retry_ms", "connection_send_tracker_event"):

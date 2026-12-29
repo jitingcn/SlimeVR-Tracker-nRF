@@ -4,6 +4,7 @@
 #include "battery.h"
 #include "battery_tracker.h"
 #include "connection/connection.h"
+#include "connection/relay.h"
 #include "system.h"
 #include "uptime.h"
 #include "led.h"
@@ -317,6 +318,7 @@ static bool configure_system_off(bool allow_imu_failure)
 		/* Only terminal off/reboot, not a transition relying on the IMU. */
 		LOG_WRN("Proceeding with terminal power transition despite IMU shutdown failure: %d", sensor_err);
 	}
+	relay_reset();
 	clock_pre_shutdown();
 	sensor_calibration_prepare_power_down();
 	led_shutdown();
@@ -1040,7 +1042,7 @@ static void power_check_boot_success(int64_t boot_uptime_ms)
 static uint32_t power_idle_wait_ms(int64_t now_ms, int64_t next_sample_ms, bool plug_debouncing)
 {
 	int64_t wait_ms = 500;
-	if (next_sample_ms > now_ms && next_sample_ms - now_ms < wait_ms) {
+	if (next_sample_ms - now_ms < wait_ms) {
 		wait_ms = next_sample_ms - now_ms;
 	}
 	if (plug_debouncing && wait_ms > 100) {
@@ -1130,31 +1132,15 @@ static void power_thread(void)
 		bool usb_plugged = false;
 #endif
 		int64_t now_ms = k_uptime_get();
-		bool fresh_battery_sample = true;
-#if DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
-		uint8_t battery_inputs = usb_plugged ? 1U : 0U;
-		fresh_battery_sample = now_ms >= next_battery_sample_ms
-			|| battery_inputs != last_battery_inputs;
-		if (fresh_battery_sample)
-		{
-			next_battery_sample_ms = now_ms + 500;
-			last_battery_inputs = battery_inputs;
-			battery_pptt = read_batt_mV(&battery_mV);
-			if (battery_pptt < 0)
-				LOG_ERR("Failed to read battery voltage: %d", battery_pptt);
-			cached_charger_plugged = false;
-			cached_charging = false;
-			cached_charged = false;
-			cached_charger_state_err = battery_charger_snapshot(
-				battery_pptt >= 0, &cached_charger_plugged, &cached_charging, &cached_charged);
-		}
-		int charger_state_err = cached_charger_state_err;
-		charger_plugged = cached_charger_plugged;
-		charging = cached_charging;
-		charged = cached_charged;
-#else
+		uint8_t battery_inputs = usb_plugged | (docked << 1) | (test_mode_get() << 2);
+#if CONFIG_SENSOR_TCAL_HEATED
+		bool heater_external = heater_external_power_present();
+		battery_inputs |= (heater_external << 3) | (sensor_tcal_heated_busy() << 4);
+#endif
+#if !DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
 #if DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, stat_gpios)
 		bool stat_due = now_ms >= next_stat_sample_ms
+			|| next_battery_sample_ms == 0
 			|| usb_plugged
 			|| cached_stat_charging || cached_stat_charged
 			|| cached_stat_err != 0;
@@ -1174,21 +1160,30 @@ static void power_thread(void)
 		bool raw_charging = charger_state_err ? chg_read() : charging;
 		bool raw_charged = charger_state_err ? stby_read() : charged;
 		charger_plugged = raw_charging || raw_charged;
-		uint8_t battery_inputs = raw_charging | (raw_charged << 1) | (usb_plugged << 2);
-		fresh_battery_sample = now_ms >= next_battery_sample_ms
+		bool charger_unknown = charger_state_err != 0 && charger_state_err != -ENOTSUP;
+		battery_inputs |= (raw_charging << 5) | (raw_charged << 6) | (charger_unknown << 7);
+#endif
+		bool fresh_battery_sample = now_ms >= next_battery_sample_ms
 			|| battery_inputs != last_battery_inputs;
 		if (fresh_battery_sample)
 		{
-			/* Throttle failures too; independent input edges can sample sooner. */
-			next_battery_sample_ms = now_ms + 500;
 			last_battery_inputs = battery_inputs;
-		}
-		if (fresh_battery_sample)
-		{
 			battery_pptt = read_batt_mV(&battery_mV);
 			if (battery_pptt < 0)
 				LOG_ERR("Failed to read battery voltage: %d", battery_pptt);
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
+			cached_charger_plugged = false;
+			cached_charging = false;
+			cached_charged = false;
+			cached_charger_state_err = battery_charger_snapshot(
+				battery_pptt >= 0, &cached_charger_plugged, &cached_charging, &cached_charged);
+#endif
 		}
+#if DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
+		int charger_state_err = cached_charger_state_err;
+		charger_plugged = cached_charger_plugged;
+		charging = cached_charging;
+		charged = cached_charged;
 #endif
 		if (charger_state_err) {
 			charging = false;
@@ -1210,7 +1205,7 @@ static void power_thread(void)
 		__atomic_store_n(&plugged, next_plugged, __ATOMIC_RELEASE);
 		bool raw_device_plugged = charging || charged || next_plugged || usb_plugged || charger_plugged;
 #if CONFIG_SENSOR_TCAL_HEATED
-		raw_device_plugged = raw_device_plugged || heater_external_power_present();
+		raw_device_plugged = raw_device_plugged || heater_external;
 #endif
 		bool plug_state_debouncing = power_battery_update_plugged_state(raw_device_plugged, now_ms);
 		bool plug_signal_settling = power_battery_plug_signal_settling(plug_state_debouncing, now_ms);
@@ -1238,7 +1233,7 @@ static void power_thread(void)
 			k_event_post(&power_init_event, 1U);
 		}
 
-		if ((battery_discharged && !device_plugged) || docked) // TODO: docked may or may not also mean device_plugged due to charging
+		if ((battery_discharged && !device_plugged) || docked)
 		{
 			if (battery_discharged)
 			{
@@ -1248,9 +1243,17 @@ static void power_thread(void)
 			sys_battery_dock_system_off();
 		}
 
-		if (fresh_battery_sample)
+		if (fresh_battery_sample) {
 			power_battery_feed_and_track(battery_pptt_valid, plug_signal_settling, battery_pptt,
 						     battery_available, battery_mV);
+			/* PMIC charger status requires a fresh voltage fetch every 500 ms. */
+			bool steady = !DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay)
+				&& !battery_inputs && !device_plugged && !plug_signal_settling
+				&& battery_available && battery_pptt_valid && !battery_discharged
+				&& power_battery_filter_stable();
+			/* Leave headroom below the tracker's 5 s confirmation gap. */
+			next_battery_sample_ms = now_ms + (steady ? 4500 : 500);
+		}
 
 		power_battery_publish_runtime(battery_available, now_ms);
 
@@ -1258,6 +1261,7 @@ static void power_thread(void)
 		connection_update_battery(
 			battery_available,
 			device_plugged,
+			device_plugged && charging,
 			device_charged,
 			calibrated_battery_pptt >= 0 ? (uint32_t)calibrated_battery_pptt : 0,
 			battery_mV
@@ -1278,7 +1282,14 @@ static void power_thread(void)
 		/* Feed watchdog at end of each loop iteration */
 		watchdog_feed(WDT_CHANNEL_POWER);
 
-		(void)k_sem_take(&power_wake_sem,
-			K_MSEC(power_idle_wait_ms(now_ms, next_battery_sample_ms, plug_state_debouncing)));
+		int64_t next_poll_ms = next_battery_sample_ms;
+#if !DT_NODE_HAS_STATUS(DT_NODELABEL(pmic_charger), okay) && DT_NODE_HAS_PROP(ZEPHYR_USER_NODE, stat_gpios)
+		if (next_stat_sample_ms < next_poll_ms)
+			next_poll_ms = next_stat_sample_ms;
+#endif
+		if (k_sem_take(&power_wake_sem,
+			K_MSEC(power_idle_wait_ms(k_uptime_get(), next_poll_ms, plug_state_debouncing))) == 0) {
+			next_battery_sample_ms = 0;
+		}
 	}
 }

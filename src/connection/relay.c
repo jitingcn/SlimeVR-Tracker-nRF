@@ -674,7 +674,7 @@ static void relay_thread(void)
 			continue;
 		}
 		relay_clock(false);
-		(void)k_sem_take(&relay_wake_sem, K_MSEC(100));
+		(void)k_sem_take(&relay_wake_sem, tdma_layout_staged() ? K_MSEC(100) : K_FOREVER);
 	}
 }
 

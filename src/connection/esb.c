@@ -250,6 +250,13 @@ static uint8_t channel_candidate(uint8_t home, unsigned index)
 
 LOG_MODULE_REGISTER(esb_event, LOG_LEVEL_INF);
 
+static K_SEM_DEFINE(esb_wake_sem, 0, 1);
+
+static void esb_signal_wake(void)
+{
+	k_sem_give(&esb_wake_sem);
+}
+
 static void esb_thread(void);
 K_THREAD_DEFINE(esb_thread_id, 1024, esb_thread, NULL, NULL, NULL, ESB_THREAD_PRIORITY, 0, 0);
 #if defined(CONFIG_SOC_SERIES_NRF54L)
@@ -310,6 +317,8 @@ static bool metadata_echo_pending;
 #endif
 static uint8_t received_sens_auto_axis;
 static uint16_t received_sens_auto_revolutions;
+static uint8_t executing_sens_auto_axis;
+static uint16_t executing_sens_auto_revolutions;
 static int16_t received_sens_cdeg[3] = {0};
 static int16_t executing_sens_cdeg[3] = {0};
 
@@ -379,6 +388,9 @@ static void esb_wom_process(void)
 		: enter ? sys_request_WOM_now()
 		: clear ? wom_timeout_set_minutes(0)
 		: minutes == 0 ? 0 : wom_timeout_set_minutes(minutes);
+	if (enter && !err) {
+		relay_wake();
+	}
 	uint16_t result = err ? (uint16_t)-err
 		: enter ? ESB_WOM_ENTER : clear ? 0 : minutes ? minutes : wom_timeout_get_minutes();
 	if (!err && !clear && !enter && result == 0) {
@@ -438,7 +450,11 @@ static int esb_remote_cmd_shutdown(void)
 		shutdown_accepted_event = led_event_id();
 		shutdown_terminal_event = led_event_id();
 	}
-	return sys_command_shutdown_request(shutdown_feedback_request, shutdown_accepted_event, shutdown_terminal_event);
+	int err = sys_command_shutdown_request(shutdown_feedback_request, shutdown_accepted_event, shutdown_terminal_event);
+	if (!err) {
+		relay_wake();
+	}
+	return err;
 }
 
 static void esb_remote_cmd_calibrate(void)
@@ -651,11 +667,11 @@ static void esb_remote_cmd_sens_auto(void)
 {
 	LOG_INF(
 		"Executing remote command: SENS_AUTO axis=%u revolutions=%u",
-		received_sens_auto_axis,
-		received_sens_auto_revolutions
+		executing_sens_auto_axis,
+		executing_sens_auto_revolutions
 	);
 #if CONFIG_SENSOR_USE_SENS_CALIBRATION
-	int err = sensor_request_calibration_sens(received_sens_auto_axis, received_sens_auto_revolutions);
+	int err = sensor_request_calibration_sens(executing_sens_auto_axis, executing_sens_auto_revolutions);
 	if (err) {
 		LOG_ERR("Sensitivity calibration request rejected: %d", err);
 	}
@@ -1469,9 +1485,14 @@ static int clocks_start_generation(uint32_t generation)
 	/* -EALREADY still acquires a constlat reference, so every published
 	 * HFXO epoch owns one matching constlat request. */
 	(void)nrfx_power_constlat_mode_request();
+	/* Arm idle release even if the first TX is refused. Later TXs only defer it. */
+	last_tx_time = k_uptime_get();
 #endif
 	clock_status = true;
 	irq_unlock(key);
+#if defined(CONFIG_SOC_SERIES_NRF54L)
+	esb_signal_wake();
+#endif
 	err = 0;
 out:
 	k_mutex_unlock(&clocks_start_lock);
@@ -1567,12 +1588,17 @@ enum link_state esb_link_state(void)
 	return searching ? LINK_LOST : link_classify(&in);
 }
 
+static bool esb_presence_eligible_locked(void)
+{
+	return esb_initialized && esb_conn_state != ESB_ST_PAIRING && !channel_search
+		&& !channel_wait_normal && !atomic_get(&channel_redirect_pending);
+}
+
 bool esb_link_wants_presence(void)
 {
 	unsigned key = irq_lock();
 	struct link_inputs in = esb_link_inputs_locked(k_uptime_get_32());
-	bool eligible = esb_initialized && esb_conn_state != ESB_ST_PAIRING && !channel_search
-		&& !channel_wait_normal && !atomic_get(&channel_redirect_pending);
+	bool eligible = esb_presence_eligible_locked();
 	irq_unlock(key);
 	return eligible && link_wants_presence(&in);
 }
@@ -1872,6 +1898,7 @@ static void esb_ping_timeout(int64_t now)
 	}
 	irq_unlock(key);
 	if (threshold_reached) {
+		esb_signal_wake();
 		LOG_WRN("Ping failure threshold reached (%d failures), starting timeout timer",
 			TX_ERROR_THRESHOLD);
 	}
@@ -1930,6 +1957,7 @@ static void esb_receive_pong(const struct esb_payload *payload)
 				channel_wait_normal = true;
 				atomic_set(&channel_found, false);
 				ping_pending = false;
+				esb_signal_wake();
 				connection_signal_wake();
 				return;
 			}
@@ -1951,6 +1979,8 @@ static void esb_receive_pong(const struct esb_payload *payload)
 		bool was_extended = own_pong_seen && relay_pong_is_extended(own_pong_length);
 		own_pong_time = k_uptime_get();
 		own_pong_seen = true;
+		/* The RX ISR publishes the complete command before the owner can run. */
+		esb_signal_wake();
 		receiver_heard_time = own_pong_time;
 		receiver_heard_seen = true;
 		own_pong_length = (uint8_t)payload->length;
@@ -3265,6 +3295,7 @@ int esb_initialize(bool tx)
 	++radio_session_generation;
 	esb_raw_rx_resume();
 	k_mutex_unlock(&esb_radio_lock);
+	esb_signal_wake();
 	return 0;
 }
 
@@ -3311,6 +3342,7 @@ void esb_deinitialize(void)
 	esb_clear_time_sync_state();
 	esb_raw_rx_resume();
 	k_mutex_unlock(&esb_radio_lock);
+	esb_signal_wake();
 }
 
 int esb_reinitialize(void)
@@ -3412,6 +3444,7 @@ int esb_set_pair(uint64_t addr)
 	LOG_INF("Paired");
 	int err = sys_write(PAIRED_ID, retained->paired_addr, paired_addr, sizeof(paired_addr));
 	k_mutex_unlock(&esb_radio_lock);
+	esb_signal_wake();
 	led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(),
 		err ? LED_PARTIAL : LED_SUCCESS);
 	return err;
@@ -3459,6 +3492,7 @@ static bool esb_timeout_locked(int64_t started, bool pairing)
 	} else {
 		shutdown_requested = sys_request_system_off() == 0;
 		if (shutdown_requested) {
+			relay_wake();
 			LOG_WRN("Connection timeout after %dm, shutting down", CONFIG_CONNECTION_TIMEOUT_DELAY / 60000);
 		}
 	}
@@ -3526,6 +3560,7 @@ static void esb_pair(bool allow_automatic_pair)
 			}
 			if (!esb_is_idle()) {
 				k_mutex_unlock(&esb_radio_lock);
+				watchdog_feed(WDT_CHANNEL_ESB);
 				k_msleep(5);
 				continue;
 			}
@@ -3642,6 +3677,7 @@ int esb_clear_pair(void)
 	esb_reset_pair();
 	int err = sys_write(PAIRED_ID, retained->paired_addr, paired_addr, sizeof(paired_addr));
 	k_mutex_unlock(&esb_radio_lock);
+	esb_signal_wake();
 	LOG_INF("Pairing data reset");
 	led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(),
 		err ? LED_PARTIAL : LED_SUCCESS);
@@ -3656,6 +3692,7 @@ int esb_user_pair(void)
 	pairing_request = led_request_id();
 	led_request_event(LED_OWNER_RADIO, pairing_request, led_event_id(), LED_ACCEPTED);
 	k_mutex_unlock(&esb_radio_lock);
+	esb_signal_wake();
 	return 0;
 }
 
@@ -3681,6 +3718,7 @@ int esb_user_set_enabled(bool enabled)
 	}
 	if (!err) radio_user_disabled = !enabled;
 	k_mutex_unlock(&esb_radio_lock);
+	esb_signal_wake();
 	led_maintenance_publish(LED_OWNER_RADIO, radio_user_disabled);
 	led_request_event(LED_OWNER_RADIO, led_request_id(), led_event_id(),
 		err ? LED_FAILED : LED_SUCCESS);
@@ -3731,6 +3769,9 @@ static int esb_queue_ping(const struct esb_payload *payload)
 		ping_pending = true;
 	}
 	irq_unlock(key);
+	if (status == 0) {
+		esb_signal_wake();
+	}
 	return status;
 }
 
@@ -4612,6 +4653,8 @@ bool esb_channel_search_poll(bool blocked)
 		channel_search = false;
 		channel_wait_normal = false;
 		atomic_set(&channel_heard, false);
+		esb_signal_wake();
+		relay_wake();
 		ping_warning_at = 0;
 		set_status(SYS_STATUS_CONNECTION_ERROR, false);
 		connection_error_start_time = 0;
@@ -4655,6 +4698,7 @@ bool esb_channel_search_poll(bool blocked)
 		connection_error_start_time = now;
 		esb_conn_state = ESB_ST_RECOVERING;
 		set_status(SYS_STATUS_CONNECTION_ERROR, true);
+		esb_signal_wake();
 	}
 	/* MANUAL_START drains the FIFO: only idle + locked admission permits
 	 * changing physical channel. No queued pose or OTA frame crosses it. */
@@ -4955,8 +4999,148 @@ int64_t esb_get_sync_age_ms(void)
 	return esb_get_network_clock(&clock) ? clock.sync_age_ms : -1;
 }
 
+static int64_t esb_remote_deadline_locked(void)
+{
+	uint8_t cmd = received_remote_command;
+	if ((!channel_confirmed && !channel_legacy_peer) || atomic_get(&channel_redirect_pending)
+	    || cmd == ESB_PONG_FLAG_NORMAL || remote_command_receive_time <= 0
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	    || cmd == ESB_PONG_FLAG_DATA_COLLECT_METADATA
+#endif
+	    || (remote_command_rejected && (cmd == ESB_PONG_FLAG_RESET_BAT
+	        || !esb_remote_command_supported(cmd)))) {
+		return INT64_MAX;
+	}
+	if (cmd == acked_remote_command
+	    && !(cmd == ESB_PONG_FLAG_TEST_MODE_ON && received_test_rate_tps != acked_test_rate_tps)
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	    && !(cmd == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON && received_batch_rate_hz != acked_batch_rate_hz)
+#endif
+	) {
+		return INT64_MAX;
+	}
+	bool ota = cmd >= ESB_PONG_FLAG_OTA_QUERY_INFO && cmd <= ESB_PONG_FLAG_OTA_UNSUPPRESS;
+	return remote_command_receive_time + (ota && !remote_command_rejected ? 0 : 100);
+}
+
+static void esb_remote_process(void)
+{
+	unsigned key = irq_lock();
+	if (k_uptime_get() < esb_remote_deadline_locked()) {
+		irq_unlock(key);
+		return;
+	}
+	uint8_t cmd = received_remote_command;
+	uint32_t generation = remote_command_generation;
+	executing_shutdown_generation = generation;
+	if (cmd == ESB_PONG_FLAG_TEST_MODE_ON) {
+		executing_test_rate_tps = received_test_rate_tps;
+#if CONFIG_CONNECTION_RAW_COLLECTION
+	} else if (cmd == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON) {
+		executing_batch_rate_hz = received_batch_rate_hz;
+#endif
+	} else if (cmd == ESB_PONG_FLAG_SET_CHANNEL) {
+		executing_channel_value = received_channel_value;
+	} else if (cmd == ESB_PONG_FLAG_SENS_SET) {
+		memcpy(executing_sens_cdeg, received_sens_cdeg, sizeof(executing_sens_cdeg));
+	} else if (cmd == ESB_PONG_FLAG_SENS_AUTO) {
+		executing_sens_auto_axis = received_sens_auto_axis;
+		executing_sens_auto_revolutions = received_sens_auto_revolutions;
+	}
+	irq_unlock(key);
+
+	int err = esb_remote_command_execute(cmd);
+	key = irq_lock();
+	if (generation == remote_command_generation) {
+		/* A refused collection start or TDMA off still consumes the request. */
+		bool consumed = err == 0 || (err == -EBUSY
+			&& (cmd == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON
+			    || cmd == ESB_PONG_FLAG_DATA_COLLECT_ON || cmd == ESB_PONG_FLAG_TDMA_OFF));
+		remote_command_rejected = !consumed;
+		if (!consumed) {
+			remote_command_receive_time = k_uptime_get();
+		} else {
+			acked_remote_command = cmd;
+			if (cmd == ESB_PONG_FLAG_TEST_MODE_ON) {
+				acked_test_rate_tps = executing_test_rate_tps;
+#if CONFIG_CONNECTION_RAW_COLLECTION
+			} else if (cmd == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON) {
+				acked_batch_rate_hz = executing_batch_rate_hz;
+#endif
+			}
+		}
+	}
+	irq_unlock(key);
+}
+
+static uint32_t esb_idle_wait_ms(int64_t pair_retry_at)
+{
+	unsigned key = irq_lock();
+	int64_t now = k_uptime_get();
+	int64_t due = now + 5000; /* ESB watchdog: 10 s */
+	int64_t command_at = esb_remote_deadline_locked();
+	due = MIN(due, command_at);
+	if (!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING) {
+		due = MIN(due, pair_retry_at);
+	}
+	if (ping_pending) {
+		int64_t expires = ping_send_time + get_ping_interval_ms() - 100 + 1;
+		due = MIN(due, expires);
+	}
+	bool confirm_due = pair_provisional && pair_confirm_deadline <= now;
+	if (pair_provisional && !confirm_due) {
+		due = MIN(due, pair_confirm_deadline);
+	}
+#if USER_SHUTDOWN_ENABLED
+	if (!radio_user_disabled && esb_conn_state == ESB_ST_SUSPENDED) {
+		due = MIN(due, now + 100);
+	}
+	if (esb_conn_state == ESB_ST_RECOVERING && !shutdown_requested && connection_error_start_time) {
+		int64_t timeout = connection_error_start_time + CONFIG_CONNECTION_TIMEOUT_DELAY + 1;
+		/* USB, calibration or an active radio can veto an expired timeout. */
+		due = MIN(due, timeout > now ? timeout : now + 100);
+	}
+#endif
+#if defined(CONFIG_SOC_SERIES_NRF54L)
+	if (clock_status && !IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH) && esb_conn_state != ESB_ST_PAIRING
+	    && !connection_get_data_collection()) {
+		int64_t stop = last_tx_time + ESB_CLOCK_IDLE_STOP_MS + 1;
+		due = MIN(due, stop > now ? stop : now + 100);
+	}
+#endif
+#if defined(CONFIG_CONNECTION_RELAY)
+	static bool listening;
+	static uint32_t listen_pong;
+	uint32_t age = (uint32_t)now - own_pong_time;
+	bool wake_relay = false;
+	if (!esb_presence_eligible_locked()) {
+		listening = false;
+	} else if (age < LINK_LISTEN_AFTER_MS) {
+		listening = false;
+		due = MIN(due, now + LINK_LISTEN_AFTER_MS - age);
+	} else if (!listening || listen_pong != own_pong_time) {
+		struct link_inputs in = esb_link_inputs_locked((uint32_t)now);
+		wake_relay = link_wants_presence(&in);
+		listening = wake_relay;
+		listen_pong = own_pong_time;
+	}
+#endif
+	irq_unlock(key);
+	if (confirm_due) {
+		/* The connection owner rolls back provisional pairing. */
+		connection_signal_wake();
+	}
+#if defined(CONFIG_CONNECTION_RELAY)
+	if (wake_relay) {
+		relay_wake();
+	}
+#endif
+	return due > now ? (uint32_t)(due - now) : 0;
+}
+
 static void esb_thread(void)
 {
+	int64_t pair_retry_at = 0;
 #if CONFIG_CONNECTION_OVER_HID
 	int64_t start_time = k_uptime_get();
 #endif
@@ -5001,11 +5185,18 @@ static void esb_thread(void)
 			k_mutex_unlock(&esb_radio_lock);
 		}
 #endif
-		if (!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING) {
+		if (!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING
+		    && (pairing_request || k_uptime_get() >= pair_retry_at)) {
 #if CONFIG_CONNECTION_OVER_HID
 			esb_pair(k_uptime_get() - start_time > 750);
 #else
 			esb_pair(true);
+#endif
+			pair_retry_at = k_uptime_get() + 100;
+#if CONFIG_CONNECTION_OVER_HID
+			if (k_uptime_get() <= start_time + 750) {
+				pair_retry_at = MIN(pair_retry_at, start_time + 751);
+			}
 #endif
 		}
 #if defined(CONFIG_SOC_SERIES_NRF54L)
@@ -5015,9 +5206,9 @@ static void esb_thread(void)
 		bool clock_ready = clock_status;
 		int64_t last_tx_snapshot = last_tx_time;
 		irq_unlock(key);
-		if (clock_ready && esb_conn_state != ESB_ST_PAIRING && !connection_get_data_collection() &&
-		    esb_is_idle() && last_tx_snapshot != 0 &&
-		    (k_uptime_get() - last_tx_snapshot) > ESB_CLOCK_IDLE_STOP_MS) {
+		if (clock_ready && !IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH) && esb_conn_state != ESB_ST_PAIRING
+		    && !connection_get_data_collection() && esb_is_idle()
+		    && k_uptime_get() - last_tx_snapshot > ESB_CLOCK_IDLE_STOP_MS) {
 			clocks_stop();
 		}
 #endif
@@ -5037,73 +5228,14 @@ static void esb_thread(void)
 			k_mutex_unlock(&esb_radio_lock);
 #endif
 		}
-		int64_t now_idle = k_uptime_get();
 		esb_wom_process();
-
-		bool command_pending = (channel_confirmed || channel_legacy_peer) && !atomic_get(&channel_redirect_pending)
-			&& received_remote_command != ESB_PONG_FLAG_NORMAL
-#if CONFIG_CONNECTION_RAW_COLLECTION
-			&& received_remote_command != ESB_PONG_FLAG_DATA_COLLECT_METADATA
-#endif
-			&& !(remote_command_rejected && (received_remote_command == ESB_PONG_FLAG_RESET_BAT
-				|| !esb_remote_command_supported(received_remote_command)))
-			&& remote_command_receive_time > 0;
-		if (command_pending) {
-			if (received_remote_command == ESB_PONG_FLAG_TEST_MODE_ON) {
-				command_pending = acked_remote_command != ESB_PONG_FLAG_TEST_MODE_ON
-					|| received_test_rate_tps != acked_test_rate_tps;
-#if CONFIG_CONNECTION_RAW_COLLECTION
-			} else if (received_remote_command == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON) {
-				command_pending = acked_remote_command != ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON
-					|| received_batch_rate_hz != acked_batch_rate_hz;
-#endif
-			} else {
-				command_pending = received_remote_command != acked_remote_command;
-			}
-		}
-		if (command_pending) {
-			bool is_ota_cmd = received_remote_command >= ESB_PONG_FLAG_OTA_QUERY_INFO
-				&& received_remote_command <= ESB_PONG_FLAG_OTA_UNSUPPRESS;
-			if (is_ota_cmd || now_idle - remote_command_receive_time >= 100) {
-				unsigned key = irq_lock();
-				uint8_t executing_command = received_remote_command;
-				uint32_t executing_generation = remote_command_generation;
-				executing_shutdown_generation = executing_generation;
-				if (executing_command == ESB_PONG_FLAG_TEST_MODE_ON) executing_test_rate_tps = received_test_rate_tps;
-#if CONFIG_CONNECTION_RAW_COLLECTION
-				else if (executing_command == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON) executing_batch_rate_hz = received_batch_rate_hz;
-#endif
-				else if (executing_command == ESB_PONG_FLAG_SET_CHANNEL) executing_channel_value = received_channel_value;
-				else if (executing_command == ESB_PONG_FLAG_SENS_SET) memcpy(executing_sens_cdeg, received_sens_cdeg, sizeof(executing_sens_cdeg));
-				irq_unlock(key);
-				int err = esb_remote_command_execute(executing_command);
-				key = irq_lock();
-				if (executing_generation == remote_command_generation) {
-					/* A refused collection start or TDMA off is final for this request.
-					 * The echo confirms delivery and carries the actual batch rate. */
-					bool consumed = err == 0 || (err == -EBUSY
-						&& (executing_command == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON
-						    || executing_command == ESB_PONG_FLAG_DATA_COLLECT_ON
-						    || executing_command == ESB_PONG_FLAG_TDMA_OFF));
-					remote_command_rejected = !consumed;
-					if (consumed) {
-						acked_remote_command = executing_command;
-						if (executing_command == ESB_PONG_FLAG_TEST_MODE_ON) acked_test_rate_tps = executing_test_rate_tps;
-#if CONFIG_CONNECTION_RAW_COLLECTION
-						else if (executing_command == ESB_PONG_FLAG_DATA_COLLECT_BATCH_ON) acked_batch_rate_hz = executing_batch_rate_hz;
-#endif
-					}
-				}
-				irq_unlock(key);
-			}
-		}
-
-		esb_ping_timeout(now_idle);
+		esb_remote_process();
+		esb_ping_timeout(k_uptime_get());
 
 		/* Feed watchdog at end of each loop iteration */
 		watchdog_feed(WDT_CHANNEL_ESB);
-
-		k_msleep(100);
+		uint32_t wait_ms = esb_idle_wait_ms(pair_retry_at);
+		k_sem_take(&esb_wake_sem, K_MSEC(wait_ms));
 	}
 }
 

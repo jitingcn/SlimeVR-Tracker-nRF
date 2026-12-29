@@ -146,12 +146,15 @@ static void test_private_ota_suppression(void) {
  assert(sends==3 && radio_rotations==sends && skips>0);
  assert(!ping_calls && !sleeps);
 }
-static void test_private_stationary_metadata(void) {
+static void test_private_stationary_metadata(bool resting) {
  reset(); event_due=false; sensor_ids_set=true; start_stream(120);
+ rest=resting;
+ connection_request_info_burst();
  last_mag_time=last_info_time=last_status_time=last_runtime_time=0;
  unsigned infos=0,mags=0,statuses=0,runtimes=0;
- for (unsigned i=0;controls<240;i++) {
-  assert(i<480);
+ uint32_t previous_info=0,previous_mag=0;
+ for (unsigned i=0;controls<720;i++) {
+  assert(i<1440);
   set_clock(10000000ULL+(uint32_t)(network_tick-network_origin)*1000000ULL/32768U);
   float q[]={1,0,0,0}, a[]={0,0,0};
   connection_update_sensor_data(q,a); publish_m();
@@ -159,15 +162,27 @@ static void test_private_stationary_metadata(void) {
   iteration();
   if (sends==before) continue;
   if (body_for(SUB_PACKET_INFO)) {
+   if (previous_info) {
+    unsigned earliest=infos<5 ? 141 : resting ? 4500 : 991;
+    assert(now_ms-previous_info>=earliest && now_ms-previous_info<earliest+25);
+   }
+   previous_info=now_ms;
    infos++;
    assert(body_for(SUB_PACKET_COMPACT_QUAT) && sent_len==RELAY_LAST_DIRECT_MAX);
   }
-  mags+=!!body_for(SUB_PACKET_QUAT_MAG);
+  if (body_for(SUB_PACKET_QUAT_MAG)) {
+   /* The narrow slot must send MAG instead of pose, never as early lookahead. */
+   unsigned interval=resting ? 1000 : 100;
+   if (previous_mag) assert(now_ms-previous_mag>=interval && now_ms-previous_mag<interval+25);
+   previous_mag=now_ms;
+   mags++;
+  }
   statuses+=!!body_for(SUB_PACKET_STATUS);
   runtimes+=!!body_for(SUB_PACKET_RUNTIME);
  }
- assert(infos>=19 && mags>=19 && statuses>=2 && runtimes>=2);
- assert(sends==240 && radio_rotations==sends);
+ assert(infos==(resting ? 6U : 10U) && mags>=(resting ? 6U : 55U));
+ assert(statuses>=(resting ? 2U : 6U) && runtimes>=(resting ? 2U : 6U));
+ assert(sends==720 && radio_rotations==sends);
 }
 static void test_private_fallback(void) {
  reset(); event_due=false; test_enabled=true; sensor_ids_set=true; target_tps=0;
@@ -204,9 +219,10 @@ static void test_private_fallback(void) {
 static void test_private_narrow_events(void) {
  reset(); test_enabled=true; target_tps=120; sensor_ids_set=true; start_stream(120);
  unsigned info_frame=0,mag_frame=0,events=0;
- /* INFO and mag have 100 ms periods; allow two additional pose
-  * opportunities when continuously ready events take every other slot. */
- const unsigned max_metadata_gap_frames=16;
+ connection_request_info_burst();
+ /* Continuously ready events take every other slot. Allow two extra poses. */
+ unsigned max_info_gap=22;
+ const unsigned max_mag_gap=16;
  bool last_event=false;
  for (unsigned i=0;controls<240;i++) {
   assert(i<480);
@@ -216,15 +232,18 @@ static void test_private_narrow_events(void) {
   iteration();
   if (sends==before) continue;
   assert(sends==before+1 && controls==before);
-  assert(controls-info_frame<=max_metadata_gap_frames && controls-mag_frame<=max_metadata_gap_frames);
+  assert(controls-info_frame<=max_info_gap && controls-mag_frame<=max_mag_gap);
   bool event=sent[0]==TRACKER_EVENT_ESB_TYPE;
   assert(!event || !last_event);
   last_event=event; events+=event;
-  if (body_for(SUB_PACKET_INFO)) info_frame=controls;
+  if (body_for(SUB_PACKET_INFO)) {
+   info_frame=controls;
+   if (!info_burst_remaining) max_info_gap=124;
+  }
   if (body_for(SUB_PACKET_QUAT_MAG)) mag_frame=controls;
  }
  assert(sends==240 && events==120 && completes==events && radio_rotations==sends-events);
- assert(controls-info_frame<=max_metadata_gap_frames && controls-mag_frame<=max_metadata_gap_frames);
+ assert(controls-info_frame<=max_info_gap && controls-mag_frame<=max_mag_gap);
 }
 int main(int argc,char **argv){
  assert(argc==2);struct composite_builder b;
@@ -272,7 +291,8 @@ int main(int argc,char **argv){
  }else if(!strcmp(argv[1],"private-ota")){
   test_private_ota_suppression();
  }else if(!strcmp(argv[1],"stationary-metadata")){
-  test_private_stationary_metadata();
+  test_private_stationary_metadata(false);
+  test_private_stationary_metadata(true);
  }else if(!strcmp(argv[1],"private-fallback")){
   test_private_fallback();
  }else if(!strcmp(argv[1],"private-events")){

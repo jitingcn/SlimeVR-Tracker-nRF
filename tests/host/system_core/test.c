@@ -74,7 +74,9 @@ static void k_sem_give(int *sem) { ++*sem; }
 bool led_status_faults_set(enum led_fault_kind sensor, bool system)
 { assert(locked); return true; }
 void led_status_changed(void) { assert(!locked); }
-static void connection_update_status(int value) { published = value; }
+static unsigned connection_wakes;
+static void connection_update_status(int value) { assert(locked); published = value; }
+static void connection_signal_wake(void) { assert(!locked); connection_wakes++; }
 static unsigned hour, minute, second;
 #define BUILD_YEAR 2026
 #define BUILD_MONTH 10
@@ -159,9 +161,12 @@ int main(void)
     inject_update = true;
     status_update(SYS_STATUS_SENSOR_ERROR, true, SYS_SENSOR_FAULT_MISSING, true);
     assert(published == (SYS_STATUS_SENSOR_ERROR | SYS_STATUS_USB_CONNECTED));
-    assert(published == status_state && !locked);
+    assert(published == status_state && !locked && connection_wakes == 2);
+    status_update(SYS_STATUS_SENSOR_ERROR, true, SYS_SENSOR_FAULT_OTHER, true);
+    assert(connection_wakes == 2);
     status_update(SYS_STATUS_SENSOR_ERROR, false, SYS_SENSOR_FAULT_NONE, true);
     assert(published == SYS_STATUS_USB_CONNECTED && status_sensor_fault == SYS_SENSOR_FAULT_NONE);
+    assert(connection_wakes == 3);
     puts("system core regressions passed");
     return 0;
 }

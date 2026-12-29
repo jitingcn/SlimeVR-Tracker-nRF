@@ -42,6 +42,7 @@ static bool tdma_update_config(uint8_t slot,uint8_t total,uint8_t width,uint8_t 
 }
 static void relay_reset(void){}
 static void connection_request_ping_resync(void){resync++;}
+static void connection_signal_wake(void){}
 static void atomic_set(unsigned *p,unsigned v){*p=v;}
 #include "relay_protocol.h"
 static struct relay_pong_trailer own_trailer;

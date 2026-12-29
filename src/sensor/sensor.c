@@ -692,6 +692,7 @@ static inline void sensor_rotate_sensor_vector_to_device_frame(const float *sens
  * callers invalidate the event epoch; they never reset these filters. */
 static struct sensor_rest_detector rest_detector;
 static atomic_t sensor_motion_discontinuity_pending;
+static atomic_t sensor_rest_epoch;
 static struct {
 	uint32_t epoch;
 	bool epoch_valid, initialized, resting, previous_valid, frame_invalid;
@@ -724,6 +725,12 @@ static void sensor_motion_reset(void)
 static bool sensor_motion_frame_current(uint32_t epoch)
 {
 	return !atomic_get(&main_suspended) && epoch == tracker_events_sensor_epoch();
+}
+
+bool sensor_rest_confirmed(void)
+{
+	uint32_t epoch = (uint32_t)atomic_get(&sensor_rest_epoch);
+	return epoch && atomic_get(&output_ready) && sensor_motion_frame_current(epoch);
 }
 
 static uint32_t sensor_motion_freshness_ms(float period_s)
@@ -3512,6 +3519,13 @@ static void sensor_loop_publish(sensor_loop_frame_t *frame)
 	enum sensor_rest_state rest_state = (!resting || !sensor_motion_frame_current(frame->sensor_epoch))
 		? SENSOR_REST_INACTIVE
 		: (observed ? SENSOR_REST_OBSERVED : SENSOR_REST_HELD);
+	uint32_t rest_epoch = rest_state == SENSOR_REST_INACTIVE ? 0 : frame->sensor_epoch;
+	if ((uint32_t)atomic_get(&sensor_rest_epoch) != rest_epoch) {
+		atomic_set(&sensor_rest_epoch, rest_epoch);
+		if (!rest_epoch) {
+			connection_signal_wake();
+		}
+	}
 	resting = rest_state == SENSOR_REST_OBSERVED;
 #if CONFIG_SENSOR_TCAL_HEATED
 	sensor_tcal_heated_update_state(rest_state);

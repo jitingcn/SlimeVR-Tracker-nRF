@@ -36,6 +36,8 @@ static unsigned control_window_fail[6], control_open_late, control_open_lag_max;
 static unsigned control_crc_fail,control_missed,control_open_hist[16][2];
 static unsigned control_no_address,control_address_timeout,radio_channel;
 static unsigned depth,claimed,prepared,started,stopped,clock_users,attempts,capture_window_active;
+static unsigned capture_rx_acquired;
+static void atomic_set(unsigned *target, unsigned value) { assert(depth); *target = value; }
 static unsigned tick=96,busy_attempts,delay_calls;
 static bool clock_fail,init_fail,wait_fail,network_fail,timeout,take_fail,stamp_fail,reject,completed_late,edge_wait_fail,prepare_irq,setup_work;
 struct relay_rx_frame { uint8_t data[72];uint32_t end_kernel_ticks;};
@@ -101,6 +103,7 @@ int main(int argc,char **argv){
  bool result=esb_relay_control_window(100);
  assert(result==!(early||timeout||take_fail||stamp_fail||reject));
  assert(!depth && !claimed && !clock_users && !capture_window_active);
+ assert(capture_rx_acquired == (!early || edge_wait_fail));
  /* A corrupt, unstamped or ordinary frame re-arms RX once. */
  unsigned rearms=(take_fail||stamp_fail||ordinary)?1:0;
  assert(started==(early?0:1+rearms) && stopped==prepared);

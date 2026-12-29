@@ -86,6 +86,10 @@ static int power_init_event;
 static int64_t clock_ms, attempts_at[128];
 static unsigned attempts, voltage_updates, soc_updates, shutdowns, watchdogs, waits;
 static bool input_charging, input_charged, input_pmic, input_dock, status_plugged;
+static bool test_active, heater_busy;
+static bool test_mode_get(void) { return test_active; }
+static bool sensor_tcal_heated_busy(void) { return heater_busy; }
+static int last_wait_ms;
 static bool reported_charged, reported_plugged;
 static unsigned boot_shutdowns;
 static bool booting_from_shutdown;
@@ -376,6 +380,9 @@ static bool sys_system_reboot(void)
 }
 /* The live serializer, not a battery-flag echo, supplies these wire bytes. */
 static uint8_t batt, batt_v;
+static volatile uint32_t battery_generation;
+static void connection_signal_wake(void) { assert(!irq_depth); }
+#define CLAMP(x, lo, hi) ((x) > (hi) ? (hi) : MAX(x, lo))
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 static void sys_poweroff(void)
 {
@@ -390,9 +397,12 @@ static void sys_poweroff(void)
 static void watchdog_feed(int channel) { ++watchdogs; }
 static int k_sem_take(int *sem, int timeout)
 {
-    (void)sem;
+    assert(sem == &power_wake_sem);
     assert(timeout >= 1 && timeout <= 500);
+    last_wait_ms = timeout;
     ++waits;
+    if (!*sem) return -EAGAIN;
+    *sem = 0;
     return 0;
 }
 #include "production.inc"
@@ -404,6 +414,58 @@ static void tick(int64_t time)
     assert(watchdogs == waits);
     reported_plugged = batt_v >= 186; /* Actual wire charging-voltage threshold. */
     reported_charged = batt == 255;
+}
+static void warm_up(void)
+{
+    for (int i = 0; i < 20; ++i) {
+        tick(i * 500);
+        assert(attempts == (unsigned)i + 1);
+    }
+    assert(samples == 20 && voltage_updates == 20 && last_wait_ms == 500);
+}
+static void expect_sample(int64_t time)
+{
+    unsigned before = attempts;
+    tick(time);
+    assert(attempts == before + 1 && attempts_at[before] == time);
+}
+static void adaptive_cadence(void)
+{
+    warm_up();
+    unsigned updates = soc_updates;
+    for (int t = 10000; t < 14000; t += 500) {
+        tick(t);
+        assert(last_wait_ms == 500);
+    }
+    assert(attempts == (TEST_PMIC ? 28 : 20));
+    assert(voltage_updates == attempts && soc_updates == updates + (TEST_PMIC ? 8 : 0));
+    tick(13999);
+    assert(last_wait_ms == 1);
+    tick(14000);
+    assert(attempts == (TEST_PMIC ? 29 : 21) && attempts_at[attempts - 1] == 14000);
+    unsigned before = attempts;
+    power_wake_sem = 1;
+    tick(14100);
+    assert(attempts == before);
+    expect_sample(14101);
+    test_active = true;
+    expect_sample(14200);
+    before = attempts;
+    tick(14699);
+    assert(attempts == before);
+    expect_sample(14700);
+    test_active = false;
+    expect_sample(14800);
+    input_dock = true;
+    expect_sample(14900);
+    assert(shutdowns == 1);
+    input_dock = false;
+    expect_sample(15000);
+    NRF_POWER->USBREGSTATUS = 1;
+    expect_sample(15100);
+    assert(last_wait_ms == 100);
+    expect_sample(15600);
+    assert(reported_plugged);
 }
 static void feed(int16_t soc)
 {
@@ -736,6 +798,19 @@ static bool stat_scenario(const char *scenario)
         assert(!charging && charged && !charger_stat_sense_armed && !stat_locked);
         /* A failed ordinary sample never freezes acquisition before the
          * irreversible sleep gate (including an aborted WOM proposal). */
+    } else if (!strcmp(scenario, "stat_adaptive")) {
+        warm_up();
+        test_active = true;
+        expect_sample(9600);
+        assert(last_wait_ms == 400);
+        test_active = false;
+        expect_sample(9700);
+        assert(last_wait_ms == 300);
+        stat_mode = 0;
+        expect_sample(10000);
+        assert(last_wait_ms == 100);
+        expect_sample(10500);
+        expect_feedback(LED_POWER_CHARGING, false);
     } else if (!strcmp(scenario, "stat_owner")) {
         NRF_POWER->USBREGSTATUS = 1;
         for (int mode = 0; mode <= 2; ++mode) {
@@ -847,6 +922,81 @@ int main(int argc, char **argv)
 #if CHARGER_STAT_EXISTS
     if (stat_scenario(scenario)) return 0;
 #endif
+    if (!strcmp(scenario, "adaptive")) {
+        adaptive_cadence();
+        return 0;
+    }
+    if (!strcmp(scenario, "heater_edges")) {
+        warm_up();
+        heater_busy = true;
+        tick(9600); tick(10100);
+        assert(attempts == 22);
+        heater_busy = false;
+        tick(10200); tick(10700);
+        assert(attempts == 23);
+        raw_plug_level = 0;
+        tick(10800);
+        assert(attempts == 24 && last_wait_ms == 100);
+        raw_plug_level = 1;
+        tick(10900);
+        assert(attempts == 25);
+        return 0;
+    }
+    if (!strcmp(scenario, "adaptive_errors")) {
+        warm_up();
+        gpio_error = -EAGAIN;
+        tick(9600); tick(10099);
+        assert(attempts == 21);
+        tick(10100);
+        assert(attempts == 22);
+        gpio_error = 0;
+        tick(10200);
+        assert(attempts == 23);
+        input_soc = -EIO;
+        tick(14700); tick(15199);
+        assert(attempts == 24 && samples == 20);
+        input_soc = 5000; input_mv = 1000;
+        tick(15200);
+        assert(attempts == 25);
+        input_mv = 6100;
+        tick(15700);
+        assert(attempts == 26);
+        input_mv = 3800;
+        tick(16200); tick(16700);
+        assert(attempts == 27);
+        return 0;
+    }
+    if (!strcmp(scenario, "adaptive_jump")) {
+        warm_up();
+        input_soc = 7000;
+        tick(14000); tick(14499);
+        assert(attempts == 21 && power_battery_average_pptt() == 5000);
+        tick(14500); tick(15000);
+        assert(attempts == 23 && samples == 3 && power_battery_average_pptt() == 7000);
+        return 0;
+    }
+    if (!strcmp(scenario, "adaptive_low")) {
+        input_soc = 900;
+        warm_up();
+        tick(10000);
+        assert(attempts == 21 && led_test_low);
+        return 0;
+    }
+    if (!strcmp(scenario, "adaptive_plug")) {
+        warm_up();
+        input_charging = true;
+        tick(9600); tick(10100);
+        assert(attempts == 22 && reported_plugged);
+        input_charging = false; input_charged = true;
+        tick(10200);
+        assert(attempts == 23 && reported_charged);
+        for (int t = 10700; t <= 23200; t += 500) tick(t);
+        assert(samples == 20 && attempts == 49);
+        input_charged = false;
+        tick(23300); tick(23800);
+        assert(attempts == 51 && !reported_plugged && samples == 0);
+        return 0;
+    }
     if (!strcmp(scenario, "poweroff")) {
         sys_enter_poweroff();
         assert(physical_offs == 1 && !irq_depth);
@@ -1139,7 +1289,7 @@ int main(int argc, char **argv)
         tick(0);
         input_dock = true; tick(100);
         assert(shutdowns == 1);
-        assert(attempts == 1);
+        assert(attempts == 2);
         assert(watchdogs == 2);
     } else if (!strcmp(scenario, "sub_percent")) {
         input_soc = 50; input_mv = 3220;
@@ -1152,8 +1302,10 @@ int main(int argc, char **argv)
         assert(power_battery_average_pptt() == 0);
         assert(shutdowns == 0);
         tick(600);
-        assert(shutdowns == 1);
-        assert(attempts == 2);
+        assert(shutdowns == 1 && soc_updates == 1);
+        assert(attempts == 2 && last_wait_ms == 400);
+        expect_sample(1000);
+        assert(shutdowns == 2);
     } else if (!strcmp(scenario, "debounce")) {
         tick(0);
         input_charging = true; tick(TEST_PMIC ? 500 : 100);

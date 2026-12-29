@@ -111,13 +111,25 @@ static uint64_t test_wake_delay_us, test_delay_us, observed_wait_us;
 static bool esb_ready(void) { return radio_ready; }
 static void relay_wake(void) {}
 bool tdma_is_enabled(void);
-static bool esb_ota_is_active(void) { return false; }
+static bool resting_sensor, mag_cal, ota, suppressed, unhealthy, raw, batch;
+static uint32_t battery_generation, status_generation, battery_accepted, status_accepted;
+static bool sensor_rest_confirmed(void) { return resting_sensor; }
+static bool sensor_manual_mag_collecting(void) { return mag_cal; }
+static bool connection_get_ota_suppressed(void) { return suppressed; }
+static bool esb_ota_is_active(void) { return ota; }
+#include "connection/link_supervision.h"
+static enum link_state esb_link_state(void) { return unhealthy ? LINK_DEGRADED : LINK_HEALTHY; }
+static bool tcal, heated;
+static bool sensor_tcal_get_auto_calibration(void) { return tcal; }
+static bool sensor_tcal_heated_busy(void) { return heated; }
 #define SYS_STATUS_CONNECTION_ERROR 1
-static bool get_status(int status) { (void)status; return false; }
+#define SYS_STATUS_CALIBRATION_RUNNING 32
+static int status_bits;
+static bool get_status(int status) { return status_bits & status; }
 static uint32_t tracker_events_deadline(uint32_t now) { return event_pending ? now : UINT32_MAX; }
 static bool test_mode_get(void) { return test_enabled; }
-static bool connection_get_data_collection(void) { return false; }
-static bool connection_get_data_collection_batch(void) { return false; }
+static bool connection_get_data_collection(void) { return raw; }
+static bool connection_get_data_collection_batch(void) { return batch; }
 static bool sensor_data_snapshot_m_pending(const int *unused) { (void)unused; return m_pending; }
 /* The modeled kernel uses microsecond ticks; the network conversion is real. */
 static uint64_t k_ticks_to_us_near64(uint64_t ticks) { return ticks; }
@@ -165,10 +177,10 @@ static bool tdma_config_get(uint8_t *slot, uint8_t *width, uint16_t *frame) {
 ''']
 parts += [function(capture, name) for name in
           ("metric_index", "duration_bucket", "phase_bucket", "radio_capture_process")]
-parts += [connection[connection.index("#define INFO_INTERVAL_MS"):connection.index("\nstatic int64_t last_info_time")]]
+parts += [connection[connection.index("#define INFO_INTERVAL_MS"):connection.index("#define COMPOSITE_LOOKAHEAD_MS")]]
 parts += [function(connection, name) for name in ("connection_pose_paced", "connection_next_deadline_ms", "connection_idle_wait")]
-start = connection.index("#if CONFIG_SENSOR_USE_MAGNETOMETER\n\t\tbool mag_due =")
-end = connection.index("\n\n", start)
+start = connection.index("\t\tbool resting = !pose_paced")
+end = connection.index("\t\tif (quat_ready || info_due", start)
 parts += ["static unsigned due_mask(int64_t now) {\n bool pose_paced = connection_pose_paced();\n" + connection[start:end] + "\nreturn mag_due | (info_due << 1) | (status_due << 2) | (runtime_due << 3);\n}"]
 parts += [r'''
 static void deadlines(void) {
@@ -232,6 +244,49 @@ static void deadlines(void) {
     event_pending = false;
     connection_idle_wait(2005);
     assert(observed_wait_us > 0);
+    resting_sensor = sensor_ids_set = m_pending = true;
+    last_mag_time = 4900;
+    last_status_time = last_runtime_time = last_info_time = 1000;
+    assert(connection_next_deadline_ms(5000) == 5900 && !due_mask(5000));
+    assert(!due_mask(5899) && due_mask(5900) == 1);
+    m_pending = false;
+    assert(connection_next_deadline_ms(5500) == 6000 && !due_mask(5999));
+    assert(due_mask(6000) == 14);
+    battery_generation++;
+    assert(connection_next_deadline_ms(5500) <= 5500 && due_mask(5500) == 2);
+    connection_request_info_burst();
+    last_info_time = 5500;
+    assert(connection_next_deadline_ms(5500) == 5650 && !due_mask(5649) && due_mask(5650) == 2);
+    status_generation++;
+    assert(connection_next_deadline_ms(5500) <= 5500 && due_mask(5500) == 4);
+    info_burst_remaining = 0;
+    battery_accepted = battery_generation;
+    status_accepted = status_generation;
+    last_info_time = last_status_time = last_runtime_time = 4900;
+    m_pending = true;
+    bool *blockers[] = {&mag_cal, &ota, &suppressed, &unhealthy, &tcal, &heated};
+    for (unsigned i=0; i<sizeof(blockers)/sizeof(*blockers); ++i) {
+        *blockers[i] = true;
+        assert(connection_next_deadline_ms(4999) == 5000 && due_mask(5000) == 1);
+        assert(due_mask(5900) == 15);
+        *blockers[i] = false;
+    }
+    status_bits = SYS_STATUS_CONNECTION_ERROR;
+    assert(due_mask(5000) == 1);
+    status_bits = SYS_STATUS_CALIBRATION_RUNNING;
+    assert(due_mask(5000) == 1);
+    status_bits = 0;
+    radio_ready = false;
+    assert(due_mask(5000) == 1);
+    radio_ready = true;
+    assert(!due_mask(5000));
+    bool *paced_modes[] = {&raw, &batch, &test_enabled};
+    test_delay_us = 3000;
+    for (unsigned i=0; i<sizeof(paced_modes)/sizeof(*paced_modes); ++i) {
+        *paced_modes[i] = true;
+        assert(!due_mask(9999) && connection_next_deadline_ms(6000) == 6003);
+        *paced_modes[i] = false;
+    }
     puts("PASS low-frequency exact boundaries and target-rate isolation");
 }
 static uint64_t set_ping_before(uint32_t excess) {
@@ -584,6 +639,8 @@ with tempfile.TemporaryDirectory(prefix="slimenrf-deadline-smoke-") as directory
         "-g", "-O1", "-fsanitize=address,undefined", "-fno-omit-frame-pointer",
         "-fno-pie", "-no-pie",
         "-DCONFIG_CONNECTION_TDMA=1", "-DCONFIG_TDMA_DIAGNOSTICS=1", "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
+        "-DCONFIG_SENSOR_USE_TCAL=1", "-DCONFIG_SENSOR_TCAL_HEATED=1",
+        "-I", str(root / "src"),
         str(source), "-o", str(binary)], check=True)
     for selected in (["deadlines", "ping", "data-ping", "stall", "rollover", "capture"] if case == "all" else [case]):
         subprocess.run([str(binary), selected], check=True)

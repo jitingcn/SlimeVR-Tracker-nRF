@@ -17,7 +17,7 @@ SOURCE = Path(os.environ.get("RADIO_SOURCE_ROOT", SRC))
 
 
 def function(source, name):
-    return block(source, rf"^(?:static )?(?:bool|int|void|uint8_t|uint16_t|uint32_t) {re.escape(name)}\([^;]*?\)\n\{{")
+    return block(source, rf"^(?:static )?(?:bool|int|void|uint8_t|uint16_t|uint32_t|int64_t) {re.escape(name)}\([^;]*?\)\n\{{")
 
 esb = (SOURCE / "connection/esb.c").read_text()
 connection = (SOURCE / "connection/connection.c").read_text()
@@ -107,6 +107,10 @@ tx_failures += "\n" + handler[start:switch]
 tx_failures += "\nstatic void host_tx_event(struct esb_evt const *event) {\n"
 tx_failures += handler[switch:end] + "\n}\n}\n"
 commands = [constants, block(esb, r"^struct esb_remote_cmd \{", True)]
+commands.extend(re.findall(r"^static (?:uint8_t executing_sens_auto_axis|uint16_t executing_sens_auto_revolutions);", esb, re.MULTILINE))
+commands.append(re.search(r"^#define ESB_CLOCK_IDLE_STOP_MS .*$", esb, re.MULTILINE)[0])
+commands.append(function(esb, "esb_signal_wake"))
+commands.append("#if defined(CONFIG_CONNECTION_RELAY)\n" + function(esb, "esb_presence_eligible_locked") + "\n#endif")
 commands.extend(re.findall(r"^static (?:bool remote_command_rejected|uint32_t remote_command_generation);", esb, re.MULTILINE))
 commands.extend(re.findall(r"^static uint32_t (?:executing_shutdown_generation|shutdown_feedback_generation, shutdown_feedback_request|shutdown_accepted_event, shutdown_terminal_event);", esb, re.MULTILINE))
 commands.append(wom_state)
@@ -117,7 +121,8 @@ for name in ("esb_wom_reset", "esb_wom_receive", "esb_wom_process",
 registry = block(esb, r"^static const struct esb_remote_cmd esb_remote_cmds\[\] = \{", True)
 actual_handlers = ("esb_remote_cmd_shutdown", "esb_remote_cmd_data_collect_refuse_private",
                    "esb_remote_cmd_data_collect_on", "esb_remote_cmd_data_collect_batch_on", "esb_remote_cmd_data_collect_batch_off", "esb_remote_cmd_tcal_heated_start", "esb_remote_cmd_set_channel", "esb_remote_cmd_ota_query_info", "esb_remote_cmd_ota_abort", "esb_remote_cmd_ota_suppress")
-actual_handlers += ("esb_remote_cmd_reset_bat", "esb_remote_cmd_tdma_on", "esb_remote_cmd_tdma_off")
+actual_handlers += ("esb_remote_cmd_reset_bat", "esb_remote_cmd_tdma_on", "esb_remote_cmd_tdma_off",
+                    "esb_remote_cmd_sens_auto")
 for name in actual_handlers:
     commands.append(function(esb, name))
 for name in sorted(set(re.findall(r", (esb_remote_cmd_\w+)\}", registry)) - set(actual_handlers)):
@@ -125,7 +130,8 @@ for name in sorted(set(re.findall(r", (esb_remote_cmd_\w+)\}", registry)) - set(
 commands.append(function((SRC / "system/system.c").read_text(), "sys_command_shutdown"))
 commands.insert(0, function((SRC / "system/system.c").read_text(), "sys_command_shutdown_request"))
 commands += [registry, function(esb, "esb_remote_command_execute"),
-             function(esb, "esb_ping_timeout"), function(esb, "esb_thread")]
+             function(esb, "esb_ping_timeout"), function(esb, "esb_remote_deadline_locked"),
+             function(esb, "esb_remote_process"), function(esb, "esb_idle_wait_ms"), function(esb, "esb_thread")]
 # Exercise the production control-admission tail after PONG validation.
 start = pong.index("\t\tif (pong_flags == ESB_PONG_FLAG_WOM_CONTROL)")
 end = pong.rindex("\n\t}")
@@ -220,11 +226,13 @@ owner = function(esb, "esb_thread")
 restore_start = owner.index("\tk_mutex_lock(&esb_radio_lock")
 restore_end = owner.index("\n\tif (IS_ENABLED(CONFIG_CLOCK_USE_LF_SYNTH)", restore_start)
 pair_poll = block(owner, r"^\t\tif \(esb_conn_state == ESB_ST_SUSPENDED\) \{")
-pair_poll += "\n" + block(owner, r"^\t\tif \(!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING\) \{")
+pair_poll += "\n" + block(owner, r"^\t\tif \(!radio_user_disabled && esb_conn_state == ESB_ST_PAIRING\s+&& [^{]+\{")
 loss_poll = block(owner, r"^\t\tif \(ping_failures >= TX_ERROR_THRESHOLD && !test_mode_get\(\)\) \{")
 channels += "\n#if CONFIG_CONNECTION_OVER_HID\n"
+channels += "static int64_t esb_remote_deadline_locked(void) { return INT64_MAX; }\n"
+channels += function(esb, "esb_idle_wait_ms") + "\n"
 channels += "static void restore_pair(void) {\n" + owner[restore_start:restore_end] + "}\n"
-channels += "static void poll_pair(int64_t start_time) {\n" + pair_poll + "\n}\n"
+channels += "static void poll_pair(int64_t start_time) {\nint64_t pair_retry_at = 0;\n" + pair_poll + "\n}\n"
 channels += "static void poll_loss(void) {\n" + loss_poll + "\n}\n#endif\n"
 channels += "\n" + function(esb, "esb_led_connection_facts")
 channels += "\nstatic void host_receiver_restart_body(unsigned *detections, unsigned *continued) {\n"

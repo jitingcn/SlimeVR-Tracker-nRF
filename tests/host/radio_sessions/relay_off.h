@@ -6,6 +6,10 @@
 #define RADIO_SESSIONS_RELAY_OFF_H
 #include "../../../src/connection/relay.h"
 #include "../../../src/connection/link_supervision.h"
+#ifndef HOST_ESB_OWNER
+static bool esb_wake_pending;
+static inline void esb_signal_wake(void) { esb_wake_pending = true; }
+#endif
 #ifndef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #endif

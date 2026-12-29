@@ -211,8 +211,7 @@ static void tdma_promote_staged(void)
 		uint32_t active = (uint32_t)atomic_get(&tdma_cfg_pack);
 		bool was_profile = (active & TDMA_PROFILE_BIT) != 0;
 		bool unassigned = (staged & TDMA_STAGED_UNASSIGNED) != 0;
-		bool next_profile = !unassigned && (staged & TDMA_PROFILE_BIT) != 0;
-		wake_relay = was_profile != next_profile || unassigned;
+		wake_relay = true;
 		/* Every activation begins a new geometry timeline. The control frame supplies the
 		 * authoritative frame number and two announced future starts. */
 		tdma_profile_origin = (uint32_t)atomic_get(&tdma_staged_activation);
@@ -1107,6 +1106,7 @@ void tdma_set_enabled(bool enabled)
 	}
 	irq_unlock(key);
 	if (prev != enabled) {
+		relay_wake();
 		LOG_INF("TDMA %s at runtime", enabled ? "enabled" : "disabled");
 	}
 #else
@@ -1248,8 +1248,9 @@ bool tdma_update_config(uint8_t slot_index, uint8_t total_slots, uint8_t slot_ti
 	/* The legacy tuple cannot supersede a profile-1 join announcement,
 	 * even when both describe the same epoch. */
 	uint32_t staged = (uint32_t)atomic_get(&tdma_staged_pack);
-	if ((staged & TDMA_STAGED_BIT) && !(staged & TDMA_PROFILE_BIT)
-	    && TDMA_UNPACK_EPOCH(staged) == epoch) {
+	bool clear_stage = (staged & TDMA_STAGED_BIT) && !(staged & TDMA_PROFILE_BIT)
+		&& TDMA_UNPACK_EPOCH(staged) == epoch;
+	if (clear_stage) {
 		atomic_set(&tdma_staged_pack, 0);
 	}
 
@@ -1257,6 +1258,9 @@ bool tdma_update_config(uint8_t slot_index, uint8_t total_slots, uint8_t slot_ti
 		tdma_reset_admission_locked();
 	}
 	irq_unlock(key);
+	if (old != next || clear_stage) {
+		relay_wake();
+	}
 	if (newly_enabled) {
 		LOG_INF("TDMA auto-enabled by receiver config");
 	}
@@ -1310,8 +1314,9 @@ bool tdma_stage_config(uint8_t slot_index, uint8_t total_slots, uint8_t slot_tic
 		irq_unlock(key);
 		return true;
 	}
-	if ((uint32_t)atomic_get(&tdma_staged_pack) != pack
-	    || (uint32_t)atomic_get(&tdma_staged_activation) != activation_ticks) {
+	bool changed = (uint32_t)atomic_get(&tdma_staged_pack) != pack
+		|| (uint32_t)atomic_get(&tdma_staged_activation) != activation_ticks;
+	if (changed) {
 		if (profile) {
 			tdma_staged_geometry = decoded;
 		}
@@ -1320,6 +1325,9 @@ bool tdma_stage_config(uint8_t slot_index, uint8_t total_slots, uint8_t slot_tic
 		atomic_set(&tdma_staged_pack, (atomic_val_t)pack);
 	}
 	irq_unlock(key);
+	if (changed) {
+		relay_wake();
+	}
 #else
 	ARG_UNUSED(epoch);
 	ARG_UNUSED(activation_ticks);
@@ -1329,7 +1337,14 @@ bool tdma_stage_config(uint8_t slot_index, uint8_t total_slots, uint8_t slot_tic
 
 void tdma_stage_clear(void)
 {
-	atomic_set(&tdma_staged_pack, 0);
+	if (atomic_set(&tdma_staged_pack, 0)) {
+		relay_wake();
+	}
+}
+
+bool tdma_layout_staged(void)
+{
+	return (atomic_get(&tdma_staged_pack) & TDMA_STAGED_BIT) != 0;
 }
 
 bool tdma_layout_withdrawn(void)

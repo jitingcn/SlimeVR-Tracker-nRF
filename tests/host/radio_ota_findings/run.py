@@ -28,6 +28,7 @@ parts = [block(esb, r"^static struct \{(?=\n\tuint16_t minutes, token;)") + " wo
          function(esb, "esb_presence_reset"),
          function(esb, "esb_deinitialize"), function(esb, "esb_initialize"),
          function(connection, "connection_pose_paced"),
+         connection[connection.index("#define INFO_INTERVAL_MS"):connection.index("#define COMPOSITE_LOOKAHEAD_MS")],
          function(connection, "connection_next_deadline_ms"),
          function(connection, "connection_idle_wait"),
          block(header, r"^struct bootloader_settings \{") + ";",

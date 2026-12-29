@@ -120,7 +120,8 @@ parts.append("#if CONFIG_CONNECTION_RAW_COLLECTION\n" + connection[raw_start:raw
              "\n#endif")
 thread = function(connection, "connection_thread")
 loop = thread[thread.index("\twhile (1) {"):thread.index("\t\tesb_process_ota_rx_queue();")]
-parts.append("static void connection_no_transport_iteration(void) {\n\tbool stream_clock_held = false;\n" +
+locals_source = thread[thread.index("\tbool stream_clock_held"):thread.index("\t/* Register connection thread")]
+parts.append("static void connection_no_transport_iteration(void) {\n" + locals_source + "\t(void)prev_profile;\n" +
              loop.replace("while (1)", "for (int step = 0; step < 1; step++)", 1) +
              "\n(void)now;\nassert(!\"no-transport fixture unexpectedly admitted transport\");\n}\n}")
 # Exercise the actual power-loop dispatch, including its completion semantics.

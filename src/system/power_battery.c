@@ -8,8 +8,7 @@
 
 #include "power_battery.h"
 
-/* Keep 2.5 s initial fill (5 x 500 ms), then grow to 20 samples (10 s)
- * covering two 5 s test-mode LED breathe cycles with middle-16 averaging. */
+/* At test-mode cadence the window covers two 5 s LED breathe cycles. */
 #define BATTERY_SAMPLES 20
 #define BATTERY_MIN_SAMPLES 5
 #define BATTERY_PLUG_DEBOUNCE_MS 500
@@ -214,6 +213,11 @@ int16_t power_battery_calibrated_pptt(void)
 bool power_battery_is_low(void)
 {
 	return battery_low;
+}
+
+bool power_battery_filter_stable(void)
+{
+	return samples >= BATTERY_SAMPLES && pending_jump_pptt < 0 && !battery_low;
 }
 
 static void refresh_battery_low(bool battery_available)

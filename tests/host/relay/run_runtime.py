@@ -29,6 +29,7 @@ static void test_store(uint8_t child, const struct relay_rx_frame *f, uint8_t ep
 PREFIX = r'''
 #include <assert.h>
 #include <errno.h>
+#include <setjmp.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -46,13 +47,14 @@ uint8_t raw_ota_scratch_owner;
 #define RELAY_THREAD_PRIORITY 3
 #define K_THREAD_DEFINE(...)
 #define K_SEM_DEFINE(n,a,b) int n
+#define K_FOREVER (-1)
 #define K_MSEC(x) (x)
 #define K_USEC(x) (x)
 static uint32_t now_ticks;
 static int64_t now_ms;
 static struct tdma_layout test_layout;
 static enum link_state test_link = LINK_HEALTHY;
-static bool layout_failed;
+static bool layout_failed, staged, wants_presence;
 static bool radio_owned, radio_busy, capture_available;
 static int hf_refs, coarse_waits_with_hf;
 static uint32_t next_ping, hf_acquire_tick, busy_until;
@@ -64,19 +66,20 @@ static unsigned irq_lock(void) { if(irq_hook){void (*hook)(void)=irq_hook;irq_ho
 static void irq_unlock(unsigned k) { assert(irq_depth==k+1); irq_depth=k; }
 static int64_t k_uptime_get(void) { return now_ms; }
 static void k_sem_give(int *s) { *s = 1; }
-static int k_sem_take(int *s, int delay) { (void)s; (void)delay; return 0; }
+static int k_sem_take(int *s, int delay);
 static void k_msleep(unsigned n) { now_ms += n; }
 static void k_sem_reset(int *s) { *s=0; }
 static void k_busy_wait(unsigned n) { (void)n; now_ticks++; }
 static int printk(const char *f, ...) { (void)f; return 0; }
 static enum link_state esb_link_state(void) { return test_link; }
-static bool esb_link_wants_presence(void) { return false; }
+static bool esb_link_wants_presence(void) { return wants_presence; }
 static bool esb_receiver_relay_aware(void) { return true; }
 #ifndef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #endif
 #define ARRAY_SIZE(a) (sizeof(a) / sizeof((a)[0]))
 uint8_t tdma_profile_get(void) { return test_layout.profile; }
+bool tdma_layout_staged(void) { return staged; }
 bool tdma_layout_get(struct tdma_layout *l) { if(layout_failed) return false; *l = test_layout; return true; }
 bool tdma_window_quiet(uint32_t start,uint32_t width) { (void)start; (void)width; return false; }
 bool tdma_network_now(uint32_t *n) { *n = now_ticks; return true; }
@@ -138,6 +141,7 @@ CASES = r'''
 static void reset(void) {
     relay_clock(false); relay_reset(); memset(&stats, 0, sizeof(stats));
     now_ticks = 130; now_ms = 1000; test_link = LINK_HEALTHY;
+    poll_count = 0;
     radio_busy = radio_owned = false; capture_available = true;
     hf_refs = coarse_waits_with_hf = 0; busy_until=0;
     test_layout = (struct tdma_layout){.slot_index=0,.total_slots=2,.slot_ticks=64,.frame_ticks=128,.epoch=7};
@@ -146,6 +150,60 @@ static void reset(void) {
 }
 
 
+
+static jmp_buf worker_done;
+static unsigned waits;
+static int k_sem_take(int *s, int delay) {
+    assert(s == &relay_wake_sem && !hf_refs && !radio_owned && !irq_depth);
+    switch (waits++) {
+    case 0:
+        assert(delay == K_FOREVER && !*s);
+        staged = true;
+        relay_wake();
+        break;
+    case 1:
+        assert(delay == 100);
+        staged = false;
+        test_layout.profile = 1;
+        relay_wake();
+        break;
+    case 2:
+        assert(delay == 100 && !stats.presence_windows);
+        test_layout.profile = 0;
+        relay_reset();
+        break;
+    case 3:
+        assert(delay == K_FOREVER);
+        wants_presence = true;
+        relay_wake();
+        break;
+    case 4:
+        assert(delay == RELAY_PRESENCE_INTERVAL_MS && stats.presence_rx == 1);
+        wants_presence = false;
+        layout_failed = true;
+        relay_reset();
+        break;
+    case 5:
+        assert(delay == K_FOREVER && !*s);
+        longjmp(worker_done, 1);
+    default:
+        assert(false);
+    }
+    assert(*s);
+    *s = 0;
+    return 0;
+}
+
+static void worker_waits(void) {
+    reset();
+    k_sem_reset(&relay_wake_sem);
+    next_ping = 21000;
+    relay_clock(true);
+    if (!setjmp(worker_done)) relay_thread();
+    assert(waits == 6);
+    layout_failed = false;
+    puts("PASS runtime: relay releases HFCLK and blocks until layout, presence or reset");
+}
 
 static void presence_clock(void) {
     reset(); now_ticks=1000; next_ping=21000;
@@ -514,7 +572,7 @@ int main(int argc,char **argv) {
     if(argc==1 || !strcmp(argv[1],"learned")) {failed_store(); learned_reports();}
     if(argc==1 || !strcmp(argv[1],"maintenance")) maintenance();
     if(argc==1 || !strcmp(argv[1],"fast")) {fast_cache(); final_cache_gap();}
-    if(argc==1 || !strcmp(argv[1],"clock")) presence_clock();
+    if(argc==1 || !strcmp(argv[1],"clock")) {presence_clock(); worker_waits();}
     assert(irq_depth==0);
     return 0;
 }
