@@ -82,8 +82,7 @@ static int esb_write(uint8_t *data, bool noack, size_t size);
 static float accel_actual_time = 0.02f, mag_actual_time = 0.04f;
 static float gyro_actual_range = 2000, accel_actual_range = 16;
 static uint8_t gyro_oversample_n = 1;
-static int sensor_imu_id = 7, sensor_mag_id = 3;
-static bool mag_available = true, mag_enabled = true;
+static bool mag_enabled = true;
 #include "raw.inc"
 
 #if CONFIG_SENSOR_USE_TCAL

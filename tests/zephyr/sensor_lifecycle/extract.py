@@ -24,10 +24,19 @@ twim_data = extract_from_files(twim, r'^struct i2c_nrfx_twim_data\s*\{', semicol
     '#include "sensor/scan_table.h"\n\n'
     + pieces(scan, ['scan_i2c_pre_addr', 'scan_i2c_probe_reg', 'sensor_scan_i2c'])
 )
-(dest / 'lifecycle_funcs.inc').write_text(pieces(sensor, [
+binding = r'^struct sensor_binding\s*\{'
+if sensor.has(binding):
+    devices = extract_from_files(sensor, binding, semicolon=True) + '\n'
+    devices += 'static struct sensor_binding binding;\n#define HAS_SENSOR_BINDING 1\n'
+    scan_helpers = ['sensor_bind_devices', 'sensor_scan_reset_hints']
+else:
+    devices = 'static const sensor_imu_t *sensor_imu;\nstatic int sensor_imu_id;\n'
+    scan_helpers = []
+
+(dest / 'lifecycle_funcs.inc').write_text(devices + pieces(sensor, [
     'sensor_life_mark_idle', 'sensor_life_mark_busy', 'sensor_lifecycle_lock_take', 'sensor_activity_quiesce',
     'sensor_output_ready',
-    'sensor_loop_enter', 'sensor_loop_leave', 'sensor_scan_imu_once', 'sensor_scan',
+    'sensor_loop_enter', 'sensor_loop_leave', 'sensor_scan_imu_once', 'sensor_scan', *scan_helpers,
     'sensor_scan_thread', 'main_imu_suspend', 'main_imu_resume',
     'sensor_request_scan_locked', 'sensor_request_scan', 'sensor_transfer_suspension_to_power',
     'sensor_release_failed_restart',

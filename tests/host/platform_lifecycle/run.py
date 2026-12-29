@@ -64,6 +64,7 @@ for path, names in (
             continue
         parts.append(function(source, name))
 sensor = sensor_sources(SRC.parent)
+has_binding = sensor.has(r"^static struct sensor_binding binding\b")
 for name in ("sensor_transfer_suspension_to_power", "sensor_shutdown", "sensor_setup_WOM"):
     parts.append(sensor_function(sensor, name))
 esb = esb_sources(SRC.parent)
@@ -88,6 +89,7 @@ with tempfile.TemporaryDirectory(prefix="tracker-platform-") as directory:
             "-fno-omit-frame-pointer", "-fno-pie", "-no-pie", "-pthread", "-I", str(temp),
             "-I", str(SRC),
             f"-DADAFRUIT_FAULT_RECOVERY={adafruit}", f"-DTEST_EXTERNAL={external}",
+            f"-DHOST_SENSOR_BINDING={int(has_binding)}",
             "-DCONFIG_CONNECTION_RAW_COLLECTION=1", "-DCONFIG_SENSOR_USE_MAGNETOMETER=1",
             str(HERE / "test.c"), "-o", str(binary),
         ], check=True)

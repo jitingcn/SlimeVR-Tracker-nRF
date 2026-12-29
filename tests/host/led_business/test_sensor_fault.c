@@ -51,7 +51,12 @@ static void connection_update_status(int snapshot)
 struct host_sensor_driver { int identity; };
 static const struct host_sensor_driver sensor_imu_none, supported_imu = {1};
 static const struct host_sensor_driver *sensor_imus[] = {NULL, &supported_imu, &sensor_imu_none};
-static const struct host_sensor_driver *sensor_imu;
+typedef struct host_sensor_driver sensor_imu_t;
+typedef struct host_sensor_driver sensor_mag_t;
+static struct { bool mag_enabled; } settings, *retained = &settings;
+static bool mag_enabled, sensor_wom_fast_wake_resume_pending;
+static bool sensor_consume_wom_fast_wake_hint(void) { return false; }
+static void sensor_refresh_sensor_ids(void) {}
 static bool sensor_sensor_init;
 static unsigned scan_clears, retained_writes, reboot_requests;
 static int reboot_result;
@@ -83,13 +88,15 @@ static void watchdog_pause(int channel)
 static void sys_reboot(int kind) { assert(kind == SYS_REBOOT_COLD); cold_reboot = true; }
 static int sys_interface_resume(void) { assert(scan_watchdog); return resume_error; }
 static int sys_interface_suspend(void) { assert(scan_watchdog); ++suspend_calls; return suspend_error; }
-static int sensor_scan(void);
+struct sensor_binding;
+static int sensor_scan(struct sensor_binding *devices);
 #include "sensor_fault_production.inc"
 
-static int sensor_scan(void)
+static int sensor_scan(struct sensor_binding *devices)
 {
+    assert(scan_watchdog);
     ++scan_calls;
-    int result = host_sensor_scan_result(scan_id);
+    int result = host_sensor_scan_result(devices, scan_id);
     assert(result == (scan_id == 1 ? 0 : -1));
     return result;
 }
@@ -113,7 +120,7 @@ static void reset(void)
     status_locked = false;
     after_status_unlock = NULL;
     transmitted_status = 0;
-    sensor_imu = &sensor_imu_none;
+    binding = (struct sensor_binding){ .imu = &sensor_imu_none, .imu_id = -1 };
     sensor_sensor_init = false;
     watchdog_error = 0;
     cold_reboot = false;
@@ -201,7 +208,7 @@ static void scan_interface_failures(void)
 
     reset();
     run_scan(1, 0, -EIO);
-    assert(sensor_imu == &supported_imu && !sensor_sensor_init);
+    assert(binding.imu == &supported_imu && !sensor_sensor_init);
     publish();
     assert(engine.winner.semantic == LED_SENSOR_FAULT);
 }
@@ -212,7 +219,7 @@ static void successful_rescan_clears_cause(void)
     set_status(SYS_STATUS_USB_CONNECTED, true);
     set_status(SYS_STATUS_SYSTEM_ERROR, true);
     run_scan(1, 0, 0);
-    assert(sensor_imu == &supported_imu && sensor_sensor_init);
+    assert(binding.imu == &supported_imu && sensor_sensor_init);
     assert(get_status(SYS_STATUS_SENSOR_ERROR) == 0);
     assert(get_status(SYS_STATUS_ALL) == (SYS_STATUS_USB_CONNECTED | SYS_STATUS_SYSTEM_ERROR));
     publish();

@@ -536,6 +536,19 @@ int main(void) {
     puts("Gravity evidence: signed inverse mapping, freshness, angle/norm and EqF rest gate");
 }
 '''
+if sensor.has(r'^static struct sensor_binding binding\b'):
+    period_device = 'static struct {bool mag_available;} binding={.mag_available=true};'
+    mag_device = '''
+static struct {bool mag_available; const typeof(mag_driver) *mag;} binding={
+    .mag_available=true, .mag=&mag_driver
+};
+'''
+    set_available = 'static void set_available(bool value) { binding.mag_available=value; }\n'
+else:
+    period_device = 'static bool mag_available=true;'
+    mag_device = period_device + '\nstatic typeof(mag_driver) *sensor_mag=&mag_driver;'
+    set_available = 'static void set_available(bool value) { mag_available=value; }\n'
+
 fusion_periods = extract_from_files(sensor, r'^struct fusion_periods\s*\{', semicolon=True) + '\n' + \
     sensor_function(sensor, 'sensor_fusion_periods')
 period_test = preamble + r'''
@@ -543,16 +556,16 @@ period_test = preamble + r'''
 #define CONFIG_SENSOR_MAG_ODR 50
 static float gyro_actual_time=.0025f, accel_actual_time=.005f, mag_actual_time=.04f;
 static unsigned gyro_oversample_n=4;
-static bool mag_available=true, mag_enabled=true;
-''' + fusion_periods + r'''
+static bool mag_enabled=true;
+''' + period_device + '\n' + set_available + fusion_periods + r'''
 int main(void) {
     struct fusion_periods p=sensor_fusion_periods();
     assert(p.gyro==.01f && p.accel==.01f && p.mag==.04f);
     gyro_oversample_n=1; mag_enabled=false; p=sensor_fusion_periods();
     assert(p.gyro==.0025f && p.accel==.01f && p.mag==0);
-    mag_enabled=true; mag_available=false; p=sensor_fusion_periods();
+    mag_enabled=true; set_available(false); p=sensor_fusion_periods();
     assert(p.mag==0);
-    mag_available=true; mag_actual_time=INFINITY; p=sensor_fusion_periods();
+    set_available(true); mag_actual_time=INFINITY; p=sensor_fusion_periods();
     assert(p.mag==.02f);
     puts("Current sensor periods match merge and magnetometer mode");
 }
@@ -563,7 +576,7 @@ mag_acquire = 'static void acquire(sensor_loop_frame_t *frame) {\n' + extract_bl
     sensor_function(sensor, 'sensor_loop_acquire'),
     r'^[ \t]*frame->raw_m\[0\]\s*=\s*0;\s*frame->raw_m\[1\]\s*=\s*0;\s*'
     r'frame->raw_m\[2\]\s*=\s*0;\s*frame->new_mag_data\s*=\s*false;\s*'
-    r'if\s*\(\s*mag_available\s*&&\s*mag_enabled\s*\)\s*\{',
+    r'if\s*\(\s*(?:binding\.)?mag_available\s*&&\s*mag_enabled\s*\)\s*\{',
 ) + '\n}\n'
 transition_test = preamble + extract_from_files(sensor, r'^enum mag_fusion_state\s*\{', semicolon=True) + '\n' + r'''
 #include <errno.h>
@@ -584,7 +597,7 @@ static int atomic_get(atomic_t *v) { return *v; }
 static void atomic_set(atomic_t *v, int n) { *v=n; }
 static void atomic_clear(atomic_t *v) { *v=0; }
 typedef int atomic_val_t;
-static bool mag_available=true, mag_enabled, sensor_sensor_init=true, main_ok=true;
+static bool mag_enabled, sensor_sensor_init=true, main_ok=true;
 static bool hardware_on, sensor_fusion_init=true;
 static unsigned mag_setting_writes;
 static atomic_t main_suspended, output_ready, mag_persistence_error, fusion_requests, mag_fusion_state;
@@ -672,7 +685,7 @@ static struct {void (*init)(float,float,float); void (*rebase_mag)(float,float);
 static typeof(backend) *sensor_fusion=&backend;
 static bool read_mag(float *out) { assert(hardware_on); mag_reads++; out[0]=7; return true; }
 static struct {bool (*mag_read)(float *); bool cached_poll_safe;} mag_driver={.mag_read=read_mag};
-static typeof(mag_driver) *sensor_mag=&mag_driver;
+''' + mag_device + '\n' + set_available + r'''
 static bool sensor_interface_mag_frame_ready(void) { return false; }
 static int64_t k_uptime_ticks(void) { return 10; }
 typedef struct {float raw_m[3]; bool new_mag_data;} sensor_loop_frame_t;
@@ -753,11 +766,11 @@ int main(void) {
     sensor_retained_write(); assert(retained->fusion_id==0 && saves==3 && retained->fusion_data[0]==43);
     enable_error=0; sensor_service_pending_mag_fusion();
     sensor_retained_write(); assert(retained->fusion_id==fusion_id && saves==4 && retained->fusion_data[0]==44);
-    mag_enabled=false; mag_available=false; hardware_on=false;
+    mag_enabled=false; set_available(false); hardware_on=false;
     assert(sensor_set_mag_enabled(true)==0);
     assert(mag_enabled && !hardware_on && mag_fusion_state == MAG_FUSION_READY && last_fusion_mag==0);
     sensor_retained_write(); assert(saves==5 && retained->fusion_id==fusion_id);
-    mag_available=true;
+    set_available(true);
     assert(sensor_set_mag_enabled(false)==0);
     sensor_retained_write(); assert(retained->fusion_id==fusion_id && saves==6 && retained->fusion_data[0]==46);
     enable_error=-EIO;
@@ -773,7 +786,7 @@ int main(void) {
 # Exercise the production acquire block with a replaceable, single-owner cache
 # and a duplicate-rejecting mag driver. Values identify publications.
 pacing_test = preamble + r'''
-static bool mag_available=true, mag_enabled=true, hardware_on=true;
+static bool mag_enabled=true, hardware_on=true;
 static bool cache_ready, hint_enabled=true;
 static int cache_id, last_admitted, mag_reads, ready_probes;
 static int64_t now_ticks, next_mag_read_ticks, mag_read_period_ticks=10;
@@ -790,7 +803,7 @@ static bool read_mag(float *out) {
 static struct {bool (*mag_read)(float *); bool cached_poll_safe;} mag_driver={
     .mag_read=read_mag, .cached_poll_safe=true
 };
-static typeof(mag_driver) *sensor_mag=&mag_driver;
+''' + mag_device + '\n' + set_available + r'''
 typedef struct {float raw_m[3]; bool new_mag_data;} sensor_loop_frame_t;
 static void publish(int id) { cache_id=id; cache_ready=true; }
 ''' + mag_acquire + r'''
@@ -858,9 +871,9 @@ int main(void) {
     hint_enabled=true; now_ticks=331; publish(13); mag_enabled=false; hardware_on=false;
     reads=mag_reads; probes=ready_probes; acquire(&frame);
     assert(!frame.new_mag_data && cache_ready && mag_reads==reads && ready_probes==probes);
-    mag_enabled=true; mag_available=false; acquire(&frame);
+    mag_enabled=true; set_available(false); acquire(&frame);
     assert(!frame.new_mag_data && cache_ready && mag_reads==reads && ready_probes==probes);
-    mag_available=true; hardware_on=true; acquire(&frame);
+    set_available(true); hardware_on=true; acquire(&frame);
     assert(frame.new_mag_data && frame.raw_m[0]==13 && next_mag_read_ticks==341);
     acquire(&frame); assert(!frame.new_mag_data && mag_reads==reads+1);
     puts("Cached magnetometer pacing, recovery, opt-out and hardware gating");

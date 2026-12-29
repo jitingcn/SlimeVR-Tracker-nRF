@@ -16,6 +16,26 @@ sys.path.insert(0, str(HERE.parent / "harness/python"))
 from c_extract import extract_block, sensor_function, sensor_sources
 
 SENSOR = sensor_sources(ROOT)
+if SENSOR.has(r"^static struct sensor_binding binding\b"):
+    DEVICE_IDS = """
+static struct {
+    int8_t imu_id;
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+    int8_t mag_id;
+    bool mag_available;
+#endif
+} binding = {
+    .imu_id = 7,
+#if CONFIG_SENSOR_USE_MAGNETOMETER
+    .mag_id = 3, .mag_available = true,
+#endif
+};
+"""
+else:
+    DEVICE_IDS = """
+static int sensor_imu_id = 7, sensor_mag_id = 3;
+static bool mag_available = true;
+"""
 
 
 def function(source, name):
@@ -53,6 +73,7 @@ def raw_source():
     parts.append(extract_block(producer, r"^struct raw_rate_plan \{", semicolon=True))
     parts.append("static struct raw_rate_plan raw_rate_plan;\nstatic atomic_t batch_collect_active, batch_collect_rate_hz;\nstatic float gyro_actual_time;")
     parts.extend(function(producer, name) for name in ("raw_rate_plan_refresh", "sensor_raw_collection_send_metadata"))
+    parts.append(DEVICE_IDS)
     parts.append(sensor_function(SENSOR, "sensor_send_raw_metadata"))
     return "\n\n".join(parts)
 
@@ -65,6 +86,7 @@ def restore_source():
     parts = [constants, function(system, "sys_retained_init"),
              function(calibration, "sensor_calibration_sensitivity_valid"),
              function(calibration, "sensor_calibration_read")]
+    parts.append(DEVICE_IDS)
     parts.extend(sensor_function(SENSOR, name) for name in (
         "sensor_scan_read", "sensor_scan_write", "sensor_scan_clear",
         "sensor_get_mag_enabled", "sensor_get_mag_available", "sensor_get_mag_calibrated",

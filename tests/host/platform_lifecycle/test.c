@@ -330,7 +330,7 @@ static int pm_device_action_run(const struct device *device, enum pm_device_acti
     bus_suspended[id] = suspended;
     return 0;
 }
-static bool main_ok, sensor_sensor_init = true, mag_available = true, mag_enabled = true;
+static bool main_ok, sensor_sensor_init = true, mag_enabled = true;
 static int imu_shutdowns, mag_shutdowns, imu_shutdown_result, wom_calls, scan_result;
 static uint8_t wom_pin_config;
 static int shutdown_imu(void)
@@ -351,8 +351,17 @@ struct imu_driver { int (*shutdown)(void); uint8_t (*setup_WOM)(void); };
 struct mag_driver { void (*shutdown)(void); };
 static const struct imu_driver sensor_imu_none, imu_driver = {shutdown_imu, setup_wom_driver};
 static const struct mag_driver sensor_mag_none, mag_driver = {shutdown_mag};
+#if HOST_SENSOR_BINDING
+static struct {
+    const struct imu_driver *imu;
+    const struct mag_driver *mag;
+    bool mag_available;
+} binding = {.imu = &imu_driver, .mag = &mag_driver, .mag_available = true};
+#else
 static const struct imu_driver *sensor_imu = &imu_driver;
 static const struct mag_driver *sensor_mag = &mag_driver;
+static bool mag_available = true;
+#endif
 static void sensor_calibration_set_consumer_ready(bool ready) {}
 static void sensor_mag_timing_reset(void) {}
 static int sensor_request_scan(bool a, bool b) { return scan_result; }

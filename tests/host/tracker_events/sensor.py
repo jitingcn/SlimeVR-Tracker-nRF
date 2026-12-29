@@ -21,6 +21,7 @@ spec = importlib.util.spec_from_file_location('event_leaves', HERE / 'run.py')
 leaves = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(leaves)
 sources = sensor_sources(ROOT, primary=os.environ.get('SENSOR_SOURCE'))
+split_temperature = sources.has(r'^float sensor_last_imu_temperature\(void\)\s*\{')
 power = (ROOT / 'src/system/power.c').read_text()
 
 
@@ -220,8 +221,14 @@ static uint8_t fake_setup_drdy(uint16_t threshold) {
     watermarks[watermark_writes++] = threshold;
     return 3;
 }
-static const struct { uint8_t (*setup_DRDY)(uint16_t); } imu = {fake_setup_drdy}, *sensor_imu = &imu;
+static const struct { uint8_t (*setup_DRDY)(uint16_t); } imu = {fake_setup_drdy};
 '''
+if sources.has(r'^static int sensor_bind_devices\(void\)\s*\{'):
+    fixture += 'static struct { typeof(imu) *imu; } binding = {&imu};\n'
+else:
+    fixture += 'static const typeof(imu) *sensor_imu = &imu;\n'
+if split_temperature:
+    fixture += function('sensor_last_imu_temperature') + '\n'
 fixture += function('set_update_time_ms') + '\n' + function('sensor_loop_apply_mode') + '\n'
 fixture += 'static uint8_t init_watermark(void) {\n' + watermark_init + '\nreturn pin_config;\n}\n'
 fixture += 'static void restore_watermark(sensor_loop_frame_t *frame) {\n' + watermark_restore + '\n}\n'
@@ -635,11 +642,14 @@ temperature_fixture = r'''
 #define CONFIG_SENSOR_TCAL_HEATED_MAX_TEMP_C 50
 typedef struct { float raw_collect_temp_c; } sensor_loop_frame_t;
 static unsigned reads, safety_checks;
-static float read_temp(void) {return 25.0f + reads++;}
-static struct { bool temp_reg_read; float (*temp_read)(void); } imu={true,read_temp}, *sensor_imu=&imu;
+static float next_temp=25;
+static float read_temp(void) {reads++; return next_temp++;}
+typedef struct { bool temp_reg_read; float (*temp_read)(void); } sensor_imu_t;
+static sensor_imu_t imu={true,read_temp};
 static float reported_temp;
 static void connection_update_sensor_temp(float value) {reported_temp=value;}
-static bool sensor_tcal_curve_apply_ready(void) {return false;}
+static bool curve_ready;
+static bool sensor_tcal_curve_apply_ready(void) {return curve_ready;}
 #if CONFIG_SENSOR_TCAL_HEATED
 static bool busy;
 static bool sensor_tcal_heated_busy(void) {return busy;}
@@ -664,8 +674,13 @@ static bool heater_power_ready(void) {return power_ready;}
 static bool esb_ota_is_active(void) {return ota_active;}
 static bool connection_get_ota_suppressed(void) {return suppressed;}
 static void sensor_tcal_heated_set_ready(bool ready) {core_ready=ready;}
-static int sensor_tcal_heated_abort(int reason) {(void)reason; core_ready=false; return off_error;}
+static enum tcal_heated_stop_reason abort_reason;
+static int sensor_tcal_heated_abort(enum tcal_heated_stop_reason reason) {
+    abort_reason=reason; core_ready=false; return off_error;
+}
 '''
+if split_temperature:
+    temperature_fixture += function('sensor_is_running') + '\n'
 temperature_fixture += observation + '\n'
 for name in ('temperature_observation_lock', 'temperature_lifecycle_lock', 'temperature_observation',
              'temperature_observation_valid', 'temperature_observation_enabled',
@@ -674,16 +689,25 @@ for name in ('temperature_observation_lock', 'temperature_lifecycle_lock', 'temp
 for name in ('sensor_get_imu_temperature_observation', 'sensor_temperature_invalidate',
              'sensor_temperature_resume', 'sensor_temperature_read_epoch', 'sensor_temperature_publish'):
     temperature_fixture += function(name) + '\n'
-temperature_fixture += '#endif\n' + function('sensor_loop_read_temperature') + '\n'
+temperature_fixture += '#endif\n'
+if not split_temperature:
+    temperature_fixture += 'static const sensor_imu_t *sensor_imu=&imu;\n'
+temperature_fixture += function('sensor_loop_read_temperature') + '\n'
 temperature_fixture += r'''
 static sensor_loop_frame_t frame;
 static void poll_temp(uint32_t at) {
     now_ms=at;
 #if CONFIG_SENSOR_TCAL_HEATED
-    sensor_loop_read_temperature(&frame,sensor_temperature_read_epoch(),at-2);
-#else
-    sensor_loop_read_temperature(&frame);
+    uint32_t epoch=sensor_temperature_read_epoch();
 #endif
+'''
+temperature_fixture += '    sensor_loop_read_temperature(' + (
+    '&imu, &frame.raw_collect_temp_c' if split_temperature else '&frame')
+temperature_fixture += r'''
+#if CONFIG_SENSOR_TCAL_HEATED
+        , epoch, at-2
+#endif
+    );
 }
 int main(void) {
 #if CONFIG_SENSOR_TCAL_HEATED
@@ -710,7 +734,7 @@ int main(void) {
     assert(sensor_temperature_invalidate()==0);
     sensor_temperature_resume();
     sensor_temperature_publish(epoch,now_ms); /* In-flight read crossing stop. */
-    assert(sensor_get_imu_temperature_observation(&sample,2000)==-EAGAIN);
+    assert(!core_ready && sensor_get_imu_temperature_observation(&sample,2000)==-EAGAIN);
     epoch=sensor_temperature_read_epoch();
     main_suspended=true;
     sensor_temperature_publish(epoch,now_ms);
@@ -767,6 +791,32 @@ int main(void) {
     poll_temp(3058);
     poll_temp(3064);
     assert(reads==before+2 && last_temp_time==3064);
+#if CONFIG_SENSOR_USE_TCAL
+    next_temp=20; poll_temp(3063);
+    assert(reported_temp==20);
+    next_temp=30; poll_temp(3563);
+    assert(fabsf(reported_temp-25)<1e-5f);
+    curve_ready=true;
+    next_temp=35; poll_temp(3663);
+    assert(fabsf(reported_temp-30)<1e-5f);
+    next_temp=40; poll_temp(3663);
+    assert(fabsf(reported_temp-(30+10.0f/101))<1e-5f);
+    next_temp=20; poll_temp(13663);
+    assert(fabsf(reported_temp-(20+(10+10.0f/101)/101))<1e-5f);
+    next_temp=40; poll_temp(23664);
+    assert(reported_temp==40);
+#endif
+#if CONFIG_SENSOR_TCAL_HEATED
+    assert(core_ready && sensor_get_imu_temperature_observation(&sample,2000)==0);
+    next_temp=NAN; poll_temp(23665);
+    assert(!core_ready && abort_reason==TCAL_HEATED_STOP_STALE_TEMP);
+    assert(sensor_get_imu_temperature_observation(&sample,2000)==-EAGAIN);
+    next_temp=35; poll_temp(23666);
+    assert(core_ready && sensor_get_imu_temperature_observation(&sample,2000)==0);
+    next_temp=60; poll_temp(23667);
+    assert(!core_ready && abort_reason==TCAL_HEATED_STOP_OVERTEMP);
+    assert(sensor_get_imu_temperature_observation(&sample,2000)==-EAGAIN);
+#endif
     printf("PASS register temperature cadence and FIFO sampling (tcal=%d heated=%d)\n",
            CONFIG_SENSOR_USE_TCAL, CONFIG_SENSOR_TCAL_HEATED);
 }

@@ -11,7 +11,8 @@ import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'harness/python'))
 from c_extract import (
-    extract_block, extract_define_from_files, extract_match, extract_span, sensor_function, sensor_sources,
+    extract_block, extract_define_from_files, extract_from_files, extract_match, extract_span,
+    sensor_function, sensor_sources,
 )
 
 HERE = Path(__file__).resolve().parent
@@ -81,9 +82,12 @@ status_fault_production += "\n" + "\n".join(function(status, name) for name in (
 scan = sensor_function(sensor, "sensor_scan")
 detected = extract_block(scan, r"\bif\s*\(\s*imu_id\s*>=\s*0\s*\)\s*\{")
 missing = extract_block(scan, r"\belse\s*\{(?=\s*sensor_scan_clear\s*\()")
-success = extract_match(scan, r"\bsensor_sensor_init\s*=\s*true\s*;[^{}]*\}\Z")
-sensor_fault_production = "static int host_sensor_scan_result(int imu_id) {\n"
+success = extract_match(scan, r"\breturn\s+0\s*;\s*\}\Z")
+sensor_fault_production = extract_from_files(sensor, r"^struct sensor_binding\s*\{", semicolon=True) + "\n"
+sensor_fault_production += "static struct sensor_binding binding;\n"
+sensor_fault_production += "static int host_sensor_scan_result(struct sensor_binding *binding, int imu_id) {\n"
 sensor_fault_production += detected + " " + missing + "\n" + success + "\n"
+sensor_fault_production += sensor_function(sensor, "sensor_bind_devices") + "\n"
 sensor_fault_production += sensor_function(sensor, "sensor_scan_thread") + "\n"
 loop = sensor_function(sensor, "sensor_loop")
 sensor_fault_production += "static void host_sensor_outer_init_failure(int err) {\n"

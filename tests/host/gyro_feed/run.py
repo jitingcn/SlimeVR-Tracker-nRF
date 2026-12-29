@@ -372,9 +372,9 @@ int main(int argc, char **argv) {
 
 temperature_selection = extract_match(
     sensor_function(sensor, 'sensor_loop_read_temperature'),
-    r'^[ \t]*#if\s+CONFIG_CONNECTION_RAW_COLLECTION\s+frame->raw_collect_temp_c\s*=\s*NAN;'
+    r'^[ \t]*#if\s+CONFIG_CONNECTION_RAW_COLLECTION\s+(?:frame->|\*)raw_collect_temp_c\s*=\s*NAN;'
     r'[^#]*#if\s+CONFIG_SENSOR_USE_TCAL\b[^#]*#else\b[^#]*#endif\s+'
-    r'#else\s+ARG_UNUSED\s*\(\s*frame\s*\);\s*#endif\b',
+    r'(?:#else\s+ARG_UNUSED\s*\(\s*frame\s*\);\s*)?#endif\b',
 )
 temperature_fixture = r'''
 #include <assert.h>
@@ -417,7 +417,12 @@ static int fifo_process(uint16_t index, uint8_t *data, float *a, float *g) {
 static const struct {
     int (*fifo_process)(uint16_t, uint8_t *, float *, float *);
 } imu = {fifo_process};
-static const typeof(imu) *sensor_imu = &imu;
+'''
+if sensor.has(r'^static int sensor_bind_devices\(void\)\s*\{'):
+    temperature_fixture += 'static struct { typeof(imu) *imu; } binding = {&imu};\n'
+else:
+    temperature_fixture += 'static const typeof(imu) *sensor_imu = &imu;\n'
+temperature_fixture += r'''
 static void sensor_diagnostics_reset_frame(void) {}
 static void sensor_calibration_begin_gyro_frame(void) {}
 static void sensor_calibration_end_gyro_frame(void) {}
@@ -451,6 +456,8 @@ static void feed_accel_sample(float *a, float *sum, int *count) {
 '''
 temperature_fixture += extract_typedef_from_files(sensor, 'sensor_loop_frame_t') + '\n'
 temperature_fixture += 'static void select_temperature(sensor_loop_frame_t *frame) {\n'
+if sensor.has(r'^float sensor_last_imu_temperature\(void\)\s*\{'):
+    temperature_fixture += 'float *raw_collect_temp_c = &frame->raw_collect_temp_c;\n'
 temperature_fixture += temperature_selection + '\n}\n'
 temperature_fixture += sensor_function(sensor, 'sensor_loop_process_fifo') + '\n'
 temperature_fixture += r'''

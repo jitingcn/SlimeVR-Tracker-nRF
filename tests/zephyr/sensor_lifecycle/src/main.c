@@ -188,14 +188,13 @@ static int imu_setup_wom(void) { wom_calls++; return 0x31; }
 static struct imu_stub sensor_imu_none, mock_imu = {
     .shutdown = imu_shutdown, .setup_WOM = imu_setup_wom,
 };
-static struct imu_stub *sensor_imu = &sensor_imu_none;
+typedef struct imu_stub sensor_imu_t;
 static struct imu_stub *sensor_imus[] = { &mock_imu };
 static const char *dev_imu_names[] = { "modeled IMU" };
 static struct fusion_stub fusion;
 static struct fusion_stub *sensor_fusion = &fusion;
 static struct i2c_dt_spec sensor_imu_dev = { .bus = &twim_device, .addr = 0 };
 static uint8_t sensor_imu_dev_reg = 0xff;
-static int sensor_imu_id;
 static bool sensor_sensor_init, main_running, main_ok, sensor_fusion_init;
 static bool no_packets_timeout_logged, sensor_wom_fast_wake_resume_pending;
 static int packet_errors, force_scan_request_count, sensor_scan_last_power_up_delay_ms;
@@ -237,7 +236,6 @@ static uint64_t sensor_window_packets, sensor_window_acq_max_us, sensor_window_p
 static uint64_t sensor_window_resume_max_us, sensor_window_fifo_max_us;
 typedef struct { uint32_t sensor_epoch; int packets; } sensor_loop_frame_t;
 
-static int sensor_scan(void);
 static void sensor_scan_thread(void);
 static void sensor_loop(void);
 static int main_imu_suspend(void);
@@ -483,7 +481,12 @@ static void before(void *fixture)
     sensor_suspend_owner = NULL;
     sensor_sensor_init = main_running = main_ok = sensor_fusion_init = false;
     no_packets_timeout_logged = sensor_wom_fast_wake_resume_pending = false;
-    sensor_imu_dev.addr = 0; sensor_imu_dev_reg = 0xff; sensor_imu = &sensor_imu_none;
+    sensor_imu_dev.addr = 0; sensor_imu_dev_reg = 0xff;
+#ifdef HAS_SENSOR_BINDING
+    binding = (struct sensor_binding){ .imu = &sensor_imu_none, .imu_id = -1 };
+#else
+    sensor_imu = &sensor_imu_none;
+#endif
     packet_errors = force_scan_request_count = 0;
     memset(force_scan_request_times, 0, sizeof(force_scan_request_times));
     last_sensor_send_time = 0;
