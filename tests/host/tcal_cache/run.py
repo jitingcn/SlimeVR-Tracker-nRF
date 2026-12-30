@@ -18,6 +18,7 @@ GLOBALS = r'''
 #include <stdint.h>
 #include <stddef.h>
 #define CONFIG_SENSOR_USE_TCAL 1
+#define CONFIG_SENSOR_TCAL_HEATED 1
 #define CONFIG_CMSIS_DSP 0
 #define CONFIG_SENSOR_POLY_TEMP_MIN 10
 #define CONFIG_SENSOR_POLY_TEMP_MAX 45
@@ -30,12 +31,12 @@ GLOBALS = r'''
 static struct {
     struct { unsigned count; bool valid; unsigned degree; } tempCalState;
     struct { float temp, bias[3]; } tempCalPoints[TCAL_BUFFER_SIZE];
+    struct { bool doffset_valid; float doffset[3]; } bootCalState;
     bool tcal_enabled;
 } retained_data;
 static typeof(retained_data) *const retained = &retained_data;
 static bool tcal_compensation_enabled, tcal_curve_apply_ready;
 static void retained_update(void) {}
-static void sensor_calibration_reset_gyro_reference(void) {}
 '''
 KERNEL = r'''
 #pragma once
@@ -80,10 +81,69 @@ static bool v_finite(const float *v, size_t n) {
     return true;
 }
 '''
+GYRO = r'''
+static bool automatic, manual, heat_pending, heat_busy;
+static float temperature, manual_x, auto_temp, heated_temp;
+static unsigned reads, auto_count, heated_count;
+static float sensor_get_current_imu_temperature(void) { reads++; return temperature; }
+static bool sensor_tcal_get_auto_calibration(void) { return automatic; }
+static bool sensor_tcal_heated_feed_pending(void) { return heat_pending; }
+static bool sensor_tcal_heated_feed(const float g[3], float temp) {
+    if (heat_busy) { assert(g[0] == 50); heated_temp = temp; heated_count++; }
+    heat_pending = heat_busy;
+    return heat_busy;
+}
+static void sensor_tcal_feed_continuous_sample(const float g[3], float temp) {
+    assert(g[0] == 50); auto_temp = temp; auto_count++;
+}
+static void sensor_sample_gyro(const float g[3], float dt) {
+    if (manual) { assert(dt == .002f); manual_x = g[0]; }
+}
+static bool sensor_tcal_curve_apply_ready_locked(void) { return tcal_curve_apply_ready; }
+static void sensor_calibration_gyro_bias(float out[3]) { abort(); }
+static uint32_t sensor_tcal_reference_generation(void) { return model_generation; }
+static bool sensor_tcal_take_bias_reset(void) { return false; }
+static void sensor_tcal_feedback_applied(uint32_t generation, bool applied) {
+    assert(generation == model_generation && !applied && lock_depth);
+}
+'''
 MAIN = r'''
 #include <stdio.h>
 #include <float.h>
 #include <stdlib.h>
+static void gyro(float temp, float offset) {
+    float g[] = {50, 100, 150}, delta[] = {1, 1, 1};
+    temperature = temp;
+    assert(!sensor_calibration_process_gyro(g, .002f, delta));
+    for (int i = 0; i < 3; i++) {
+        assert(fabsf(g[i] - (50 - offset) * (i + 1)) < .002f);
+        assert(delta[i] == 0);
+    }
+}
+static void gyro_frame(void) {
+    tcal_curve_apply_ready = true;
+    sensor_calibration_begin_gyro_frame();
+    gyro(24, 24);
+    manual = true;
+    gyro(25, 24);
+    assert(reads == 1 && manual_x == 50);
+    automatic = true;
+    gyro(26, 24);
+    gyro(27, 24);
+    assert(auto_count == 2 && auto_temp == 27);
+    heat_pending = heat_busy = true;
+    gyro(28, 24);
+    sensor_calibration_set_tcal_resting(false);
+    gyro(29, 24);
+    assert(heated_count == 2 && heated_temp == 29 && auto_count == 2);
+    heat_busy = false;
+    gyro(30, 24);
+    assert(!heat_pending && reads == 6);
+    gyro(31, 24);
+    assert(reads == 6 && auto_count == 2);
+    sensor_calibration_end_gyro_frame();
+    gyro(32, 32);
+}
 static void seed(void) {
     sensor_tcal_lock();
     retained->tempCalState.count = 4;
@@ -353,7 +413,9 @@ int main(int argc, char **argv) {
     seed();
     uint32_t generation = sensor_tcal_model_generation();
     const char *scenario = argv[1];
-    if (!strcmp(scenario, "literal_curve")) {
+    if (!strcmp(scenario, "gyro_frame")) {
+        gyro_frame();
+    } else if (!strcmp(scenario, "literal_curve")) {
         literal_curve();
     } else if (!strcmp(scenario, "nonlinear_query_order")) {
         nonlinear_query_order();
@@ -504,12 +566,20 @@ with tempfile.TemporaryDirectory(prefix="tcal-cache-") as directory:
     startup = "\n\n".join(extract_block(
         runtime, rf"^void {name}\([^;{{]*\)\s*\{{") for name in (
         "sensor_tcal_refresh_apply_cache", "sensor_tcal_runtime_init_from_retained"))
-    harness.write_text(f'#include "{source.as_posix()}"\n' + startup + "\n" + MAIN)
+    calibration = source.with_name("calibration.c").read_text()
+    start = calibration.index("static float last_gyro_tcal_offset")
+    reference = calibration[start:calibration.index("#endif", start)]
+    gyro = "\n\n".join(extract_block(
+        calibration, rf"^(?:void|bool) sensor_calibration_{name}\([^;{{]*\)\s*\{{") for name in (
+        "process_gyro", "begin_gyro_frame", "end_gyro_frame", "set_tcal_resting",
+        "reset_gyro_reference"))
+    harness.write_text("\n".join(('#include <stdlib.h>', f'#include "{source.as_posix()}"',
+                                  reference, GYRO, gyro, startup, MAIN)))
     executable = work / "tcal-cache"
     compiler = shlex.split(os.environ.get("CC", "cc"))
     subprocess.run(compiler + ["-D_GNU_SOURCE", "-std=gnu11", "-O2", "-pthread",
                               "-I", str(work), str(harness), "-lm", "-o", str(executable)], check=True)
-    for scenario in ("same_count", "rebuild", "restart", "interleaving", "nonfinite",
+    for scenario in ("gyro_frame", "same_count", "rebuild", "restart", "interleaving", "nonfinite",
                      "boot_recovery", "boot_clear", "nonlinear_query_order",
                      "nonlinear_builder", "curve_progress", "curve_generation", "literal_curve"):
         subprocess.run([str(executable), scenario], check=True)

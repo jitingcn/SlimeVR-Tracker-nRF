@@ -40,6 +40,8 @@ void sensor_tcal_heated_update(bool is_resting);
 bool sensor_tcal_heated_busy(void);
 void sensor_tcal_heated_report(void);
 
+/* Includes pending owner resets after a session stops. */
+bool sensor_tcal_heated_feed_pending(void);
 /* Sensor owner only. True suppresses the ordinary auto accumulator. */
 bool sensor_tcal_heated_feed(const float g[3], float temp);
 /* Calibration worker only. Acquires storage itself; enter with no gate,

@@ -518,9 +518,14 @@ bool sensor_tcal_heated_start_window(float temp)
 	       fabsf(temp - heat.start_temp) <= 1.0f / CONFIG_SENSOR_POLY_STEPS_PER_DEGREE;
 }
 
+bool sensor_tcal_heated_feed_pending(void)
+{
+	return atomic_get(&heat_feed_active) != 0;
+}
+
 bool sensor_tcal_heated_feed(const float g[3], float temp)
 {
-	if (!atomic_get(&heat_feed_active)) {
+	if (!sensor_tcal_heated_feed_pending()) {
 		return false;
 	}
 	sensor_tcal_heated_lock();

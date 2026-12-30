@@ -280,17 +280,25 @@ bool sensor_calibration_process_gyro(float g[3], float dt, float reference_delta
 	bool offset_calculated = false;
 
 	const bool auto_cal = tcal_resting && sensor_tcal_get_auto_calibration();
-	float temp = sensor_get_current_imu_temperature();
-
+	const bool cached = gyro_tcal_frame_scope && gyro_tcal_frame_cached;
+	bool need_temp = !cached || auto_cal;
 #if CONFIG_SENSOR_TCAL_HEATED
-	if (!sensor_tcal_heated_feed(g, temp) && auto_cal) {
-#else
-	if (auto_cal) {
+	need_temp = need_temp || sensor_tcal_heated_feed_pending();
 #endif
-		sensor_tcal_feed_continuous_sample(g, temp);
+	float temp = 0.0f;
+	if (need_temp) {
+		temp = sensor_get_current_imu_temperature();
+#if CONFIG_SENSOR_TCAL_HEATED
+		bool heated = sensor_tcal_heated_feed(g, temp);
+#else
+		bool heated = false;
+#endif
+		if (!heated && auto_cal) {
+			sensor_tcal_feed_continuous_sample(g, temp);
+		}
 	}
 
-	if (gyro_tcal_frame_scope && gyro_tcal_frame_cached) {
+	if (cached) {
 		for (int i = 0; i < 3; i++) {
 			g[i] -= last_gyro_tcal_offset[i];
 		}
