@@ -49,13 +49,47 @@ static uint32_t rest_enter_count, rest_exit_count;
 static float rest_total_s, rest_last_enter_time, rest_last_duration_s, uptime_s;
 static bool prev_rest_detected;
 static uint8_t rest_event_idx, rest_event_total;
-''' + '\n'.join(function(vqf, name) for name in (
-    'set_params', 'vqf_float_finite', 'vqf_vec3_finite', 'vqf_double_finite',
-    'vqf_double_nan', 'vqf_lp_state_valid', 'vqf_loaded_state_valid',
-    'vqf_init', 'vqf_load', 'vqf_save', 'vqf_update_gyro', 'vqf_update_accel',
+''' + vqf[vqf.index('static void set_params('):vqf.index('void vqf_load(')] + '\n'.join(function(vqf, name) for name in (
+    'vqf_load', 'vqf_save', 'vqf_update_gyro', 'vqf_update_accel',
     'vqf_get_rest_detected', 'vqf_take_rest_observation', 'vqf_rebase_mag',
     'vqf_rebase_gyro_bias')) + r'''
-enum { PROFILE_GYR_LP_TICKS = 1200 }; /* 12 s at .01 s per gyro update */
+enum { SPIN_TICKS = 500, PROFILE_GYR_LP_TICKS = 1200 }; /* .01 s per gyro update */
+
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+static void check_shifted_lp(const vqf_profile_lp_t *before, const vqf_profile_lp_t *lp,
+                             const vqf_profile_lp_t *expected) {
+    assert(lp->count==expected->count);
+    for(int j=0;j<3;j++) {
+        double level=(double)lp->level[j]-lp->carry[j];
+        double reference=(double)expected->level[j]-expected->carry[j];
+        assert(fabs(level-reference)<2e-6);
+        assert(lp->velocity[j]==before->velocity[j]);
+        assert(lp->velocityCarry[j]==before->velocityCarry[j]);
+    }
+}
+#endif
+
+static void check_motion_history(const vqf_state_t *shifted) {
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+    assert(state.motion.count==shifted->motion.count);
+    for(int j=0;j<11;j++)
+        assert(fabs(state.motion.last[j]-shifted->motion.last[j])<2e-6);
+    for(int j=9;j<11;j++) {
+        const vqf_motion_axis_t *b=&state.motion.axis[j], *ref=&shifted->motion.axis[j];
+        double level=(double)b->level-b->carry, velocity=(double)b->velocity-b->velocityCarry;
+        assert(fabs(level-((double)ref->level-ref->carry))<2e-6);
+        assert(fabs(velocity-((double)ref->velocity-ref->velocityCarry))<2e-7);
+    }
+#else
+    for(int j=0;j<4;j++)
+        assert((isnan(state.motionBiasEstBiasLpState[j]) && isnan(shifted->motionBiasEstBiasLpState[j]))
+               || fabs(state.motionBiasEstBiasLpState[j]-shifted->motionBiasEstBiasLpState[j])<2e-5);
+    for(int j=0;j<9;j++)
+        assert(fabs(state.motionBiasEstLastR[j]-shifted->motionBiasEstLastR[j])<2e-6);
+    for(int j=0;j<2;j++)
+        assert(fabs(state.motionBiasEstLastBiasLp[j]-shifted->motionBiasEstLastBiasLp[j])<2e-6);
+#endif
+}
 
 static void check_gyro_rebase(int warmup) {
     vqf_init(.01f,.01f,.01f);
@@ -63,9 +97,14 @@ static void check_gyro_rebase(int warmup) {
      * translation invariant. Isolate the rest observer and LP histories. */
     params.motionBiasEstEnabled=false;
     vqf_state_t shifted=state;
-    const float delta_dps[3]={.35f,-.2f,.15f};
+    float delta_dps[3]={.35f,-.2f,.15f};
     vqf_real_t delta[3], g[3]={.003f,-.002f,.001f}, translated[3];
     vqf_real_t a[3]={.1f,-.2f,9.8f};
+    if(warmup==SPIN_TICKS) {
+        g[0]=g[1]=a[0]=a[1]=0;
+        g[2]=.75f;
+        delta_dps[2]=0;
+    }
     for(int j=0;j<3;j++) {
         delta[j]=delta_dps[j]*DEG_TO_RAD;
         shifted.bias[j]+=delta[j];
@@ -79,10 +118,9 @@ static void check_gyro_rebase(int warmup) {
     }
 #ifdef VQF_BOUNDED_OSCILLATION_REST
     if(warmup==PROFILE_GYR_LP_TICKS-1) {
-        assert(isnan(state.profileGyrState[0]));
-        assert(state.profileGyrState[1]==warmup);
+        assert(state.profileGyrState.count==warmup);
     } else if(warmup==PROFILE_GYR_LP_TICKS+1) {
-        assert(isfinite(state.profileGyrState[0]));
+        assert(state.profileGyrState.count==-1);
     }
 #endif
     vqf_state_t before=state;
@@ -102,48 +140,56 @@ static void check_gyro_rebase(int warmup) {
     assert(!memcmp(before.restLastSquaredDeviations,state.restLastSquaredDeviations,
                    sizeof(state.restLastSquaredDeviations)));
     if(!warmup) {
-        assert(!memcmp(before.restGyrLpState,state.restGyrLpState,sizeof(state.restGyrLpState)));
+        assert(!memcmp(&before.restGyrLpState,&state.restGyrLpState,sizeof(state.restGyrLpState)));
 #ifdef VQF_BOUNDED_OSCILLATION_REST
-        assert(!memcmp(before.profileGyrState,state.profileGyrState,sizeof(state.profileGyrState)));
-#endif
+        assert(!memcmp(&before.profileGyrState,&state.profileGyrState,sizeof(state.profileGyrState)));
+        assert(!memcmp(&before.motion,&state.motion,sizeof(state.motion)));
+#else
         assert(!memcmp(before.motionBiasEstBiasLpState,state.motionBiasEstBiasLpState,
                        sizeof(state.motionBiasEstBiasLpState)));
+#endif
     } else {
+        for(int j=0;j<3;j++)
+            assert(fabs(state.restLastGyrLp[j]-shifted.restLastGyrLp[j])<2e-7);
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+        check_shifted_lp(&before.restGyrLpState,&state.restGyrLpState,&shifted.restGyrLpState);
+        check_shifted_lp(&before.profileGyrState,&state.profileGyrState,&shifted.profileGyrState);
+        for(int j=0;j<3;j++)
+            assert(fabs(state.profileGyr[j]-shifted.profileGyr[j])<2e-7);
+#else
         for(int j=0;j<6;j++) {
             assert((isnan(state.restGyrLpState[j]) && isnan(shifted.restGyrLpState[j]))
                    || fabs(state.restGyrLpState[j]-shifted.restGyrLpState[j])<2e-5);
         }
-#ifdef VQF_BOUNDED_OSCILLATION_REST
-        for(int j=0;j<6;j++) {
-            assert((isnan(state.profileGyrState[j]) && isnan(shifted.profileGyrState[j]))
-                   || fabs(state.profileGyrState[j]-shifted.profileGyrState[j])<2e-5);
-        }
-        for(int j=0;j<3;j++) assert(fabs(state.profileGyr[j]-shifted.profileGyr[j])<2e-5);
 #endif
-        for(int j=0;j<4;j++) {
-            assert((isnan(state.motionBiasEstBiasLpState[j]) && isnan(shifted.motionBiasEstBiasLpState[j]))
-                   || fabs(state.motionBiasEstBiasLpState[j]-shifted.motionBiasEstBiasLpState[j])<2e-5);
-        }
     }
-    for(int j=0;j<9;j++)
-        assert(fabs(state.motionBiasEstLastR[j]-shifted.motionBiasEstLastR[j])<2e-6);
-    for(int j=0;j<2;j++)
-        assert(fabs(state.motionBiasEstLastBiasLp[j]-shifted.motionBiasEstLastBiasLp[j])<2e-6);
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+    assert(!memcmp(&before.earth,&state.earth,sizeof(state.earth)));
+    assert(!memcmp(before.motion.axis,state.motion.axis,9*sizeof(state.motion.axis[0])));
+    assert(!memcmp(before.motion.last,state.motion.last,9*sizeof(state.motion.last[0])));
+    assert(state.motion.count==(warmup*coeffs.accTs<params.tauAcc ? warmup : -1));
+    if(warmup==SPIN_TICKS) {
+        assert(fabs(shifted.motion.axis[9].velocity-before.motion.axis[9].velocity)
+              +fabs(shifted.motion.axis[10].velocity-before.motion.axis[10].velocity)>1e-4);
+    }
+#endif
+    check_motion_history(&shifted);
     /* A coefficient change immediately after translation must use the
      * translated actual output, not the pre-handoff cached bias. */
     vqf_params_t shifted_params=params;vqf_coeffs_t shifted_coeffs=coeffs;
     setTauAcc(&params,&state,&coeffs,1.5f);
     setTauAcc(&shifted_params,&shifted,&shifted_coeffs,1.5f);
-    for(int j=0;j<4;j++)
-        assert((isnan(state.motionBiasEstBiasLpState[j]) && isnan(shifted.motionBiasEstBiasLpState[j]))
-               || fabs(state.motionBiasEstBiasLpState[j]-shifted.motionBiasEstBiasLpState[j])<2e-5);
+    check_motion_history(&shifted);
     /* Compare with a native replay that used translated coordinates from
      * its very first sample, including warm-up -> mature transitions. */
     for(int i=0;i<400;i++) {
         updateGyr(&params,&state,&coeffs,translated);
         updateAcc(&params,&state,&coeffs,a);
-        updateGyr(&params,&shifted,&coeffs,translated);
-        updateAcc(&params,&shifted,&coeffs,a);
+        updateGyr(&shifted_params,&shifted,&shifted_coeffs,translated);
+        updateAcc(&shifted_params,&shifted,&shifted_coeffs,a);
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+        check_motion_history(&shifted);
+#endif
         vqf_real_t q[4], expected[4];
         getQuat6D(&state,q); getQuat6D(&shifted,expected);
         for(int j=0;j<4;j++) assert(fabs(q[j]-expected[j])<2e-5);
@@ -162,7 +208,7 @@ static void check_active_context_rebase(void) {
         float gyr[3]={0,0,.8f*sinf(i*.0314159265f)*DEG_TO_RAD};
         updateGyr(&params,&state,&coeffs,gyr);updateAcc(&params,&state,&coeffs,acc);
     }
-    assert(state.profileActive && state.restDetected);
+    assert(state.profileActive && state.restDetected && state.turn.armed);
     vqf_state_t control=state;
     vqf_rebase_gyro_bias(delta_dps);
     assert(state.profileActive==control.profileActive && state.profileAge==control.profileAge);
@@ -176,11 +222,15 @@ static void check_active_context_rebase(void) {
         updateGyr(&params,&state,&coeffs,shifted);updateAcc(&params,&state,&coeffs,acc);
         updateGyr(&params,&control,&coeffs,gyr);updateAcc(&params,&control,&coeffs,acc);
         assert(state.profileActive==control.profileActive && state.restDetected==control.restDetected);
+        assert(state.turn.armed && state.turn.hold==0);
+        assert(fabsf(state.turn.fast-control.turn.fast)<1e-7f);
+        assert(fabsf(state.turn.anchor-control.turn.anchor)<1e-7f);
         assert(state.riskActive==control.riskActive && state.riskAge==control.riskAge);
         for(int j=0;j<3;j++) {
             assert(state.profileSign[j]==control.profileSign[j]);
             assert(state.profileFlips[j]==control.profileFlips[j]);
             assert(fabsf(state.profileAngle[j]-control.profileAngle[j])<2e-5f);
+            assert(fabsf(state.restLastGyrLp[j]-control.restLastGyrLp[j]-delta_dps[j]*DEG_TO_RAD)<2e-5f);
             assert(fabsf(state.profileGyr[j]-control.profileGyr[j]-delta_dps[j]*DEG_TO_RAD)<2e-5f);
             assert(fabsf(state.bias[j]-control.bias[j]-delta_dps[j]*DEG_TO_RAD)<2e-5f);
         }
@@ -236,7 +286,7 @@ static void check_current_period_restore(void) {
     /* This is the first wrapper call, as on a retained reboot. */
     vqf_load(saved,.0025f,.005f,.02f);
     assert(state.bias[0]==.125f && coeffs.gyrTs==.0025f);
-    for (int old_version=1;old_version<=5;old_version++) {
+    for (unsigned old_version=1;old_version<VQF_SAVED_VERSION;old_version++) {
         vqf_saved_header_t old_header=header;
         old_header.version=old_version;
         old_header.size=old_version>=4 ? VQF_MEM_SIZE : (old_version==2 ? 904 : 840);
@@ -265,6 +315,7 @@ int main(void) {
     check_static_baseline_handoff();
 #ifdef VQF_BOUNDED_OSCILLATION_REST
     check_active_context_rebase();
+    check_gyro_rebase(SPIN_TICKS);
 #endif
     check_gyro_rebase(0);   /* no samples: preserve native NaN sentinels */
     check_gyro_rebase(1);   /* partial initialization: translate sums */

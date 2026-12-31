@@ -61,7 +61,7 @@ typedef struct {
 	uint32_t oscillation_dwell_s; /* zero when the policy is disabled */
 } vqf_saved_header_t;
 #define VQF_SAVED_MAGIC 0x32465156u /* "VQF2" */
-#define VQF_SAVED_VERSION 6u /* v5 filter histories used different bias gains and oscillation coefficients */
+#define VQF_SAVED_VERSION 9u /* v8 used direct-form inertial and motion-bias filters */
 #ifdef VQF_BOUNDED_OSCILLATION_REST
 #define VQF_SAVED_OSCILLATION_DWELL_S VQF_OSCILLATION_DWELL_S
 BUILD_ASSERT(VQF_OSCILLATION_DWELL_S > 0 && VQF_OSCILLATION_DWELL_S <= UINT32_MAX,
@@ -256,12 +256,90 @@ static bool vqf_lp_state_valid(const vqf_double_t *lp, size_t dimensions)
 }
 
 
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+static bool vqf_lp_count_valid(int32_t count, vqf_real_t ts, vqf_real_t tau)
+{
+	/* The sample that reaches tau converts the startup sum to a level. */
+	return count >= -1 && (vqf_double_t)count * (vqf_double_t)ts < (vqf_double_t)tau;
+}
+
+static bool vqf_inertial_lp_valid(const vqf_motion_axis_t *axis, const vqf_real_t *last, size_t n, int32_t count)
+{
+	if (!vqf_lp_count_valid(count, coeffs.accTs, params.tauAcc)) {
+		return false;
+	}
+	for (size_t i = 0; i < n; i++) {
+		if (!vqf_float_finite(last[i]) || !vqf_float_finite(axis[i].level)
+		    || !vqf_float_finite(axis[i].carry) || !vqf_float_finite(axis[i].velocity)
+		    || !vqf_float_finite(axis[i].velocityCarry)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static bool vqf_profile_lp_valid(const vqf_profile_lp_t *lp, vqf_real_t ts, vqf_real_t tau)
+{
+	return vqf_lp_count_valid(lp->count, ts, tau)
+	       && vqf_vec3_finite(lp->level) && vqf_vec3_finite(lp->velocity)
+	       && vqf_vec3_finite(lp->carry) && vqf_vec3_finite(lp->velocityCarry);
+}
+
+static void vqf_store_compensated(double translated, vqf_real_t *level, vqf_real_t *carry)
+{
+	/* Keep the rounding step observable even under fast-math. */
+	const volatile vqf_real_t rounded = (vqf_real_t)translated;
+	*level = rounded;
+	*carry = (vqf_real_t)((double)rounded - translated);
+}
+
+static void vqf_rebase_gyro_lp(vqf_profile_lp_t *lp, const vqf_real_t delta[3])
+{
+	if (lp->count == 0) {
+		return;
+	}
+	/* Translate the compensated startup sum or running level, never its velocity. */
+	const int32_t scale = lp->count < 0 ? 1 : lp->count;
+	for (int i = 0; i < 3; i++) {
+		const double translated = (double)lp->level[i] - (double)lp->carry[i]
+					  + scale * (double)delta[i];
+		vqf_store_compensated(translated, &lp->level[i], &lp->carry[i]);
+	}
+}
+
+static void vqf_rebase_motion_lp(vqf_motion_lp_t *lp, const vqf_real_t delta[3])
+{
+	if (lp->count == 0) {
+		return;
+	}
+	/* LP(R*b) shifts by LP(R)*delta. The R histories already contain sums
+	 * during warm-up; in steady state their velocities also contribute. */
+	for (int row = 0; row < 2; row++) {
+		vqf_motion_axis_t *b = &lp->axis[9 + row];
+		double level = (double)b->level - (double)b->carry;
+		double velocity = (double)b->velocity - (double)b->velocityCarry;
+		double last = lp->last[9 + row];
+		for (int col = 0; col < 3; col++) {
+			const int i = 3 * row + col;
+			const vqf_motion_axis_t *r = &lp->axis[i];
+			const double shift = delta[col];
+			level += ((double)r->level - (double)r->carry) * shift;
+			velocity += ((double)r->velocity - (double)r->velocityCarry) * shift;
+			last += (double)lp->last[i] * shift;
+		}
+		vqf_store_compensated(level, &b->level, &b->carry);
+		vqf_store_compensated(velocity, &b->velocity, &b->velocityCarry);
+		lp->last[9 + row] = (vqf_real_t)last;
+	}
+}
+#endif
+
 static bool vqf_loaded_state_valid(void)
 {
 	/* LP histories have legitimate NaN sentinels; control values do not. */
 	for (size_t i = 0; i < 3; i++) {
 		if (!vqf_float_finite(state.bias[i]) || !vqf_float_finite(state.restLastGyrLp[i])
-		    || !vqf_float_finite(state.restLastAccLp[i]) || !vqf_float_finite(state.lastAccLp[i])) {
+		    || !vqf_float_finite(state.restLastAccLp[i])) {
 			return false;
 		}
 #ifdef VQF_BOUNDED_OSCILLATION_REST
@@ -282,7 +360,15 @@ static bool vqf_loaded_state_valid(void)
 			return false;
 		}
 	}
-#ifndef VQF_NO_MOTION_BIAS_ESTIMATION
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+	if (!vqf_inertial_lp_valid(state.earth.axis, state.lastAccLp, 3, state.earth.count)
+	    || !vqf_inertial_lp_valid(state.motion.axis, state.motion.last, 11, state.motion.count)) {
+		return false;
+	}
+#else
+	if (!vqf_vec3_finite(state.lastAccLp)) {
+		return false;
+	}
 	for (size_t i = 0; i < 9; i++) {
 		if (!vqf_float_finite(state.motionBiasEstLastR[i])) {
 			return false;
@@ -312,11 +398,25 @@ static bool vqf_loaded_state_valid(void)
 	if (!vqf_float_finite(state.profileAge) || state.profileAge < 0.0f
 	    || !vqf_float_finite(state.profileSinceFlip) || state.profileSinceFlip < 0.0f
 	    || !vqf_float_finite(state.riskAge) || state.riskAge < 0.0f
-	    || !vqf_lp_state_valid(state.profileGyrState, 3)
-	    || !vqf_lp_state_valid(state.profileAccState, 3)) {
+	    || !vqf_profile_lp_valid(&state.restGyrLpState, coeffs.gyrTs, params.restFilterTau)
+	    || !vqf_profile_lp_valid(&state.restAccLpState, coeffs.accTs, params.restFilterTau)
+	    || !vqf_profile_lp_valid(&state.profileGyrState, coeffs.gyrTs, VQF_OSCILLATION_FILTER_TAU_S)
+	    || !vqf_profile_lp_valid(&state.profileAccState, coeffs.accTs, VQF_OSCILLATION_FILTER_TAU_S)) {
 		return false;
 	}
-#endif
+	const vqf_turn_t *turn = &state.turn;
+	if (!vqf_float_finite(turn->lp) || !vqf_float_finite(turn->fast)
+	    || !vqf_float_finite(turn->slow) || !vqf_float_finite(turn->anchor)
+	    || !vqf_float_finite(turn->hold) || turn->hold < 0.0f
+	    || !vqf_float_finite(turn->trendAge) /* signed by turn direction */
+	    || !vqf_float_finite(turn->quietAge) || turn->quietAge < 0.0f
+	    || !vqf_vec3_finite(turn->offset)
+	    || (turn->ready && !state.profileActive)
+	    || (turn->armed && !turn->ready)
+	    || (turn->hold > 0.0f && (!turn->ready || turn->armed))) {
+		return false;
+	}
+#else
 	const vqf_double_t *rotation_lp = state.motionBiasEstRLpState;
 	const vqf_double_t *bias_lp = state.motionBiasEstBiasLpState;
 	if (!vqf_lp_state_valid(rotation_lp, 9) || !vqf_lp_state_valid(bias_lp, 2)) {
@@ -336,10 +436,12 @@ static bool vqf_loaded_state_valid(void)
 			return false;
 		}
 	}
-	return vqf_lp_state_valid(state.accLpState, 3)
-	       && vqf_lp_state_valid(state.restGyrLpState, 3)
-	       && vqf_lp_state_valid(state.restAccLpState, 3)
-	       && vqf_lp_state_valid(state.magNormDipLpState, 2);
+	if (!vqf_lp_state_valid(state.accLpState, 3) || !vqf_lp_state_valid(state.restGyrLpState, 3)
+	    || !vqf_lp_state_valid(state.restAccLpState, 3)) {
+		return false;
+	}
+#endif
+	return vqf_lp_state_valid(state.magNormDipLpState, 2);
 }
 
 
@@ -382,6 +484,8 @@ void vqf_load(const void *data, float g_time, float a_time, float m_time)
 #ifdef VQF_BOUNDED_OSCILLATION_REST
 	    || payload[offsetof(vqf_state_t, profileActive)] > 1
 	    || payload[offsetof(vqf_state_t, riskActive)] > 1
+	    || payload[offsetof(vqf_state_t, turn.ready)] > 1
+	    || payload[offsetof(vqf_state_t, turn.armed)] > 1
 #endif
 	) {
 		printk("VQF: rejecting invalid retained controls, reinitializing\n");
@@ -563,6 +667,9 @@ void vqf_set_gyro_bias(float *g_off)
 		g_off_rad[i] = g_off[i] * DEG_TO_RAD;
 	}
 	setBiasEstimate(&state, g_off_rad, -1);
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+	state.turn = (vqf_turn_t){0};
+#endif
 }
 
 void vqf_rebase_gyro_bias(const float delta_dps[3])
@@ -579,9 +686,17 @@ void vqf_rebase_gyro_bias(const float delta_dps[3])
 		state.restLastGyrLp[i] += delta[i];
 #ifdef VQF_BOUNDED_OSCILLATION_REST
 		state.profileGyr[i] += delta[i];
+		if (state.turn.ready) {
+			state.turn.offset[i] += delta[i];
+		}
 #endif
 	}
 
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+	vqf_rebase_gyro_lp(&state.restGyrLpState, delta);
+	vqf_rebase_gyro_lp(&state.profileGyrState, delta);
+	vqf_rebase_motion_lp(&state.motion, delta);
+#else
 	/* filterVec initially stores [NaN, count, sums...], then switches to
 	 * transposed direct-form II pairs. No samples means all-NaN: leave it
 	 * untouched so the first sample initializes in the new coordinates.
@@ -598,23 +713,6 @@ void vqf_rebase_gyro_bias(const float delta_dps[3])
 			state.restGyrLpState[2 * i + 1] += (vqf_double_t)delta[i] * (coeffs.restGyrLpB[2] - coeffs.restGyrLpA[1]);
 		}
 	}
-
-#ifdef VQF_BOUNDED_OSCILLATION_REST
-	/* The context gyro LP uses the same input coordinates. Its gate stores
-	 * integrated deviations, signs and flips, which do not translate. */
-	if (!vqf_double_finite(state.profileGyrState[0])) {
-		if (vqf_double_finite(state.profileGyrState[1])) {
-			for (int i = 0; i < 3; i++) {
-				state.profileGyrState[2 + i] += state.profileGyrState[1] * (vqf_double_t)delta[i];
-			}
-		}
-	} else {
-		for (int i = 0; i < 3; i++) {
-			state.profileGyrState[2 * i] += (vqf_double_t)delta[i] * ((vqf_double_t)1 - coeffs.profileGyrB[0]);
-			state.profileGyrState[2 * i + 1] += (vqf_double_t)delta[i] * (coeffs.profileGyrB[2] - coeffs.profileGyrA[1]);
-		}
-	}
-#endif
 
 	/* LP(R*b) becomes LP(R*b) + LP(R)*delta. Both native filters advance
 	 * together, including their averaging/count initialization. Translate
@@ -639,7 +737,6 @@ void vqf_rebase_gyro_bias(const float delta_dps[3])
 			}
 		}
 	}
-#ifndef VQF_NO_MOTION_BIAS_ESTIMATION
 	for (int row = 0; row < 2; row++) {
 		state.motionBiasEstLastBiasLp[row] += state.motionBiasEstLastR[3 * row] * delta[0]
 			+ state.motionBiasEstLastR[3 * row + 1] * delta[1]

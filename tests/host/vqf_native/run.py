@@ -58,6 +58,23 @@ _Static_assert(VQF_MEM_SIZE <= 904, "Persisted VQF payload exceeds retained capa
 _Static_assert(sizeof(((struct retained_data *)0)->fusion_data) == 904,
                "Retained VQF storage capacity changed");
 static void retained_motion_filter_pair(void) {
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+    const float dt=.01f,acc[3]={.1f,0,9.8f};
+    unsigned char saved[VQF_MEM_SIZE];
+    for(int n=326;n<=327;n++) {
+        vqf_init(dt,dt,dt);
+        for(int i=0;i<n;i++) {
+            if(i==n-2) setMotionBiasEstEnabled(&params,&state,false);
+            updateAcc(&params,&state,&coeffs,acc);
+        }
+        assert(state.earth.count==(n==326 ? 326:-1) && state.motion.count==2);
+        vqf_state_t expected=state;
+        vqf_save(saved);
+        vqf_init(dt,dt,dt);
+        vqf_load(saved,dt,dt,dt);
+        assert(!memcmp(&expected,&state,sizeof(state)));
+    }
+#else
     enum { cases=4 };
     const int samples[cases]={0,1,2,500}; /* cold, two averaging counts, running */
     const float dt=.01f,acc[3]={0,0,9.8f};
@@ -86,37 +103,62 @@ static void retained_motion_filter_pair(void) {
         vqf_load(mixed,dt,dt,dt);
         assert(state.bias[0]==(i==j ? .01f:0.0f));
     }
+#endif
 }
 
 static void scalar_filter_native(void) {
-    /* A separate native gyro-LP instance is the oracle, not a duplicated
-     * Butterworth formula. Exercise startup, steady recurrence and re-init. */
+    /* Compare both rest filters with the native scalar Butterworth. */
     for(int pass=0;pass<2;pass++) {
-        float dt=pass ? .0025f:.01f,tau=.037f;
+        const float dt=pass ? .0025f:.01f,tau=pass ? 2.602f:.037f;
         vqf_params_t p;vqf_state_t s;vqf_coeffs_t c;
         init_params(&p);p.restFilterTau=tau;
-        initVqf(&p,&s,&c,dt,dt,dt);
+        const float at=2*dt;
+        initVqf(&p,&s,&c,dt,at,dt);
         struct {
             vqf_double_t before,filter_state[3],after;
         } guarded={.before=123,.after=456};
-        vqf_double_t b[3],a[2];
+        vqf_double_t b[3],a[2],ab[3],aa[2],as[3];
         initScalarFilter(tau,dt,b,a,guarded.filter_state);
+        initScalarFilter(tau,at,ab,aa,as);
         double sum=0;
-        for(int i=0;i<100;i++) {
-            float input=(i%7)*.125f,g[3]={input,0,0};
+        const int samples=pass ? 3200:100;
+        for(int i=0;i<samples;i++) {
+            float input=(i%7)*.125f+(i>=samples/2 ? .125f:0),g[3]={input,0,0};
             float output=updateScalarFilter(input,tau,dt,b,a,guarded.filter_state);
             updateGyr(&p,&s,&c,g);
+            float acc[3]={0,0,9.5f+input};
+            float z=updateScalarFilter(acc[2],tau,at,ab,aa,as);
+            updateAcc(&p,&s,&c,acc);
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+            assert(fabsf(output-s.restLastGyrLp[0])<2e-7f);
+            assert(fabsf(z-s.restLastAccLp[2])<4e-6f);
+            assert(s.restGyrLpState.count==((i+1)*(double)dt<tau ? i+1:-1));
+            assert(s.restAccLpState.count==((i+1)*(double)at<tau ? i+1:-1));
+#else
             assert(output==s.restLastGyrLp[0]);
+            assert(z==s.restLastAccLp[2]);
+#endif
             sum+=input;
             if((i+1)*dt<tau) assert(output==(float)(sum/(i+1)));
             assert(guarded.before==123 && guarded.after==456);
         }
+        if(pass) {
+            setRestBiasEstEnabled(&p,&s,false);
+            setRestBiasEstEnabled(&p,&s,true);
+        } else {
+            resetState(&p,&s,&c);
+        }
+        assert(s.restLastGyrLp[0]==0 && s.restLastAccLp[2]==0);
+        updateGyr(&p,&s,&c,(float[3]){.25f,0,0});
+        updateAcc(&p,&s,&c,(float[3]){0,0,9});
+        assert(s.restLastGyrLp[0]==.25f && s.restLastAccLp[2]==9);
         initScalarFilter(tau,dt,b,a,guarded.filter_state);
         assert(updateScalarFilter(7,tau,dt,b,a,guarded.filter_state)==7);
         assert(updateScalarFilter(9,tau,dt,b,a,guarded.filter_state)==8);
         assert(guarded.before==123 && guarded.after==456);
     }
 }
+#ifndef VQF_BOUNDED_OSCILLATION_REST
 static void check_constant_history(const vqf_real_t *values,int n,
                                    const vqf_coeffs_t *c,const vqf_double_t *history) {
     for(int j=0;j<n;j++) {
@@ -136,6 +178,7 @@ static void seed_constant_history(const vqf_real_t *values,int n,
         history[2*j+1]=values[j]*(c->accLpB[2]-c->accLpA[1]);
     }
 }
+#endif
 static void coefficient_change_constant(void) {
     const float taus[]={.5f,1,2,3.264f,4,8};
     for(int rate=0;rate<2;rate++) for(int old=0;old<6;old++) for(int next=0;next<6;next++) {
@@ -143,6 +186,22 @@ static void coefficient_change_constant(void) {
         const float dt=rate ? .0025f:.01f;
         vqf_params_t p;vqf_state_t s;vqf_coeffs_t c;
         init_params(&p);p.tauAcc=taus[old];initVqf(&p,&s,&c,dt,dt,dt);
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+        const float acc[3]={0,0,9.80665f};
+        const float motion[11]={1,0,0,0,1,0,0,0,1,.003f,-.002f};
+        s.earth.count=s.motion.count=-1;
+        for(int j=0;j<3;j++) s.earth.axis[j].level=s.lastAccLp[j]=acc[j];
+        for(int j=0;j<11;j++) s.motion.axis[j].level=s.motion.last[j]=motion[j];
+        setTauAcc(&p,&s,&c,taus[next]);
+        for(int k=0;k<200;k++) {
+            s.bias[0]=motion[9];s.bias[1]=motion[10];
+            updateAcc(&p,&s,&c,acc);
+            assert(!memcmp(s.lastAccLp,acc,sizeof(acc)));
+            assert(!memcmp(s.motion.last,motion,sizeof(motion)));
+        }
+        for(int j=0;j<3;j++) assert(s.earth.axis[j].velocity==0);
+        for(int j=0;j<11;j++) assert(s.motion.axis[j].velocity==0);
+#else
         const float acc[3]={.25f,-.75f,9.80665f};
         const float R[9]={.8f,-.6f,.1f,.6f,.8f,-.2f,.2f,-.1f,1};
         const float bias[2]={.003f,-.002f};
@@ -156,6 +215,7 @@ static void coefficient_change_constant(void) {
         check_constant_history(acc,3,&c,s.accLpState);
         check_constant_history(R,9,&c,s.motionBiasEstRLpState);
         check_constant_history(bias,2,&c,s.motionBiasEstBiasLpState);
+#endif
     }
 }
 static void rotation_for_state(vqf_state_t *s,float R[9]) {
@@ -171,55 +231,96 @@ static void rotation_for_state(vqf_state_t *s,float R[9]) {
     R[8]=1-2*(q[1]*q[1])-2*(q[2]*q[2]);
 }
 static void assert_motion_cache_cold(const vqf_state_t *s) {
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+    const vqf_motion_lp_t cold={0};
+    assert(!memcmp(&s->motion,&cold,sizeof(cold)));
+#else
     assert(isnan(s->motionBiasEstRLpState[0]) && isnan(s->motionBiasEstBiasLpState[0]));
     for(int j=0;j<9;j++) assert(s->motionBiasEstLastR[j]==0);
     for(int j=0;j<2;j++) assert(s->motionBiasEstLastBiasLp[j]==0);
+#endif
 }
 static void motion_output_cache(void) {
     vqf_params_t p;vqf_state_t s;vqf_coeffs_t c;
     init_params(&p);p.tauAcc=.5f;p.restMinT=0;p.restThAcc=1000;
     initVqf(&p,&s,&c,.01f,.01f,.01f);
-    vqf_double_t b[3],a[2],oracle[11][3];
-    for(int j=0;j<11;j++) initScalarFilter(p.tauAcc,c.accTs,b,a,oracle[j]);
-    const float acc[3]={.04f,-.02f,9.8f};
+    vqf_double_t b[3],a[2],oracle[14][3];
+    float expected[14]={0};
+    for(int j=0;j<14;j++) initScalarFilter(p.tauAcc,c.accTs,b,a,oracle[j]);
+    float acc[3]={.04f,-.02f,9.8f};
     s.bias[0]=.003f;s.bias[1]=-.002f;s.bias[2]=.001f;
     for(int i=0;i<300;i++) {
+        const float tau=i==13 ? .375f:i==120 ? 1.f:i==209 ? 0.f:i==210 ? .25f:
+                        i==255 ? .001f:i==260 ? .5f:p.tauAcc;
+        if(tau!=p.tauAcc) {
+            vqf_double_t nb[3],na[2],unused[3];
+            initScalarFilter(tau,c.accTs,nb,na,unused);
+            for(int j=0;j<14;j++) if(!isnan(oracle[j][0])) {
+                oracle[j][0]+=(b[0]-nb[0])*expected[j];
+                oracle[j][1]+=(b[0]+b[1]-nb[0]-nb[1]-a[0]+na[0])*expected[j];
+            }
+            memcpy(b,nb,sizeof(b));memcpy(a,na,sizeof(a));
+            setTauAcc(&p,&s,&c,tau);
+        }
         /* Force a rotating attitude and a genuine RBE every sample. The
          * Kalman branch replaces its local R with identity, not the LP R. */
         float yaw=.3f+i*.002f;
         s.gyrQuat[0]=cosf(yaw/2);s.gyrQuat[1]=s.gyrQuat[2]=0;s.gyrQuat[3]=sinf(yaw/2);
-        float previous_bias[3],R[9];
+        float previous_bias[3],R[14];
         memcpy(previous_bias,s.bias,sizeof(previous_bias));
+        acc[2]=9.8f+.1f*sinf(.05f*i);
+        const float z=s.gyrQuat[3],w=s.gyrQuat[0];
+        R[11]=(1-2*z*z)*acc[0]-2*acc[1]*(w*z);
+        R[12]=2*acc[0]*(w*z)+(1-2*z*z)*acc[1];
+        R[13]=acc[2];
         updateAcc(&p,&s,&c,acc);
         assert(s.restDetected);
         rotation_for_state(&s,R);
-        float projected[2]={
-            R[0]*previous_bias[0]+R[1]*previous_bias[1]+R[2]*previous_bias[2],
-            R[3]*previous_bias[0]+R[4]*previous_bias[1]+R[5]*previous_bias[2]};
-        for(int j=0;j<9;j++)
-            assert(s.motionBiasEstLastR[j]==updateScalarFilter(R[j],p.tauAcc,c.accTs,b,a,oracle[j]));
-        for(int j=0;j<2;j++)
-            assert(s.motionBiasEstLastBiasLp[j]==updateScalarFilter(projected[j],p.tauAcc,c.accTs,b,a,oracle[9+j]));
+        R[9]=R[0]*previous_bias[0]+R[1]*previous_bias[1]+R[2]*previous_bias[2];
+        R[10]=R[3]*previous_bias[0]+R[4]*previous_bias[1]+R[5]*previous_bias[2];
+        for(int j=0;j<14;j++) {
+            expected[j]=updateScalarFilter(R[j],p.tauAcc,c.accTs,b,a,oracle[j]);
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+            const float actual=j<11 ? s.motion.last[j]:s.lastAccLp[j-11];
+            assert(fabsf(actual-expected[j])<(j==9 || j==10 ? 5e-7f:2e-5f));
+#else
+            const float actual=j<9 ? s.motionBiasEstLastR[j]:
+                               j<11 ? s.motionBiasEstLastBiasLp[j-9]:s.lastAccLp[j-11];
+            assert(actual==expected[j]);
+#endif
+        }
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+        const int count=(i+1)*(double)c.accTs<.375f ? i+1:-1;
+        assert(s.earth.count==count && s.motion.count==count);
+#endif
     }
-    assert(fabs(s.motionBiasEstLastR[1])>.1f);
+    assert(fabs(expected[1])>.1f);
     /* A second filter cannot overwrite the first instance's cached outputs. */
     vqf_state_t held=s,other;vqf_params_t other_p=p;vqf_coeffs_t other_c=c;
     initVqf(&other_p,&other,&other_c,.01f,.01f,.01f);
     updateAcc(&other_p,&other,&other_c,acc);
-    assert(!memcmp(held.motionBiasEstLastR,s.motionBiasEstLastR,sizeof(s.motionBiasEstLastR)));
-    assert(!memcmp(held.motionBiasEstLastBiasLp,s.motionBiasEstLastBiasLp,sizeof(s.motionBiasEstLastBiasLp)));
+    assert(!memcmp(&held,&s,sizeof(s)));
     resetState(&p,&s,&c);assert_motion_cache_cold(&s);
     setTauAcc(&p,&s,&c,1);assert_motion_cache_cold(&s); /* before any ACC */
     updateAcc(&p,&s,&c,acc);
     held=s;setTauAcc(&p,&s,&c,2); /* averaging markers/sums remain untouched */
-    assert(!memcmp(held.motionBiasEstRLpState,s.motionBiasEstRLpState,sizeof(s.motionBiasEstRLpState)));
-    assert(!memcmp(held.motionBiasEstBiasLpState,s.motionBiasEstBiasLpState,sizeof(s.motionBiasEstBiasLpState)));
+    assert(!memcmp(&held,&s,sizeof(s)));
     setMotionBiasEstEnabled(&p,&s,false);assert_motion_cache_cold(&s);
     updateAcc(&p,&s,&c,acc); /* rest-only runtime still advances both LPs */
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+    assert(s.earth.count==2 && s.motion.count==1);
+#endif
     held=s;setMotionBiasEstEnabled(&p,&s,false);
     assert(!memcmp(&held,&s,sizeof(s))); /* idempotent setter does not reset */
     setMotionBiasEstEnabled(&p,&s,true);assert_motion_cache_cold(&s);
     setTauAcc(&p,&s,&c,.5f);assert_motion_cache_cold(&s);
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+    assert(s.earth.count==2);
+    setRestBiasEstEnabled(&p,&s,false);
+    setMotionBiasEstEnabled(&p,&s,false);
+    updateAcc(&p,&s,&c,acc);
+    assert(s.earth.count==3);assert_motion_cache_cold(&s);
+#endif
 }
 static void retained_motion_cache(void) {
     struct {unsigned char before[16],data[VQF_MEM_SIZE],after[16];} saved;
@@ -234,7 +335,7 @@ static void retained_motion_cache(void) {
         memset(&saved,0xA5,sizeof(saved));vqf_save(saved.data);
         for(int j=0;j<16;j++) assert(saved.before[j]==0xA5 && saved.after[j]==0xA5);
         vqf_saved_header_t header;memcpy(&header,saved.data,sizeof(header));
-        assert(header.magic==VQF_SAVED_MAGIC && header.version==VQF_SAVED_VERSION
+        assert(header.magic==VQF_SAVED_MAGIC && header.version==9
                && header.size==VQF_MEM_SIZE
                && header.oscillation_dwell_s==VQF_SAVED_OSCILLATION_DWELL_S);
         /* Simulate a new process, not merely another init in the old one. */
@@ -242,11 +343,6 @@ static void retained_motion_cache(void) {
         vqf_load(saved.data,.01f,.01f,.01f);
         assert(params.tauAcc==3.264f && !memcmp(&expected,&state,sizeof(state)));
         assert(!memcmp(&expected_c,&coeffs,sizeof(coeffs)));
-        assert(!memcmp(expected.motionBiasEstLastR,state.motionBiasEstLastR,sizeof(state.motionBiasEstLastR)));
-        assert(!memcmp(expected.motionBiasEstLastBiasLp,state.motionBiasEstLastBiasLp,sizeof(state.motionBiasEstLastBiasLp)));
-        assert(!memcmp(expected.accLpState,state.accLpState,sizeof(state.accLpState)));
-        assert(!memcmp(expected.motionBiasEstRLpState,state.motionBiasEstRLpState,sizeof(state.motionBiasEstRLpState)));
-        assert(!memcmp(expected.motionBiasEstBiasLpState,state.motionBiasEstBiasLpState,sizeof(state.motionBiasEstBiasLpState)));
         if(samples==500) break;
     }
     /* All envelope fields gate payload interpretation. Legacy identity-
@@ -254,7 +350,7 @@ static void retained_motion_cache(void) {
     for(int field=0;field<4;field++) {
         vqf_saved_header_t header;memcpy(&header,saved.data,sizeof(header));
         if(field==0) header.magic^=1;
-        if(field==1) header.version=5;
+        if(field==1) header.version=8;
         if(field==2) header.size--;
         if(field==3) header.oscillation_dwell_s^=1;
         unsigned char invalid[VQF_MEM_SIZE];memcpy(invalid,saved.data,sizeof(invalid));
@@ -266,7 +362,11 @@ static void retained_motion_cache(void) {
     assert_motion_cache_cold(&state);assert(state.bias[0]==0);
     /* Last outputs are finite state, unlike legitimate LP NaN markers. */
     vqf_state_t poisoned;memcpy(&poisoned,saved.data+sizeof(vqf_saved_header_t),sizeof(poisoned));
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+    poisoned.motion.last[2]=NAN;
+#else
     poisoned.motionBiasEstLastR[2]=NAN;
+#endif
     memcpy(saved.data+sizeof(vqf_saved_header_t),&poisoned,sizeof(poisoned));vqf_load(saved.data,.01f,.01f,.01f);
     assert_motion_cache_cold(&state);
 }
@@ -277,7 +377,7 @@ static void retained_invalid_controls(void) {
     vqf_init(.01f,.01f,.02f);
     for(int i=0;i<500;i++) { vqf_update_gyro(g,.01f);vqf_update_accel(a,.01f); }
     vqf_save(saved);
-    for(int kind=0;kind<11;kind++) {
+    for(int kind=0;kind<41;kind++) {
         memcpy(bad,saved,sizeof(bad));
         unsigned char *payload=bad+sizeof(vqf_saved_header_t);
         vqf_state_t poisoned;memcpy(&poisoned,payload,sizeof(poisoned));
@@ -288,16 +388,47 @@ static void retained_invalid_controls(void) {
         case 3: poisoned.profileSinceFlip=-1;break;
         case 4: poisoned.profileFlips[0]=5;break;
         case 5: poisoned.profileSign[0]=2;break;
-        case 6: poisoned.profileGyrState[0]=INFINITY;break;
-        case 7: poisoned.profileAccState[1]=INFINITY;break;
+        case 6: poisoned.profileGyrState.level[0]=INFINITY;break;
+        case 7: poisoned.profileAccState.velocity[1]=NAN;break;
+        case 8: poisoned.profileGyrState.carry[2]=NAN;break;
+        case 9: poisoned.profileAccState.velocityCarry[0]=INFINITY;break;
+        case 10: poisoned.profileGyrState.count=-2;break;
+        case 11: poisoned.profileAccState.count=1201;break;
+        case 12: poisoned.turn.anchor=INFINITY;break;
+        case 13: poisoned.turn.offset[2]=NAN;break;
+        case 14: poisoned.turn.hold=-1;break;
+        case 15: poisoned.turn.trendAge=NAN;break;
+        case 21: poisoned.restGyrLpState.count=-2;break;
+        case 22: poisoned.restAccLpState.count=261;break;
+        case 23: poisoned.restGyrLpState.level[0]=INFINITY;break;
+        case 24: poisoned.restAccLpState.velocity[1]=NAN;break;
+        case 25: poisoned.restGyrLpState.carry[2]=NAN;break;
+        case 26: poisoned.restAccLpState.velocityCarry[0]=INFINITY;break;
+        case 27: poisoned.earth.count=-2;break;
+        case 28: poisoned.earth.count=327;break;
+        case 29: poisoned.motion.count=-2;break;
+        case 30: poisoned.motion.count=327;break;
+        case 31: poisoned.earth.axis[2].level=NAN;break;
+        case 32: poisoned.earth.axis[0].carry=INFINITY;break;
+        case 33: poisoned.earth.axis[1].velocity=NAN;break;
+        case 34: poisoned.earth.axis[2].velocityCarry=INFINITY;break;
+        case 35: poisoned.motion.axis[8].level=NAN;break;
+        case 36: poisoned.motion.axis[9].carry=INFINITY;break;
+        case 37: poisoned.motion.axis[10].velocity=NAN;break;
+        case 38: poisoned.motion.axis[10].velocityCarry=INFINITY;break;
+        case 39: poisoned.motion.last[10]=NAN;break;
+        case 40: poisoned.lastAccLp[2]=INFINITY;break;
         }
         memcpy(payload,&poisoned,sizeof(poisoned));
-        if(kind==8) payload[offsetof(vqf_state_t,riskActive)]=2;
-        if(kind==9) payload[offsetof(vqf_state_t,profileActive)]=255;
-        if(kind==10) { float nan=NAN;memcpy(payload+sizeof(state)+sizeof(float),&nan,sizeof(nan)); }
+        if(kind==16) payload[offsetof(vqf_state_t,riskActive)]=2;
+        if(kind==17) payload[offsetof(vqf_state_t,profileActive)]=255;
+        if(kind==18) payload[offsetof(vqf_state_t,turn.ready)]=2;
+        if(kind==19) payload[offsetof(vqf_state_t,turn.armed)]=255;
+        if(kind==20) { float nan=NAN;memcpy(payload+sizeof(state)+sizeof(float),&nan,sizeof(nan)); }
         vqf_load(bad,.01f,.01f,.02f);
         assert_motion_cache_cold(&state);
         assert(state.riskAge==0 && !state.riskActive && state.profileAge==0 && !state.profileActive);
+        assert(state.restGyrLpState.count==0 && state.restAccLpState.count==0);
         assert(coeffs.gyrTs==.01f && coeffs.accTs==.01f && coeffs.magTs==.02f);
     }
 }
@@ -389,6 +520,69 @@ static int snapshot_case(const char *action,const char *path) {
 
 
 #ifdef VQF_BOUNDED_OSCILLATION_REST
+static void profile_filter_reference(void) {
+    /* Compare the two independent clocks to the original double Butterworth. */
+    const float gt=.0025f,at=.01f;
+    vqf_double_t gb[3],ga[2],gs[3],ab[3],aa[2],as[3];
+    initScalarFilter(12,gt,gb,ga,gs);
+    initScalarFilter(12,at,ab,aa,as);
+    vqf_init(gt,at,.02f);
+    for(int i=0;i<40*400;i++) {
+        float g[3]={0,i<6000 ? .001f:.004f,0};
+        updateGyr(&params,&state,&coeffs,g);
+        assert(fabsf(state.profileGyr[1]-updateScalarFilter(g[1],12,gt,gb,ga,gs))<1e-8f);
+        if(i%4==0) {
+            float a[3]={0,0,i<6000 ? 9.81f:9.84f};
+            updateAcc(&params,&state,&coeffs,a);
+            assert(fabsf(state.profileAcc[2]-updateScalarFilter(a[2],12,at,ab,aa,as))<4e-6f);
+        }
+    }
+    assert(!state.profileActive && !state.turn.ready);
+}
+
+static float tilted_heading(void) {
+    /* With gravity in the sensor XZ plane, sensor Y stays horizontal. */
+    float q[4];getQuat6D(&state,q);
+    return atan2f(2*(q[0]*q[3]-q[1]*q[2]),1-2*(q[1]*q[1]+q[3]*q[3]))/DEG_TO_RAD;
+}
+
+static void bounded_slow_turn(void) {
+    float up[3]={.8f,0,.6f},delta[3]={.2f,-.1f,.15f};
+    const int start=(VQF_OSCILLATION_DWELL_S+40)*100;
+    vqf_init(.01f,.01f,.02f);
+    float initial=0;
+    for(int i=-start;i<13000;i++) {
+        if(i==0) {
+            assert(state.profileActive && state.turn.armed && state.restDetected);
+            initial=tilted_heading();
+        }
+        if(i==2000) {
+            assert(state.turn.hold>0);
+            vqf_rebase_gyro_bias(delta);
+            unsigned char saved[VQF_MEM_SIZE];
+            vqf_save(saved);
+            vqf_set_gyro_bias((float[3]){0,0,0});
+            assert(!state.turn.ready && state.turn.hold==0 && state.turn.offset[0]==0);
+            vqf_load(saved,.01f,.01f,.02f);
+            assert(state.turn.hold>0 && state.turn.offset[0]==delta[0]*DEG_TO_RAD);
+        }
+        float rate=.8f*sinf(i*.0314159265f);
+        if(i>=0 && i<1000) rate+=.6f; /* +6 degrees in ten seconds */
+        float g[3];
+        for(int j=0;j<3;j++) g[j]=rate*up[j]+(i>=2000 ? delta[j]:0);
+        vqf_update_gyro(g,.01f);vqf_update_accel(up,.01f);
+        if(i==3000) {
+            assert(state.turn.hold>0 && state.restDetected);
+            for(int j=0;j<3;j++) assert(fabsf(state.bias[j]/DEG_TO_RAD-delta[j])<.01f);
+        }
+    }
+    float change=tilted_heading()-initial;
+    assert(change>4.5f && change<6.5f);
+    assert(state.profileActive && state.turn.hold==0 && state.turn.armed);
+    vqf_update_gyro((float[3]){0,0,10},.01f);
+    assert(!state.profileActive && !state.turn.ready && !state.turn.armed && state.turn.offset[0]==0);
+}
+
 static void retained_policy_resume(void) {
     float zero[3]={0,0,0},acc[3]={0,0,1},bias[3]={0,0,-2};
     vqf_init(.01f,.01f,.02f);
@@ -549,7 +743,9 @@ int main(int argc,char **argv) {
 #ifdef VQF_BOUNDED_OSCILLATION_REST
     retained_invalid_controls();
     retained_policy_resume();
+    profile_filter_reference();
     bounded_oscillation_dwell();
+    bounded_slow_turn();
 #endif
     native_inclination();
     public_quat_and_linear_accel();
@@ -587,6 +783,9 @@ int main(int argc,char **argv) {
         vqf_init(dt,dt,dt);
         for (int i=0;i<40*rate;i++) { vqf_update_gyro(zero,dt);vqf_update_accel(a,dt); }
         assert(params.tauAcc==3.264f && vqf_get_rest_detected());
+#ifdef VQF_BOUNDED_OSCILLATION_REST
+        assert(!state.profileActive && !state.turn.ready);
+#endif
     }
     puts("native VQF parameters, core LP adaptation, retained state, rates, 6D/9D and inclination passed");
     return 0;
@@ -613,7 +812,13 @@ int main(void) {
     vqf_load(saved,.01f,.01f,.01f);
     assert(state.bias[1]==0);
 #ifdef VQF_BOUNDED_OSCILLATION_REST
-    vqf_init(.01f,.01f,.01f);vqf_save(saved);
+    vqf_init(.01f,.01f,.01f);
+    state.bias[0]=.01f;vqf_save(saved);
+    memcpy(saved+sizeof(vqf_saved_header_t)+offsetof(vqf_state_t,motion.axis[10].velocityCarry),
+           &bad_values[0],sizeof(float));
+    vqf_load(saved,.01f,.01f,.01f);
+    assert(state.bias[0]==0);
+    vqf_save(saved);
     memcpy(saved+sizeof(vqf_saved_header_t)+offsetof(vqf_state_t,riskAge),&bad_values[0],sizeof(float));
     vqf_load(saved,.01f,.01f,.01f);
     assert(state.riskAge==0 && !state.riskActive);

@@ -527,9 +527,14 @@ config SENSOR_VQF_BOUNDED_OSCILLATION_REST
     default y
     help
         Use a slower rest reference during sustained, small back-and-forth
-        motion. Also limit the influence of a large gyro bias observation
-        during the first two seconds of each rest episode. Disable to use
-        ordinary VQF rest-bias estimation with the same parameter table.
+        motion. During a suspected slow turn, keep the previous bias
+        reference along gravity for up to 90 seconds. Rapid temperature
+        drift can also trigger this hold.
+        Limit the influence of large gyro bias observations during the
+        first two seconds of each rest episode. Use compensated low-pass
+        filters for the rest references, inclination correction and motion
+        bias estimation. Disable to use standard VQF rest detection with
+        the same thresholds and the original double-precision filters.
 
 config SENSOR_VQF_OSCILLATION_DWELL_S
     int "Minimum duration of bounded oscillation (seconds)"
